@@ -19,6 +19,9 @@ unless target
 end
 
 share_group = project.main_group.find_subpath('ShareExtension', true)
+# Xcodeproj may create this child group without a filesystem path. Set it
+# explicitly so source references resolve under ios/ShareExtension/.
+share_group.set_path('ShareExtension')
 source = share_group.files.find { |file| file.path == 'ShareViewController.swift' } ||
   share_group.new_file('ShareViewController.swift')
 target.source_build_phase.add_file_reference(source) unless
