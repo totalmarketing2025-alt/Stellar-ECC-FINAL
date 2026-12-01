@@ -19,7 +19,7 @@ class IosVoipRegistration {
       );
       final token = value?['token'] as String?;
       final environment = value?['environment'] as String?;
-      if (token == null || token.isEmpty ||
+      if (token == null || token.isEmpty || environment == null ||
           (environment != 'development' && environment != 'production')) {
         return null;
       }
