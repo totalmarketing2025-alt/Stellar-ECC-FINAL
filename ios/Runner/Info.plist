@@ -54,12 +54,12 @@
 	<key>NSContactsUsageDescription</key>
 	<string>Optional: Stellar ECC can help you find contacts already using the app. This is never required.</string>
 
-	<!-- Remote notifications support FCM wake messages; audio is for active calls.
-	     VoIP and scheduled processing remain disabled until implemented natively. -->
+	<!-- PushKit calls are immediately surfaced through CallKit. -->
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
 		<string>audio</string>
+		<string>voip</string>
 	</array>
 
 	<key>CADisableMinimumFrameDurationOnPhone</key>

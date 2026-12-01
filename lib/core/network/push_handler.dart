@@ -8,6 +8,7 @@ import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import '../crypto/session_manager.dart';
 import '../network/directory_client.dart';
 import '../network/relay_client.dart';
+import 'ios_voip_token_bridge.dart';
 import 'stellar_local_notifications.dart';
 
 /// FCM is used only as a generic wake signal.
@@ -29,16 +30,20 @@ class PushHandler {
   final Future<String?> Function() getLocalNickname;
 
   String? _lastRegisteredToken;
+  String? _lastRegisteredVoipToken;
   Future<void> _registrationQueue = Future<void>.value();
 
-  Future<void> _enqueueTokenRegistration(String token) {
+  Future<void> _enqueueTokenRegistration(String token, {bool force = false}) {
     final operation = _registrationQueue.then((_) async {
-      if (token == _lastRegisteredToken) {
+      final voip = Platform.isIOS ? await IosVoipRegistration.current() : null;
+      if (!force && token == _lastRegisteredToken &&
+          voip?.token == _lastRegisteredVoipToken) {
         return;
       }
 
-      await _registerTokenWithRetry(token);
+      await _registerTokenWithRetry(token, voip: voip);
       _lastRegisteredToken = token;
+      _lastRegisteredVoipToken = voip?.token;
     });
 
     _registrationQueue = operation.catchError((_) {});
@@ -67,6 +72,11 @@ class PushHandler {
     }
 
     unawaited(_registerCurrentTokenWithRetry());
+    if (Platform.isIOS) {
+      IosVoipRegistration.listen(() {
+        unawaited(_registerCurrentTokenWithRetry(force: true));
+      });
+    }
 
     messaging.onTokenRefresh.listen(
       (token) => unawaited(_enqueueTokenRegistration(token)),
@@ -96,7 +106,7 @@ class PushHandler {
     await _registerCurrentTokenWithRetry();
   }
 
-  Future<void> _registerCurrentTokenWithRetry() async {
+  Future<void> _registerCurrentTokenWithRetry({bool force = false}) async {
     Object? lastError;
     StackTrace? lastStack;
 
@@ -105,7 +115,7 @@ class PushHandler {
         final token = await messaging.getToken();
 
         if (token != null && token.isNotEmpty) {
-          await _enqueueTokenRegistration(token);
+          await _enqueueTokenRegistration(token, force: force);
           // Never log the FCM token itself.
           print('FCM-11: push token registered with Directory');
         } else {
@@ -130,13 +140,16 @@ class PushHandler {
     }
   }
 
-  Future<void> _registerTokenWithRetry(String token) async {
+  Future<void> _registerTokenWithRetry(
+    String token, {
+    IosVoipRegistration? voip,
+  }) async {
     Object? lastError;
     StackTrace? lastStack;
 
     for (var attempt = 0; attempt < 5; attempt++) {
       try {
-        await _registerToken(token);
+        await _registerToken(token, voip: voip);
         return;
       } catch (error, stack) {
         lastError = error;
@@ -155,7 +168,10 @@ class PushHandler {
     }
   }
 
-  Future<void> _registerToken(String token) async {
+  Future<void> _registerToken(
+    String token, {
+    IosVoipRegistration? voip,
+  }) async {
     final nicknameRaw = await getLocalNickname();
     final nickname = nicknameRaw?.trim();
 
@@ -206,6 +222,8 @@ class PushHandler {
       platform: platform,
       token: token,
       challenge: challenge,
+      voipToken: voip?.token,
+      voipEnvironment: voip?.environment,
     );
 
     final signature = Curve.calculateSignature(
@@ -219,6 +237,8 @@ class PushHandler {
       platform: platform,
       challenge: challenge,
       signature: base64Encode(signature),
+      voipToken: voip?.token,
+      voipEnvironment: voip?.environment,
     );
   }
 

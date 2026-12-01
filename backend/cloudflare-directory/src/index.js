@@ -598,8 +598,10 @@ function buildPushAuthMessage({
   platform,
   token,
   challenge,
+  voipToken,
+  voipEnvironment,
 }) {
-  return JSON.stringify([
+  const message = [
     "stellar-push-v1",
     nickname,
     deviceId,
@@ -607,7 +609,11 @@ function buildPushAuthMessage({
     platform,
     token,
     challenge,
-  ]);
+  ];
+  if (typeof voipToken === "string" && voipToken.length > 0) {
+    message.push(voipToken, voipEnvironment);
+  }
+  return JSON.stringify(message);
 }
 
 function decodeBase64(value) {
@@ -2127,6 +2133,65 @@ export class DirectoryStore {
       });
     }
 
+    if (request.method === "DELETE" &&
+        url.pathname.startsWith("/v1/users/") &&
+        url.pathname.endsWith("/push-token/voip")) {
+      const auth = request.headers.get("authorization") || "";
+      const expected = this.env.RELAY_SHARED_SECRET || "";
+      if (!expected || auth !== `Bearer ${expected}`) {
+        return json({ error: "Unauthorized" }, 401);
+      }
+
+      const nickname = normalizeNickname(decodeURIComponent(
+        url.pathname.substring(
+          "/v1/users/".length,
+          url.pathname.length - "/push-token/voip".length,
+        ),
+      ));
+      if (!validNickname(nickname)) {
+        return json({ error: "Invalid nickname" }, 400);
+      }
+
+      let body;
+      try {
+        body = await request.json();
+      } catch (_) {
+        return json({ error: "Invalid JSON" }, 400);
+      }
+      const voipToken = typeof body.voipToken === "string"
+        ? body.voipToken.trim().toLowerCase()
+        : "";
+      if (!/^[0-9a-f]{32,256}$/.test(voipToken)) {
+        return json({ error: "Invalid VoIP push token" }, 400);
+      }
+
+      const key = `user:${nickname}`;
+      const result = await this.ctx.storage.transaction(async (txn) => {
+        const existing = await txn.get(key);
+        if (!existing) return { error: "User not found", status: 404 };
+        const registrations = Array.isArray(existing.pushRegistrations)
+          ? existing.pushRegistrations
+          : [];
+        let removed = false;
+        const nextRegistrations = registrations.map((registration) => {
+          if (registration?.voipToken !== voipToken) return registration;
+          removed = true;
+          const { voipToken: _token, voipEnvironment: _environment, ...rest } =
+            registration;
+          return rest;
+        });
+        if (removed) {
+          await txn.put(key, {
+            ...existing,
+            pushRegistrations: nextRegistrations,
+          });
+        }
+        return { ok: true, removed };
+      });
+      if (result?.error) return json({ error: result.error }, result.status);
+      return json({ ok: true, nickname, removed: result.removed === true });
+    }
+
     if (request.method === "POST" &&
         url.pathname.startsWith("/v1/users/") &&
         url.pathname.endsWith("/push-token/challenge")) {
@@ -2297,6 +2362,13 @@ export class DirectoryStore {
           ? body.signature.trim()
           : "";
 
+      const voipToken = typeof body.voipToken === "string"
+        ? body.voipToken.trim().toLowerCase()
+        : "";
+      const voipEnvironment = typeof body.voipEnvironment === "string"
+        ? body.voipEnvironment.trim().toLowerCase()
+        : "";
+
       if (!token ||
           token.length > 4096 ||
           !["android", "ios"].includes(platform) ||
@@ -2304,6 +2376,12 @@ export class DirectoryStore {
           challenge.length > 512 ||
           !signature) {
         return json({ error: "Invalid push authorization" }, 400);
+      }
+
+      if (voipToken && (platform !== "ios" ||
+          !/^[0-9a-f]{32,256}$/.test(voipToken) ||
+          !["development", "production"].includes(voipEnvironment))) {
+        return json({ error: "Invalid VoIP push token" }, 400);
       }
 
       const key = `user:${nickname}`;
@@ -2351,6 +2429,7 @@ export class DirectoryStore {
         platform,
         token,
         challenge,
+        ...(voipToken ? { voipToken, voipEnvironment } : {}),
       });
 
       const validSignature =
@@ -2450,6 +2529,7 @@ export class DirectoryStore {
         withoutDuplicateToken.push({
           token,
           platform,
+          ...(voipToken ? { voipToken, voipEnvironment } : {}),
           deviceId: currentBundle.deviceId,
           registrationId: currentBundle.registrationId,
           updatedAt: now,

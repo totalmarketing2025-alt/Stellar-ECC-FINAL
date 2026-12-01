@@ -36,6 +36,12 @@ jobs:
       - name: Generate localizations
         run: flutter gen-l10n
 
+      - name: Install pods before adding the share extension target
+        run: cd ios && pod install
+
+      - name: Add the native iOS share extension target
+        run: ruby tool/configure_ios_share_extension.rb
+
       - name: Analyze shared Flutter code
         run: flutter analyze --no-fatal-infos
 

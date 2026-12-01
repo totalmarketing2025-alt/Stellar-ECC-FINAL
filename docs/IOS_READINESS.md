@@ -24,11 +24,18 @@ Expired message/media cleanup is also run immediately when the app resumes.
 Outgoing ringback and foreground incoming-call ringing use a local audio
 fallback. These code paths still need a physical-device check.
 
+Incoming direct and group calls now have native PushKit/CallKit handling. The
+relay can send signed APNs VoIP pushes alongside the existing FCM wake path;
+VoIP tokens are bound to the same Signal identity proof used for FCM tokens.
+The iOS share extension stages files and links in the shared App Group for the
+existing encrypted conversation picker. The CI setup generates and embeds the
+extension target after CocoaPods setup.
+
 The iOS Runner already declares camera, microphone, photo library, Face ID,
 and contacts usage descriptions. These do not replace runtime permission and
 device testing.
 
-## iOS-only implementation still required
+## External setup and remaining validation
 
 1. Register bundle ID `ecc.stellar.app` in the Firebase project and replace the
    placeholder values in `lib/app/firebase_options.dart` and
@@ -37,19 +44,24 @@ device testing.
    that Firebase/APNs setup, remote notification
    delivery cannot be validated. iOS background wake delivery is controlled by
    APNs and may be delayed or omitted by the operating system.
-2. Implement PushKit and CallKit for incoming calls while locked/backgrounded,
-   including native call actions and server-side VoIP token registration.
-   Current custom call channels are implemented only in Android's MainActivity.
-   This requires matching server support and Apple Push configuration.
-3. iOS runs expiry cleanup at startup and on app resume. There is no iOS
+2. Register both bundle identifiers in Apple Developer: `ecc.stellar.app` and
+   `ecc.stellar.app.share`. Enable Push Notifications for the app and create
+   the `group.ecc.stellar.app` App Group for both targets. The share extension
+   uses that group to pass staged files and links into Stellar. The app and
+   extension provisioning profiles must include the matching capabilities.
+3. Configure the relay Worker secrets `APNS_TEAM_ID`, `APNS_KEY_ID`,
+   `APNS_AUTH_KEY` (the APNs `.p8` private key), and `IOS_BUNDLE_ID` set to
+   `ecc.stellar.app`. APNs VoIP delivery uses the sandbox host for Debug token
+   registrations and production for Release/TestFlight tokens. FCM remains the
+   fallback and Android push path. No production key is stored in this repo.
+4. The native PushKit/CallKit and share-extension code has not yet been built
+   on macOS or exercised on an iPhone. A simulator cannot validate delivery
+   from Apple Push or real CallKit lock-screen presentation.
+5. iOS runs expiry cleanup at startup and on app resume. There is no iOS
    `BGTaskScheduler` registration, so secure filesystem cleanup cannot be
    guaranteed while the app is suspended. UI and read paths must continue to
    treat expired content as unavailable.
-4. Add iOS share-sheet intake if receiving files from other apps is required.
-   The current share-intent native channel is Android-only; in-app media picking
-   is a separate supported flow. A share extension needs an App Group and
-   corresponding Apple Developer configuration.
-5. Wanted Mode on iOS is a limited protected-data lock response. When enabled,
+6. Wanted Mode on iOS is a limited protected-data lock response. When enabled,
    UIKit's `protectedDataWillBecomeUnavailable` notification records a local
    pending challenge. On the next app activation, Stellar keeps its privacy
    blur in place until it routes to the app PIN screen; the valid PIN clears
@@ -58,7 +70,7 @@ device testing.
    reliable background countdown or unattended wipe while the app is
    suspended. The iOS UI must state these limits and label any erase control as
    an explicit, user-triggered local wipe.
-6. The SQLCipher smoke test passed on the iOS simulator. Confirm
+7. The SQLCipher smoke test passed on the iOS simulator. Confirm
    `PRAGMA cipher_version` on a physical iPhone as well. Debug and Release
    xcconfigs select the SQLCipher framework because Firebase Messaging may
    also link regular SQLite.
@@ -71,6 +83,8 @@ On macOS with Xcode and Flutter 3.27.4:
 bash tool/prepare_ios_project.sh
 flutter pub get
 flutter gen-l10n
+cd ios && pod install
+cd .. && ruby tool/configure_ios_share_extension.rb
 flutter analyze
 flutter test
 flutter build ios --simulator --no-codesign
@@ -84,8 +98,10 @@ on this branch so shared Dart changes are covered before any merge.
 ## Release prerequisites
 
 - A valid Apple Developer Team, signing certificate, provisioning profile, and
-  App Store Connect record for bundle ID `ecc.stellar.app`.
-- Production APNs key and Firebase registration for the iOS app.
+  App Store Connect record for `ecc.stellar.app` and
+  `ecc.stellar.app.share`, with Push Notifications and App Group enabled.
+- Production APNs `.p8` key and Firebase registration for the iOS app, plus the
+  four relay Worker APNs variables listed above.
 - Physical-device checks for permission denial/recovery, audio route changes,
   foreground/background/locked call behavior, push delivery, attachment sizes,
   SQLCipher startup, local wipe, and VoiceOver/layout behavior.

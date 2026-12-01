@@ -99,6 +99,15 @@ function generateTestPrivateKey() {
   return privateKey;
 }
 
+function generateTestApnsPrivateKey() {
+  const { privateKey } = generateKeyPairSync("ec", {
+    namedCurve: "prime256v1",
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  return privateKey;
+}
+
 const testPrivateKey = generateTestPrivateKey();
 
 function configuredRoom(fetchMock) {
@@ -194,6 +203,177 @@ test("incoming call sends the expected high-priority FCM payload", async () => {
       JSON.parse(request.options.body).message.token,
     ).sort(),
     ["android-test-token", "ios-test-token"],
+  );
+});
+
+test("iOS direct calls send a signed APNs VoIP push and retain FCM wake delivery", async () => {
+  const requests = [];
+  const apnsKey = generateTestApnsPrivateKey();
+  const room = createRoom(async (url, options = {}) => {
+    const parsedUrl = new URL(url);
+    requests.push({ url: parsedUrl.href, options });
+    if (parsedUrl.hostname === "directory.test") {
+      return jsonResponse({
+        pushRegistrations: [{
+          token: "ios-fcm-token",
+          platform: "ios",
+          voipToken: "ab".repeat(32),
+          voipEnvironment: "development",
+        }],
+      });
+    }
+    if (parsedUrl.hostname === "oauth2.googleapis.com") {
+      return jsonResponse({ access_token: "mock-access-token" });
+    }
+    if (parsedUrl.hostname === "fcm.googleapis.com") {
+      return jsonResponse({ name: "mock-fcm-message" });
+    }
+    if (parsedUrl.hostname === "api.sandbox.push.apple.com") {
+      return new Response(null, { status: 200 });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  }, {
+    FCM_PRIVATE_KEY: testPrivateKey,
+    APNS_TEAM_ID: "TEAM123456",
+    APNS_KEY_ID: "KEY1234567",
+    APNS_AUTH_KEY: apnsKey,
+    IOS_BUNDLE_ID: "ecc.stellar.app",
+  });
+
+  await room.sendPushWake("alice", {
+    callId: "call-123",
+    from: "bob",
+    kind: "video",
+    chatId: "direct_bob",
+  });
+
+  const apns = requests.find((request) =>
+    new URL(request.url).hostname === "api.sandbox.push.apple.com");
+  assert.ok(apns, "expected a direct APNs request for the iOS VoIP token");
+  assert.equal(apns.options.method, "POST");
+  assert.equal(apns.options.headers["apns-topic"], "ecc.stellar.app.voip");
+  assert.equal(apns.options.headers["apns-push-type"], "voip");
+  assert.equal(apns.options.headers["apns-priority"], "10");
+  assert.match(apns.options.headers.authorization, /^bearer [^.]+\.[^.]+\.[^.]+$/);
+  assert.deepEqual(JSON.parse(apns.options.body), {
+    aps: { "content-available": 1 },
+    type: "call",
+    callId: "call-123",
+    remoteNickname: "bob",
+    kind: "video",
+    chatId: "direct_bob",
+  });
+  const fcm = requests.find((request) =>
+    new URL(request.url).hostname === "fcm.googleapis.com");
+  assert.equal("voipToken" in JSON.parse(fcm.options.body).message.data, false);
+  assert.equal(
+    requests.some((request) => new URL(request.url).hostname === "fcm.googleapis.com"),
+    true,
+    "FCM remains the general wake path while VoIP delivery is added",
+  );
+});
+
+test("iOS group-call wake simulation uses the production VoIP topic and room ID", async () => {
+  const requests = [];
+  const roomId = "ab".repeat(16);
+  const room = createRoom(async (url, options = {}) => {
+    const parsedUrl = new URL(url);
+    requests.push({ url: parsedUrl.href, options });
+    if (parsedUrl.hostname === "directory.test") {
+      return jsonResponse({ pushRegistrations: [{
+        token: "ios-fcm-token",
+        platform: "ios",
+        voipToken: "cd".repeat(32),
+        voipEnvironment: "production",
+      }] });
+    }
+    if (parsedUrl.hostname === "oauth2.googleapis.com") {
+      return jsonResponse({ access_token: "mock-access-token" });
+    }
+    if (parsedUrl.hostname === "fcm.googleapis.com") {
+      return jsonResponse({ name: "mock-fcm-message" });
+    }
+    if (parsedUrl.hostname === "api.push.apple.com") {
+      return new Response(null, { status: 200 });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  }, {
+    FCM_PRIVATE_KEY: testPrivateKey,
+    APNS_TEAM_ID: "TEAM123456",
+    APNS_KEY_ID: "KEY1234567",
+    APNS_AUTH_KEY: generateTestApnsPrivateKey(),
+  });
+
+  await room.sendPushWake("alice", {
+    group: true,
+    callId: roomId,
+    sentAt: 1_800_000_000_000,
+    from: "bob",
+    kind: "voice",
+    chatId: "group_123",
+  });
+
+  const apns = requests.find((request) =>
+    new URL(request.url).hostname === "api.push.apple.com");
+  assert.ok(apns, "expected a production APNs VoIP request");
+  assert.equal(apns.options.headers["apns-topic"], "ecc.stellar.app.voip");
+  assert.deepEqual(JSON.parse(apns.options.body), {
+    aps: { "content-available": 1 },
+    type: "group-call",
+    roomId,
+    sentAt: "1800000000000",
+    remoteNickname: "bob",
+    kind: "voice",
+    chatId: "group_123",
+  });
+});
+
+test("unregistered APNs VoIP token is removed without deleting its FCM token", async () => {
+  const requests = [];
+  const voipToken = "ef".repeat(32);
+  const room = createRoom(async (url, options = {}) => {
+    const parsedUrl = new URL(url);
+    const method = options.method ?? "GET";
+    requests.push({ url: parsedUrl.href, method, options });
+    if (parsedUrl.hostname === "directory.test" && method === "GET") {
+      return jsonResponse({ pushRegistrations: [{
+        token: "ios-fcm-token",
+        platform: "ios",
+        voipToken,
+        voipEnvironment: "production",
+      }] });
+    }
+    if (parsedUrl.hostname === "oauth2.googleapis.com") {
+      return jsonResponse({ access_token: "mock-access-token" });
+    }
+    if (parsedUrl.hostname === "fcm.googleapis.com") {
+      return jsonResponse({ name: "mock-fcm-message" });
+    }
+    if (parsedUrl.hostname === "api.push.apple.com") {
+      return jsonResponse({ reason: "Unregistered" }, 410);
+    }
+    if (parsedUrl.hostname === "directory.test" && method === "DELETE") {
+      return new Response(null, { status: 200 });
+    }
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  }, {
+    FCM_PRIVATE_KEY: testPrivateKey,
+    APNS_TEAM_ID: "TEAM123456",
+    APNS_KEY_ID: "KEY1234567",
+    APNS_AUTH_KEY: generateTestApnsPrivateKey(),
+  });
+
+  await room.sendPushWake("alice", {
+    callId: "call-123", from: "bob", kind: "voice",
+  });
+  const removal = requests.find((request) =>
+    request.method === "DELETE" && request.url.includes("/push-token/voip"));
+  assert.ok(removal);
+  assert.deepEqual(JSON.parse(removal.options.body), { voipToken });
+  assert.equal(
+    requests.some((request) => request.method === "DELETE" &&
+      request.url.endsWith("/push-token")),
+    false,
   );
 });
 

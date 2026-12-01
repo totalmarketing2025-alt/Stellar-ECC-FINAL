@@ -258,6 +258,139 @@ async function removePushToken(directoryUrl, sharedSecret, nickname, token) {
   }
 }
 
+async function removeVoipPushToken(
+  directoryUrl,
+  sharedSecret,
+  nickname,
+  voipToken,
+) {
+  try {
+    await fetch(
+      `${directoryUrl}/v1/users/${encodeURIComponent(nickname)}/push-token/voip`,
+      {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${sharedSecret}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ voipToken }),
+      },
+    );
+  } catch (_) {
+    // Push cleanup must never affect relay delivery.
+  }
+}
+
+async function createApnsProviderToken(teamId, keyId, privateKeyPem) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = stringToBase64Url(JSON.stringify({ alg: "ES256", kid: keyId }));
+  const claims = stringToBase64Url(JSON.stringify({ iss: teamId, iat: now }));
+  const unsignedToken = `${header}.${claims}`;
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pemToArrayBuffer(privateKeyPem),
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
+    key,
+    new TextEncoder().encode(unsignedToken),
+  );
+  return `${unsignedToken}.${base64UrlEncode(new Uint8Array(signature))}`;
+}
+
+async function sendApnsVoipMessage({
+  env,
+  registration,
+  callMeta,
+  directoryUrl,
+  sharedSecret,
+  recipient,
+}) {
+  const { APNS_TEAM_ID: teamId, APNS_KEY_ID: keyId } = env;
+  const privateKey = env.APNS_AUTH_KEY;
+  const bundleId = env.IOS_BUNDLE_ID || "ecc.stellar.app";
+  if (!teamId || !keyId || !privateKey || !bundleId ||
+      !registration.voipToken ||
+      !["development", "production"].includes(registration.voipEnvironment)) {
+    return "not-configured";
+  }
+
+  try {
+    const providerToken = await createApnsProviderToken(
+      teamId,
+      keyId,
+      privateKey,
+    );
+    const host = registration.voipEnvironment === "development"
+      ? "api.sandbox.push.apple.com"
+      : "api.push.apple.com";
+    const payload = callMeta.group === true
+      ? {
+        aps: { "content-available": 1 },
+        type: "group-call",
+        roomId: callMeta.callId,
+        sentAt: String(callMeta.sentAt),
+        remoteNickname: callMeta.from,
+        kind: callMeta.kind,
+        ...(callMeta.chatId ? { chatId: callMeta.chatId } : {}),
+      }
+      : {
+        aps: { "content-available": 1 },
+        type: "call",
+        callId: callMeta.callId,
+        remoteNickname: callMeta.from,
+        kind: callMeta.kind,
+        ...(callMeta.chatId ? { chatId: callMeta.chatId } : {}),
+      };
+    const response = await fetch(
+      `https://${host}/3/device/${registration.voipToken}`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `bearer ${providerToken}`,
+          "apns-topic": `${bundleId}.voip`,
+          "apns-push-type": "voip",
+          "apns-priority": "10",
+          "apns-expiration": String(Math.floor(Date.now() / 1000) + 30),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    if (response.ok) return "sent";
+
+    let reason = "unknown";
+    try {
+      reason = (await response.json())?.reason || reason;
+    } catch (_) {}
+    if (response.status === 410 || reason === "BadDeviceToken" ||
+        reason === "Unregistered") {
+      await removeVoipPushToken(
+        directoryUrl,
+        sharedSecret,
+        recipient,
+        registration.voipToken,
+      );
+      return "invalid-token";
+    }
+    console.error("APNS_VOIP_SEND_FAILURE", JSON.stringify({
+      status: response.status,
+      reason,
+      environment: registration.voipEnvironment,
+    }));
+    return "other";
+  } catch (error) {
+    console.error("APNS_VOIP_SEND_FAILURE", JSON.stringify({
+      reason: "network_or_signing_error",
+      error: String(error),
+    }));
+    return "other";
+  }
+}
+
 async function sendFcmMessage({
   projectId,
   accessToken,
@@ -1761,7 +1894,25 @@ export class RelayRoom {
       };
     });
 
-    const results = await Promise.all(sends);
+    const voipResults = callMeta
+      ? validRegistrations
+        .filter((registration) =>
+          registration.platform === "ios" &&
+          typeof registration.voipToken === "string" &&
+          registration.voipToken.length > 0)
+        .map((registration) => sendApnsVoipMessage({
+          env: this.env,
+          registration,
+          callMeta,
+          directoryUrl,
+          sharedSecret,
+          recipient,
+        }))
+      : [];
+    const [results, resolvedVoipResults] = await Promise.all([
+      Promise.all(sends),
+      Promise.all(voipResults),
+    ]);
     const sent = results.filter((item) => item.result === "sent").length;
     const invalidTokens = results.filter(
       (item) => item.result === "invalid-token",
@@ -1774,6 +1925,9 @@ export class RelayRoom {
       sent,
       failed,
       invalidTokens,
+      voipTotal: resolvedVoipResults.length,
+      voipSent: resolvedVoipResults.filter((result) => result === "sent").length,
+      voipFailed: resolvedVoipResults.filter((result) => result === "other").length,
     }));
   }
 

@@ -22,8 +22,10 @@ class DirectoryClient {
     required String platform,
     required String token,
     required String challenge,
+    String? voipToken,
+    String? voipEnvironment,
   }) {
-    return jsonEncode([
+    final message = <Object?>[
       'stellar-push-v1',
       nickname,
       deviceId,
@@ -31,7 +33,13 @@ class DirectoryClient {
       platform,
       token,
       challenge,
-    ]);
+    ];
+    if (voipToken != null && voipToken.isNotEmpty) {
+      message
+        ..add(voipToken)
+        ..add(voipEnvironment);
+    }
+    return jsonEncode(message);
   }
 
   static String buildRelayAuthMessage({
@@ -368,6 +376,8 @@ class DirectoryClient {
     required String platform,
     required String challenge,
     required String signature,
+    String? voipToken,
+    String? voipEnvironment,
   }) async {
     final response = await _request(
       'PUT',
@@ -377,6 +387,10 @@ class DirectoryClient {
         'platform': platform,
         'challenge': challenge,
         'signature': signature,
+        if (voipToken != null && voipToken.isNotEmpty) ...{
+          'voipToken': voipToken,
+          'voipEnvironment': voipEnvironment,
+        },
       },
     );
 

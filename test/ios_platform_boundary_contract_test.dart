@@ -17,6 +17,14 @@ void main() {
       File('ios/Runner/Runner.entitlements').readAsStringSync();
   final iosWorkflow =
       File('.github/workflows/ios-platform.yml').readAsStringSync();
+  final relay =
+      File('backend/cloudflare-relay/src/index.js').readAsStringSync();
+  final directory =
+      File('backend/cloudflare-directory/src/index.js').readAsStringSync();
+  final shareExtension =
+      File('ios/ShareExtension/ShareViewController.swift').readAsStringSync();
+  final shareGenerator =
+      File('tool/configure_ios_share_extension.rb').readAsStringSync();
 
   test('Android-only background channel is guarded on other platforms', () {
     expect(backgroundHandler, contains("import 'dart:io';"));
@@ -54,9 +62,31 @@ void main() {
     expect(appDelegate, isNot(contains('FirebaseApp.configure()')));
   });
 
-  test('unimplemented iOS background modes are not declared', () {
-    expect(infoPlist, isNot(contains('<string>voip</string>')));
+  test('iOS declares VoIP only with native PushKit and CallKit handlers', () {
+    expect(infoPlist, contains('<string>voip</string>'));
     expect(infoPlist, isNot(contains('<string>processing</string>')));
+    expect(appDelegate, contains('PKPushRegistryDelegate'));
+    expect(appDelegate, contains('CXProviderDelegate'));
+    expect(appDelegate, contains('reportNewIncomingCall'));
+    expect(appDelegate, contains('didReceiveIncomingPushWith'));
+  });
+
+  test('iOS PushKit token is bound to the Signal identity proof', () {
+    expect(appDelegate, contains('ecc.stellar.app/ios_voip'));
+    expect(directory, contains('voipToken, voipEnvironment'));
+    expect(directory, contains('Invalid VoIP push token'));
+    expect(relay, contains('sendApnsVoipMessage'));
+    expect(relay, contains('apns-push-type'));
+    expect(relay, contains('apns-topic'));
+  });
+
+  test('share extension stages bounded files through the shared App Group', () {
+    expect(entitlements, contains('group.ecc.stellar.app'));
+    expect(shareExtension, contains('group.ecc.stellar.app'));
+    expect(shareExtension, contains('maxFileBytes = 8 * 1024 * 1024'));
+    expect(shareGenerator, contains("project.new_target(:app_extension"));
+    expect(appDelegate, contains('takePendingSharedContent'));
+    expect(iosWorkflow, contains('ruby tool/configure_ios_share_extension.rb'));
   });
 
   test('Runner links SQLCipher and selects APNs by build configuration', () {
