@@ -8,6 +8,7 @@ import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import '../crypto/session_manager.dart';
 import '../network/directory_client.dart';
 import '../network/relay_client.dart';
+import 'stellar_local_notifications.dart';
 
 /// FCM is used only as a generic wake signal.
 /// No sender, chat, message text, ciphertext, or delivery token is sent
@@ -51,8 +52,18 @@ class PushHandler {
       await messaging.requestPermission(
         alert: true,
         badge: true,
-        sound: false,
+        sound: true,
       );
+    }
+
+    if (Platform.isIOS) {
+      try {
+        await StellarLocalNotifications.instance.initialize();
+      } catch (error) {
+        // Push-token registration and relay sync must still start if local
+        // notification setup is unavailable on this device.
+        print('IOS_LOCAL_NOTIFICATION_SETUP_FAILED: $error');
+      }
     }
 
     unawaited(_registerCurrentTokenWithRetry());
@@ -61,12 +72,23 @@ class PushHandler {
       (token) => unawaited(_enqueueTokenRegistration(token)),
     );
 
-    FirebaseMessaging.onMessage.listen((_) => _handleWake());
-    FirebaseMessaging.onMessageOpenedApp.listen((_) => _handleWake());
+    FirebaseMessaging.onMessage.listen((_) {
+      unawaited(_handleWake());
+      if (Platform.isIOS) unawaited(_showIOSMessageNotification());
+    });
+    FirebaseMessaging.onMessageOpenedApp.listen((_) {
+      unawaited(_handleWake());
+      if (Platform.isIOS) {
+        StellarLocalNotifications.instance.notifyInboxOpened();
+      }
+    });
 
     final initialMessage = await messaging.getInitialMessage();
     if (initialMessage != null) {
       await _handleWake();
+      if (Platform.isIOS) {
+        StellarLocalNotifications.instance.notifyInboxOpened();
+      }
     }
   }
 
@@ -208,6 +230,15 @@ class PushHandler {
 
     if (!relayClient.isConnected) {
       await relayClient.connect(peer: nickname);
+    }
+  }
+
+  Future<void> _showIOSMessageNotification() async {
+    try {
+      await StellarLocalNotifications.instance.showNewMessage();
+    } catch (_) {
+      // Notification permission is optional. Message sync continues even
+      // when the user or iOS has disabled alerts.
     }
   }
 }

@@ -16,6 +16,7 @@ import '../../core/profile/profile_photo_service.dart';
 import '../../core/profile/profile_photo_sync_service.dart';
 import '../../core/moderation/moderation_client.dart';
 import '../../core/stories/stories_service.dart';
+import '../../core/storage/expiry_sweeper.dart';
 import '../../core/moderation/moderation_admin_client.dart';
 import '../../core/calls/call_signal_router.dart';
 import '../../core/calls/call_coordinator.dart';
@@ -266,6 +267,10 @@ final mediaAttachmentServiceProvider = Provider<MediaAttachmentService>((ref) {
     db: ref.watch(databaseProvider),
     keyStore: ref.watch(platformKeyStoreProvider),
   );
+});
+
+final expirySweeperProvider = Provider<ExpirySweeper>((ref) {
+  throw StateError('expirySweeperProvider must be overridden at startup');
 });
 
 /// Locally encrypted profile-photo storage.

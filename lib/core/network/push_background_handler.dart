@@ -12,6 +12,7 @@ import '../../app/firebase_options.dart';
 import 'envelope.dart';
 import 'relay_client.dart';
 import 'push_handler.dart';
+import 'stellar_local_notifications.dart';
 import '../storage/database.dart';
 import '../storage/providers.dart';
 import '../../presentation/state/app_providers.dart';
@@ -20,12 +21,31 @@ import '../../presentation/state/app_providers.dart';
 Future<void> firebaseMessagingBackgroundHandler(
   RemoteMessage message,
 ) async {
-  await stellarPushBackgroundMain();
+  await stellarPushBackgroundMain(
+    showLocalNotification: message.notification == null &&
+        message.data['type'] != 'call' &&
+        message.data['type'] != 'group-call',
+  );
 }
 
 @pragma('vm:entry-point')
-Future<void> stellarPushBackgroundMain() async {
+Future<void> stellarPushBackgroundMain({
+  bool showLocalNotification = true,
+}) async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  if (Platform.isIOS) {
+    try {
+      await StellarLocalNotifications.instance.initialize();
+    } catch (error, stackTrace) {
+      developer.log(
+        'iOS local notification setup failed in background sync.',
+        name: 'stellar_ecc.push.background',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+  }
 
   const backgroundChannel =
       MethodChannel('ecc.stellar.app/push_background');
@@ -269,12 +289,25 @@ Future<void> stellarPushBackgroundMain() async {
                 decrypted: decrypted,
               );
 
-              // Call signaling is transport-only and is handled by the
-              // native FirebaseMessagingService / Telecom path.
+              if (Platform.isIOS && showLocalNotification) {
+                try {
+                  await StellarLocalNotifications.instance.showNewMessage();
+                } catch (error, stackTrace) {
+                  developer.log(
+                    'Could not show an iOS message notification.',
+                    name: 'stellar_ecc.push.background',
+                    error: error,
+                    stackTrace: stackTrace,
+                  );
+                }
+              }
+
+              // Call signaling is transport-only. Android uses its native
+              // FirebaseMessagingService / Telecom path.
               // A Signal-decrypted envelope is always a normal chat
               // message and must never be interpreted as a call signal.
-              // The native FCM service already displays the
-              // generic notification. Do not display it again here.
+              // Android already displays its generic alert in the native
+              // FCM service. iOS displays one after a new envelope is saved.
 
               developer.log(
                 'Background envelope application processing completed.',

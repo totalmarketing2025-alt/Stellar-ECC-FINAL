@@ -129,7 +129,10 @@ Future<void> main() async {
   // same RelayClient instance — avoids the bug of push registration and
   // the in-app relay connection silently using two different sockets.
   final container = ProviderContainer(
-    overrides: [databaseProvider.overrideWithValue(database)],
+    overrides: [
+      databaseProvider.overrideWithValue(database),
+      expirySweeperProvider.overrideWithValue(sweeper),
+    ],
   );
 
   var localWipeInProgress = false;

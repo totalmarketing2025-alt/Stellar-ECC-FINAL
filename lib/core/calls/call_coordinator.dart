@@ -793,6 +793,7 @@ class CallCoordinator {
       _lastSignal = signal;
 
       _sessionController.add(_activeSession);
+      unawaited(_platformBridge.startIncomingRingtone(session.callId));
 
       _ringTimeout = Timer(const Duration(seconds: 45), () {
         final currentSession = _activeSession;

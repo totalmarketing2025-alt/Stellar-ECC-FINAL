@@ -21,6 +21,7 @@ import '../domain/models/call_session.dart';
 import '../domain/models/group_call_room.dart';
 import '../core/sharing/share_intent_bridge.dart';
 import '../core/sharing/shared_content_item.dart';
+import '../core/network/stellar_local_notifications.dart';
 
 class StellarEccApp extends ConsumerStatefulWidget {
   const StellarEccApp({super.key});
@@ -39,8 +40,10 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
   StreamSubscription<CallSession?>? _callSessionSubscription;
   StreamSubscription<GroupCallRoom?>? _groupCallSubscription;
   StreamSubscription<List<SharedContentItem>>? _sharedContentSubscription;
+  StreamSubscription<void>? _notificationTapSubscription;
   List<SharedContentItem>? _pendingSharedContent;
   bool _sharedContentNavigationScheduled = false;
+  bool _openChatsAfterUnlock = false;
   bool _iosWantedLockCheckInProgress = false;
   final Set<String> _incomingNavigationPendingCallIds = <String>{};
 
@@ -53,6 +56,17 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _notificationTapSubscription =
+        StellarLocalNotifications.instance.inboxTaps.listen((_) {
+      if (!mounted) return;
+      if (ref.read(isUnlockedProvider)) {
+        ref.read(appRouterProvider).go('/chats');
+      } else {
+        _openChatsAfterUnlock = true;
+        ref.read(appRouterProvider).go('/unlock');
+      }
+    });
+    StellarLocalNotifications.instance.flushPendingTap();
     _sharedContentSubscription =
         ShareIntentBridge.instance.sharedContent.listen(_onSharedContent);
     unawaited(ShareIntentBridge.instance.initialize());
@@ -88,6 +102,13 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (Platform.isIOS) {
+        unawaited(
+          ref.read(expirySweeperProvider).sweepOnce().catchError((error) {
+            debugPrint('iOS expiry sweep on resume failed: $error');
+          }),
+        );
+      }
       unawaited(_checkIOSWantedModeLock());
       unawaited(_checkGuardAccountRevocation());
       _scheduleSharedContentNavigation();
@@ -383,6 +404,7 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
     _callSessionSubscription?.cancel();
     _groupCallSubscription?.cancel();
     _sharedContentSubscription?.cancel();
+    _notificationTapSubscription?.cancel();
     super.dispose();
   }
 
@@ -406,6 +428,10 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
     ref.listen<bool>(isUnlockedProvider, (previous, next) {
       if (next) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_openChatsAfterUnlock && mounted) {
+            _openChatsAfterUnlock = false;
+            ref.read(appRouterProvider).go('/chats');
+          }
           _navigateToPendingIncomingCall();
           final groupRoom = ref.read(groupCallCoordinatorProvider).activeRoom;
           if (groupRoom?.isIncoming == true) {

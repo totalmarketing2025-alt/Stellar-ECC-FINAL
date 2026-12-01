@@ -2,12 +2,12 @@
 
 ## Current status
 
-The Flutter application is intended to share its Dart UI, Signal protocol,
-relay, and local data layer across Android and iOS. The repository currently
-contains selected iOS Runner resources, but not a complete Xcode project. The
-`feature/ios-platform` branch provides a repeatable macOS bootstrap and an iOS
-simulator CI workflow. An iOS release is not ready until the simulator build,
-SQLCipher smoke test, and physical-device checks pass.
+The Flutter application shares its Dart UI, Signal protocol, relay, and local
+data layer across Android and iOS. The repository contains selected iOS Runner
+resources, but not a complete checked-in Xcode project. The
+`feature/ios-platform` branch generates the missing project files during its
+macOS CI build. The latest recorded simulator build and SQLCipher startup
+smoke test passed; no physical-iPhone validation or signed release is recorded.
 
 ## Shared capabilities to validate on iPhone
 
@@ -17,6 +17,13 @@ SQLCipher smoke test, and physical-device checks pass.
 - Foreground 1:1 and group audio/video using WebRTC.
 - Face ID app lock, Keychain storage, app-switcher privacy blur, and local wipe.
 
+The iOS client now has a generic, localized local-notification fallback for
+message wake-ups. It does not expose sender names or message text. Tapping the
+alert opens the inbox and routes through the app PIN when the app is locked.
+Expired message/media cleanup is also run immediately when the app resumes.
+Outgoing ringback and foreground incoming-call ringing use a local audio
+fallback. These code paths still need a physical-device check.
+
 The iOS Runner already declares camera, microphone, photo library, Face ID,
 and contacts usage descriptions. These do not replace runtime permission and
 device testing.
@@ -25,17 +32,23 @@ device testing.
 
 1. Register bundle ID `ecc.stellar.app` in the Firebase project and replace the
    placeholder values in `lib/app/firebase_options.dart` and
-   `ios/Runner/GoogleService-Info.plist`. Configure APNs credentials and the
-   Xcode Push Notifications capability before testing FCM on a real device.
+   `ios/Runner/GoogleService-Info.plist`. Configure the Xcode Push Notifications
+   capability and APNs credentials before testing FCM on a real device. Without
+   that Firebase/APNs setup, remote notification
+   delivery cannot be validated. iOS background wake delivery is controlled by
+   APNs and may be delayed or omitted by the operating system.
 2. Implement PushKit and CallKit for incoming calls while locked/backgrounded,
    including native call actions and server-side VoIP token registration.
    Current custom call channels are implemented only in Android's MainActivity.
-3. Implement iOS background expiry scheduling or explicitly guarantee secure
-   cleanup on app resume/start. There is no iOS `BGTaskScheduler` registration;
-   Dart timers are foreground best-effort.
+   This requires matching server support and Apple Push configuration.
+3. iOS runs expiry cleanup at startup and on app resume. There is no iOS
+   `BGTaskScheduler` registration, so secure filesystem cleanup cannot be
+   guaranteed while the app is suspended. UI and read paths must continue to
+   treat expired content as unavailable.
 4. Add iOS share-sheet intake if receiving files from other apps is required.
    The current share-intent native channel is Android-only; in-app media picking
-   is a separate supported flow.
+   is a separate supported flow. A share extension needs an App Group and
+   corresponding Apple Developer configuration.
 5. Wanted Mode on iOS is a limited protected-data lock response. When enabled,
    UIKit's `protectedDataWillBecomeUnavailable` notification records a local
    pending challenge. On the next app activation, Stellar keeps its privacy
@@ -45,9 +58,10 @@ device testing.
    reliable background countdown or unattended wipe while the app is
    suspended. The iOS UI must state these limits and label any erase control as
    an explicit, user-triggered local wipe.
-6. Confirm `PRAGMA cipher_version` at runtime on an iOS simulator and physical
-   iPhone. Debug and Release xcconfigs select the SQLCipher framework because
-   Firebase Messaging may also link regular SQLite.
+6. The SQLCipher smoke test passed on the iOS simulator. Confirm
+   `PRAGMA cipher_version` on a physical iPhone as well. Debug and Release
+   xcconfigs select the SQLCipher framework because Firebase Messaging may
+   also link regular SQLite.
 
 ## Build and verification
 

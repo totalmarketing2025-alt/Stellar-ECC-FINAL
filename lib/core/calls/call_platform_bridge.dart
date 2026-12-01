@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/services.dart';
 
 class CallPlatformAction {
@@ -35,6 +37,8 @@ class CallPlatformBridge {
   }
 
   bool _initialized = false;
+  AudioPlayer? _iosRingbackPlayer;
+  String? _iosRingbackCallId;
   final List<CallPlatformAction> _actionsDuringInitialization =
       <CallPlatformAction>[];
 
@@ -141,6 +145,8 @@ class CallPlatformBridge {
       return false;
     }
 
+    await _stopIOSRingback(callId);
+
     try {
       final result = await _channel.invokeMethod<bool>(
         'setCallActive',
@@ -161,6 +167,8 @@ class CallPlatformBridge {
       return false;
     }
 
+    await _stopIOSRingback(callId);
+
     try {
       final result = await _channel.invokeMethod<bool>(
         'setCallEnded',
@@ -178,6 +186,24 @@ class CallPlatformBridge {
 
   Future<void> startOutgoingRingback(String callId) async {
     if (callId.isEmpty) return;
+    if (Platform.isIOS) {
+      try {
+        final player = _iosRingbackPlayer ??= AudioPlayer();
+        if (_iosRingbackCallId != null && _iosRingbackCallId != callId) {
+          await player.stop();
+        }
+        await player.setReleaseMode(ReleaseMode.loop);
+        await player.setVolume(0.25);
+        _iosRingbackCallId = callId;
+        await player.play(
+          AssetSource('audio/stellar_ringback.wav'),
+        );
+      } catch (error) {
+        _iosRingbackCallId = null;
+        print('IOS_CALL_START_RINGBACK_FAILED: $error');
+      }
+      return;
+    }
     try {
       await _channel.invokeMethod<void>(
         'startOutgoingRingback',
@@ -186,6 +212,11 @@ class CallPlatformBridge {
     } catch (error) {
       print('CALL_START_RINGBACK_FAILED: $error');
     }
+  }
+
+  Future<void> startIncomingRingtone(String callId) async {
+    if (!Platform.isIOS || callId.isEmpty) return;
+    await startOutgoingRingback(callId);
   }
 
   Future<bool> startOutgoingCallForeground({
@@ -226,6 +257,10 @@ class CallPlatformBridge {
 
   Future<void> stopCallRingtone(String callId) async {
     if (callId.isEmpty) return;
+    if (Platform.isIOS) {
+      await _stopIOSRingback(callId);
+      return;
+    }
     try {
       await _channel.invokeMethod<void>(
         'stopCallRingtone',
@@ -236,7 +271,18 @@ class CallPlatformBridge {
     }
   }
 
+  Future<void> _stopIOSRingback(String callId) async {
+    if (!Platform.isIOS || _iosRingbackCallId != callId) return;
+    _iosRingbackCallId = null;
+    try {
+      await _iosRingbackPlayer?.stop();
+    } catch (error) {
+      print('IOS_CALL_STOP_RINGBACK_FAILED: $error');
+    }
+  }
+
   Future<void> dispose() async {
+    await _iosRingbackPlayer?.dispose();
     await _controller.close();
   }
 }
