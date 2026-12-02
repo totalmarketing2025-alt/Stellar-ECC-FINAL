@@ -25,6 +25,7 @@ class MainActivity : FlutterFragmentActivity() {
         private const val WANTED_MODE_CHANNEL = "ecc.stellar.app/wanted_mode_monitor"
         private const val WANTED_NAVIGATION_CHANNEL = "ecc.stellar.app/wanted_mode_navigation"
         private const val EDGE_CHANNEL = "ecc.stellar.app/edge_lighting"
+        private const val FOREGROUND_PUSH_CHANNEL = "ecc.stellar.app/push_foreground"
         private const val OPEN_WANTED_SECURITY_ACTION = "ecc.stellar.app.OPEN_WANTED_SECURITY"
         private const val WANTED_NAV_PREFS = "stellar_wanted_navigation"
         private const val PREF_PENDING_SECURITY_NAVIGATION = "pending_security_navigation"
@@ -128,12 +129,33 @@ class MainActivity : FlutterFragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
         )
+
+        // Notification action PendingIntents can cold-start the activity
+        // after Android has recreated the app process.
+        deliverIntent(intent)
     }
 
     override fun configureFlutterEngine(
         flutterEngine: FlutterEngine
     ) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            FOREGROUND_PUSH_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "showMessageNotification") {
+                result.notImplemented()
+            } else {
+                val messageKey = call.arguments as? String
+                if (messageKey.isNullOrBlank()) {
+                    result.error("INVALID_MESSAGE_KEY", "Missing message key", null)
+                } else {
+                    result.success(
+                        StellarMessageNotifications.show(applicationContext, messageKey)
+                    )
+                }
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "ecc.stellar.app/group_calls"
@@ -177,19 +199,19 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(actions)
                 }
                 "registerVerifiedInvitation" -> {
-                    val registered = manager.registerVerifiedInvitation(roomId)
+                    val registered = manager.registerVerifiedInvitation(applicationContext, roomId)
                     if (registered) {
                         ecc.stellar.app.calls.StellarGroupCallNotification.show(applicationContext, roomId)
                     }
                     result.success(registered)
                 }
                 "consumeInvitation" -> {
-                    val consumed = manager.consumeInvitation(roomId)
+                    val consumed = manager.consumeInvitation(applicationContext, roomId)
                     ecc.stellar.app.calls.StellarGroupCallNotification.cancel(applicationContext, roomId)
                     result.success(consumed)
                 }
                 "dismissInvitation" -> {
-                    manager.dismiss(roomId)
+                    manager.dismiss(applicationContext, roomId)
                     ecc.stellar.app.calls.StellarGroupCallNotification.cancel(applicationContext, roomId)
                     result.success(true)
                 }
@@ -1020,7 +1042,7 @@ class MainActivity : FlutterFragmentActivity() {
                 (groupAction == "join" || groupAction == "decline") &&
                 intent?.dataString == "stellar-group-action://invitation/$groupRoom/$groupAction" &&
                 ecc.stellar.app.calls.StellarGroupCallManager.consumeActionToken(
-                    groupRoom, intent?.getStringExtra("stellar.group.token"))) {
+                    applicationContext, groupRoom, intent?.getStringExtra("stellar.group.token"))) {
                 if (pendingGroupActions.size < 4) {
                     pendingGroupActions.putIfAbsent(groupRoom, mapOf(
                         "roomId" to groupRoom, "action" to groupAction

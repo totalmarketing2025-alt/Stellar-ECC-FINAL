@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:io';
 
@@ -9,6 +10,9 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/firebase_options.dart';
+import '../calls/call_signal_authenticator.dart';
+import '../calls/group_call_protocol.dart';
+import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import 'envelope.dart';
 import 'relay_client.dart';
 import 'push_handler.dart';
@@ -201,6 +205,102 @@ Future<void> stellarPushBackgroundMain() async {
       );
     }
 
+    Future<bool> showVerifiedGroupInvitation({
+      required String plaintext,
+      required String senderNickname,
+    }) async {
+      try {
+        const prefix = 'STELLAR_CALL_V1:';
+        if (!plaintext.startsWith(prefix)) return false;
+
+        final raw = jsonDecode(plaintext.substring(prefix.length));
+        if (raw is! Map) return false;
+        final payload = <String, dynamic>{
+          for (final entry in raw.entries)
+            entry.key.toString(): entry.value,
+        };
+        if (payload['type'] != 'group-invite' ||
+            !GroupCallProtocol.isValidGroupSignal(payload)) {
+          return false;
+        }
+
+        final sender = GroupCallProtocol.normalize(senderNickname);
+        final roomId = payload['roomId'];
+        final chatId = payload['chatId'];
+        final kind = payload['kind'];
+        final sentAt = payload['sentAt'];
+        final signatureValue = payload.remove('signature');
+
+        if (sender.isEmpty ||
+            roomId is! String ||
+            roomId.length != 32 ||
+            !RegExp(r'^[a-f0-9]{32}').hasMatch(roomId) ||
+            payload['callId'] != roomId ||
+            chatId is! String ||
+            chatId.isEmpty ||
+            (kind != 'voice' && kind != 'video') ||
+            sentAt is! int ||
+            (DateTime.now().millisecondsSinceEpoch - sentAt).abs() >
+                const Duration(seconds: 45).inMilliseconds ||
+            signatureValue is! String ||
+            signatureValue.trim().isEmpty ||
+            signatureValue.length > 256) {
+          return false;
+        }
+
+        final signature = Uint8List.fromList(base64Decode(signatureValue));
+        if (signature.length != 64) return false;
+
+        final directoryClient =
+            providerContainer.read(directoryClientProvider);
+        final remote = await directoryClient.lookupBundle(sender);
+        final identityKey = IdentityKey.fromBytes(
+          base64Decode(remote.identityKey),
+          0,
+        );
+        final authenticated = CallSignalAuthenticator.verifyAndPreserveSignature(
+          identityKey: identityKey,
+          recipient: nickname,
+          payload: payload,
+          signature: signature,
+        );
+        if (authenticated == null) return false;
+
+        final chat = await db.chatDao.byId(chatId);
+        if (chat == null || chat['chat_type'] != 'group') return false;
+        final rows = await db.chatDao.groupMembers(chatId);
+        final members = GroupCallProtocol.members(
+          rows.map((row) => row['nickname']?.toString() ?? ''),
+        );
+        if (!GroupCallProtocol.validMembers(members, nickname) ||
+            !members.contains(sender) ||
+            GroupCallProtocol.membershipDigest(members) !=
+                payload['membersDigest']) {
+          return false;
+        }
+
+        // Keep the invite envelope queued for the foreground coordinator.
+        final shown = await backgroundChannel.invokeMethod<bool>(
+          'registerVerifiedGroupInvitation',
+          {'roomId': roomId},
+        );
+        developer.log(
+          shown == true
+              ? 'Verified background group invitation notification shown.'
+              : 'Verified background group invitation notification blocked.',
+          name: 'stellar_ecc.push.background',
+        );
+        return shown == true;
+      } catch (error, stackTrace) {
+        developer.log(
+          'Background group invitation verification failed.',
+          name: 'stellar_ecc.push.background',
+          error: error,
+          stackTrace: stackTrace,
+        );
+        return false;
+      }
+    }
     var processingQueue = Future<void>.value();
 
     var receivedAny = false;
@@ -249,6 +349,32 @@ Future<void> stellarPushBackgroundMain() async {
                   );
                 }
 
+                return;
+              }
+
+              String? plaintextCall;
+              try {
+                final candidate = utf8.decode(
+                  envelope.ciphertext,
+                  allowMalformed: false,
+                );
+                if (candidate.startsWith('STELLAR_CALL_V1:')) {
+                  plaintextCall = candidate;
+                }
+              } catch (_) {
+                // Encrypted Signal and attachment bytes are binary.
+              }
+
+              if (plaintextCall != null) {
+                final sender = delivery.senderNickname?.trim();
+                if (sender != null && sender.isNotEmpty) {
+                  await showVerifiedGroupInvitation(
+                    plaintext: plaintextCall,
+                    senderNickname: sender,
+                  );
+                }
+                // Call signals have their own authenticated foreground
+                // router. Leave them unprocessed and unacknowledged here.
                 return;
               }
 

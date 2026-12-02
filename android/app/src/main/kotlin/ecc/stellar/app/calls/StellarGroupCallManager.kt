@@ -1,70 +1,116 @@
 package ecc.stellar.app.calls
 
-import android.os.SystemClock
+import android.content.Context
 
 /**
  * Native state for invitations verified by Flutter, never raw FCM metadata.
  * No media or Telecom connection is started by this registry.
+ *
+ * Pending invitation/action tokens are persisted briefly so a verified
+ * background notification remains actionable if Android recreates the app
+ * process before the user taps it.
  */
 internal object StellarGroupCallManager {
     private const val MAX_PENDING = 4
     private const val TTL_MS = 45_000L
+    private const val PREFS = "stellar_group_call_invitations_v1"
+    private const val PENDING_PREFIX = "pending:"
+    private const val TOKEN_PREFIX = "token:"
     private val roomPattern = Regex("[0-9a-f]{32}")
-    private val pending = linkedMapOf<String, Long>()
 
-    private val actionTokens = mutableMapOf<String, String>()
+    private fun preferences(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    @Synchronized
-    fun actionToken(roomId: String): String? {
-        if (!isPending(roomId)) return null
-        return actionTokens.getOrPut(roomId) { java.util.UUID.randomUUID().toString() }
+    private fun removeExpired(context: Context, now: Long): Set<String> {
+        val prefs = preferences(context)
+        val expired = prefs.all
+            .filter { (key, value) ->
+                key.startsWith(PENDING_PREFIX) &&
+                    (value as? Long ?: 0L) <= now
+            }
+            .keys
+            .map { it.removePrefix(PENDING_PREFIX) }
+            .toSet()
+        if (expired.isNotEmpty()) {
+            val editor = prefs.edit()
+            expired.forEach { roomId ->
+                editor.remove(PENDING_PREFIX + roomId)
+                editor.remove(TOKEN_PREFIX + roomId)
+            }
+            editor.apply()
+        }
+        return expired
     }
 
     @Synchronized
-    fun consumeActionToken(roomId: String, token: String?): Boolean {
-        if (!isPending(roomId) || token == null || actionTokens[roomId] != token) return false
-        actionTokens.remove(roomId)
-        return true
+    fun actionToken(context: Context, roomId: String): String? {
+        if (!roomPattern.matches(roomId)) return null
+        val now = System.currentTimeMillis()
+        val prefs = preferences(context)
+        removeExpired(context, now)
+        val expires = prefs.getLong(PENDING_PREFIX + roomId, 0L)
+        if (expires <= now) return null
+        val existing = prefs.getString(TOKEN_PREFIX + roomId, null)
+        if (!existing.isNullOrBlank()) return existing
+        val token = java.util.UUID.randomUUID().toString()
+        prefs.edit().putString(TOKEN_PREFIX + roomId, token).commit()
+        return token
     }
 
     @Synchronized
-    fun registerVerifiedInvitation(roomId: String): Boolean {
-        if (!roomPattern.matches(roomId)) return false
-        val now = SystemClock.elapsedRealtime()
-        pending.entries.removeAll { it.value <= now }
-        actionTokens.keys.retainAll(pending.keys)
-        if (pending.containsKey(roomId) || pending.size >= MAX_PENDING) return false
-        pending[roomId] = now + TTL_MS
-        return true
-    }
-
-    @Synchronized
-    fun isPending(roomId: String): Boolean {
-        val expires = pending[roomId] ?: return false
-        if (expires <= SystemClock.elapsedRealtime()) {
-            pending.remove(roomId)
-            actionTokens.remove(roomId)
+    fun consumeActionToken(context: Context, roomId: String, token: String?): Boolean {
+        if (!roomPattern.matches(roomId) || token == null) return false
+        val now = System.currentTimeMillis()
+        val prefs = preferences(context)
+        removeExpired(context, now)
+        val expires = prefs.getLong(PENDING_PREFIX + roomId, 0L)
+        if (expires <= now || prefs.getString(TOKEN_PREFIX + roomId, null) != token) {
             return false
         }
+        prefs.edit().remove(TOKEN_PREFIX + roomId).commit()
         return true
     }
 
     @Synchronized
-    fun consumeInvitation(roomId: String): Boolean {
-        actionTokens.remove(roomId)
-        val expires = pending.remove(roomId) ?: return false
-        return expires > SystemClock.elapsedRealtime()
+    fun registerVerifiedInvitation(context: Context, roomId: String): Boolean {
+        if (!roomPattern.matches(roomId)) return false
+        val now = System.currentTimeMillis()
+        val prefs = preferences(context)
+        removeExpired(context, now)
+        val pending = prefs.all.keys
+            .filter { it.startsWith(PENDING_PREFIX) }
+        if (PENDING_PREFIX + roomId in pending) return true
+        if (pending.size >= MAX_PENDING) return false
+        return prefs.edit()
+            .putLong(PENDING_PREFIX + roomId, now + TTL_MS)
+            .commit()
     }
 
     @Synchronized
-    fun dismiss(roomId: String) {
-        actionTokens.remove(roomId)
-        pending.remove(roomId)
+    fun consumeInvitation(context: Context, roomId: String): Boolean {
+        if (!roomPattern.matches(roomId)) return false
+        val now = System.currentTimeMillis()
+        val prefs = preferences(context)
+        removeExpired(context, now)
+        val expires = prefs.getLong(PENDING_PREFIX + roomId, 0L)
+        prefs.edit()
+            .remove(PENDING_PREFIX + roomId)
+            .remove(TOKEN_PREFIX + roomId)
+            .commit()
+        return expires > now
     }
 
     @Synchronized
-    fun clear() {
-        pending.clear()
-        actionTokens.clear()
+    fun dismiss(context: Context, roomId: String) {
+        if (!roomPattern.matches(roomId)) return
+        preferences(context).edit()
+            .remove(PENDING_PREFIX + roomId)
+            .remove(TOKEN_PREFIX + roomId)
+            .apply()
+    }
+
+    @Synchronized
+    fun clear(context: Context) {
+        preferences(context).edit().clear().apply()
     }
 }

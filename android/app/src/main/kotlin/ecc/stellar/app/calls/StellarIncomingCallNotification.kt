@@ -8,6 +8,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
+import android.util.Log
 
 object StellarIncomingCallNotification {
 
@@ -27,6 +30,18 @@ object StellarIncomingCallNotification {
             context.getSystemService(Context.NOTIFICATION_SERVICE)
                 as NotificationManager
 
+        if (!manager.areNotificationsEnabled()) {
+            Log.w("StellarFCM", "CALL_NOTIFICATION_BLOCKED: app notifications disabled")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.w("StellarFCM", "CALL_NOTIFICATION_BLOCKED: POST_NOTIFICATIONS denied")
+            return
+        }
+
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
                 NotificationChannel(
@@ -38,6 +53,14 @@ object StellarIncomingCallNotification {
                     setSound(null, null)
                 }
             )
+        }
+
+        if (Build.VERSION.SDK_INT >= 26 &&
+            manager.getNotificationChannel(CHANNEL_ID)?.importance ==
+                NotificationManager.IMPORTANCE_NONE
+        ) {
+            Log.w("StellarFCM", "CALL_NOTIFICATION_BLOCKED: call channel disabled")
+            return
         }
 
         val fullScreen = Intent(
@@ -190,6 +213,7 @@ object StellarIncomingCallNotification {
         }
 
         manager.notify(id(callId), builder.build())
+        Log.i("StellarFCM", "CALL_NOTIFICATION_POSTED: $callId")
     }
 
     fun cancel(context: Context, callId: String) {

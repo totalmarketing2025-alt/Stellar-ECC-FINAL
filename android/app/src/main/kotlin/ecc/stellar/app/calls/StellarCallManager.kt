@@ -71,6 +71,10 @@ object StellarCallManager {
         return true
     }
 
+    fun incomingFailed(callId: String) {
+        pendingIncomingCalls.remove(callId)
+    }
+
     fun removeConnection(callId: String) {
         activeConnections.remove(callId)
         pendingIncomingCalls.remove(callId)
@@ -174,6 +178,65 @@ class StellarConnectionService : ConnectionService() {
     override fun onCreate() {
         super.onCreate()
         StellarCallManager.ensureRegistered(this)
+    }
+
+    override fun onCreateIncomingConnectionFailed(
+        phoneAccount: PhoneAccountHandle,
+        request: ConnectionRequest
+    ) {
+        super.onCreateIncomingConnectionFailed(phoneAccount, request)
+        val requestExtras = request.extras ?: Bundle()
+        val nestedExtras = requestExtras.getBundle(
+            TelecomManager.EXTRA_INCOMING_CALL_EXTRAS
+        )
+        val extras =
+            if (nestedExtras?.containsKey(StellarCallManager.EXTRA_CALL_ID) == true) {
+                nestedExtras
+            } else {
+                requestExtras
+            }
+        val callId = extras.getString(
+            StellarCallManager.EXTRA_CALL_ID
+        ).orEmpty()
+        val remote = extras.getString(
+            StellarCallManager.EXTRA_REMOTE_NICKNAME
+        ).orEmpty()
+        val kind = extras.getString(
+            StellarCallManager.EXTRA_CALL_KIND
+        ) ?: "voice"
+        val chatId = extras.getString(
+            StellarCallManager.EXTRA_CHAT_ID
+        )
+
+        StellarCallManager.incomingFailed(callId)
+        if (callId.isNotBlank() && remote.isNotBlank() &&
+            (kind == "voice" || kind == "video")
+        ) {
+            try {
+                StellarIncomingCallNotification.show(
+                    this,
+                    callId,
+                    remote,
+                    kind,
+                    chatId
+                )
+                android.util.Log.w(
+                    "StellarTelecom",
+                    "Telecom rejected incoming call; fallback notification posted for $callId"
+                )
+            } catch (error: Throwable) {
+                android.util.Log.e(
+                    "StellarTelecom",
+                    "Telecom rejected incoming call and fallback notification failed for $callId",
+                    error
+                )
+            }
+        } else {
+            android.util.Log.e(
+                "StellarTelecom",
+                "Telecom rejected incoming call with invalid fallback metadata"
+            )
+        }
     }
 
     override fun onCreateIncomingConnection(
