@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/media/attachment_payload.dart';
 import '../../core/network/relay_client.dart';
@@ -49,6 +51,27 @@ class RelayListener {
   static const _callPrefix = 'STELLAR_CALL_V1:';
   static const _maxAcceptedCallSignals = 512;
   static const _callReplayRetention = Duration(minutes: 4);
+  static const _foregroundPushChannel =
+      MethodChannel('ecc.stellar.app/push_foreground');
+
+  Future<void> _notifyAndroidIncomingMessage(Iterable<int> deliveryToken) async {
+    if (!Platform.isAndroid) return;
+
+    final messageKey = deliveryToken
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+    try {
+      final shown = await _foregroundPushChannel.invokeMethod<bool>(
+        'showMessageNotification',
+        messageKey,
+      );
+      if (shown != true) {
+        print('ANDROID_MESSAGE_NOTIFICATION_BLOCKED');
+      }
+    } catch (error) {
+      print('ANDROID_MESSAGE_NOTIFICATION_FAILED: $error');
+    }
+  }
 
   void start() {
     _subscription ??=
@@ -160,6 +183,7 @@ class RelayListener {
               ref.invalidate(chatListProvider);
               ref.invalidate(chatMessagesProvider(message.chatId));
               notifyStellarIncomingMessage();
+              await _notifyAndroidIncomingMessage(envelope.deliveryToken);
             }
           } else {
             // Signal-decrypted envelopes are normal chat messages.
@@ -174,6 +198,7 @@ class RelayListener {
               ref.invalidate(chatListProvider);
               ref.invalidate(chatMessagesProvider(message.chatId));
               notifyStellarIncomingMessage();
+              await _notifyAndroidIncomingMessage(envelope.deliveryToken);
             }
           }
 
