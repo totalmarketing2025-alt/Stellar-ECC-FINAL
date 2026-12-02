@@ -79,9 +79,8 @@ internal object StellarGroupCallManager {
         removeExpired(context, now)
         val pending = prefs.all.keys
             .filter { it.startsWith(PENDING_PREFIX) }
-        if (PENDING_PREFIX + roomId in pending || pending.size >= MAX_PENDING) {
-            return false
-        }
+        if (PENDING_PREFIX + roomId in pending) return true
+        if (pending.size >= MAX_PENDING) return false
         return prefs.edit()
             .putLong(PENDING_PREFIX + roomId, now + TTL_MS)
             .commit()
