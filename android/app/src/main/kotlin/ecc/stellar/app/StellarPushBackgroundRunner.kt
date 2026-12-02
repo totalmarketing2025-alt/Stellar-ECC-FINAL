@@ -21,10 +21,11 @@ object StellarPushBackgroundRunner {
 
     private fun showMessageNotification(context: Context, messageKey: String) {
         try {
-            StellarMessageNotifications.show(context, messageKey)
+            val shown = StellarMessageNotifications.show(context, messageKey)
             Log.d(
                 "StellarFCM",
-                "Background local message notification shown"
+                if (shown) "Background local message notification shown"
+                else "Background local message notification blocked"
             )
         } catch (error: Throwable) {
             Log.e(
