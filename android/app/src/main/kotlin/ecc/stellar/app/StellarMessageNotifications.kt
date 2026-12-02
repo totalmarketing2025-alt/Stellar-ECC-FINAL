@@ -16,14 +16,14 @@ object StellarMessageNotifications {
 
     private const val CHANNEL_ID = "stellar_messages"
 
-    fun show(context: Context, messageKey: String) {
+    fun show(context: Context, messageKey: String): Boolean {
         val appContext = context.applicationContext
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE)
             as NotificationManager
 
         if (!manager.areNotificationsEnabled()) {
             Log.w("StellarFCM", "Message notification blocked: app notifications disabled")
-            return
+            return false
         }
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -53,7 +53,7 @@ object StellarMessageNotifications {
                     "StellarFCM",
                     "Message notification blocked: message channel disabled"
                 )
-                return
+                return false
             }
         }
 
@@ -75,6 +75,7 @@ object StellarMessageNotifications {
         // Use the envelope delivery token as the key: FCM/work retries for
         // this message update the same notification instead of adding copies.
         manager.notify(notificationTag(messageKey), 0, notification)
+        return true
     }
 
     private fun baseBuilder(
