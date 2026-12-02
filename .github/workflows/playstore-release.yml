@@ -31,11 +31,12 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.STELLAR_RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STELLAR_RELEASE_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.STELLAR_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.STELLAR_RELEASE_KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
           missing=0
-          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS; do
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
             if [[ -z "${!name}" ]]; then
               echo "A required Play Store signing secret is empty."
               missing=1
@@ -58,8 +59,7 @@ jobs:
             echo "STELLAR_RELEASE_STORE_FILE=$key_path"
             echo "STELLAR_RELEASE_STORE_PASSWORD=$STORE_PASSWORD"
             echo "STELLAR_RELEASE_KEY_ALIAS=$KEY_ALIAS"
-            # This upload key was created with one password for both the store and key.
-            echo "STELLAR_RELEASE_KEY_PASSWORD=$STORE_PASSWORD"
+            echo "STELLAR_RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
 
       - name: Verify release signing key
@@ -78,7 +78,7 @@ jobs:
           fi
 
           fingerprint="$(printf '%s\n' "$listing" | awk '/SHA1:/{print $2; exit}')"
-          expected_fingerprint="83:6B:AE:7F:A5:E2:E3:C8:5B:4C:F2:1F:82:1C:D6:E1:23:A7:0B:BC"
+          expected_fingerprint="28:9C:61:78:B6:1B:D4:A2:1E:5A:AA:7F:42:23:0B:23:C2:0D:67:B9"
           echo "Decoded upload key SHA1: ${fingerprint:-not found}"
           if [[ "$fingerprint" != "$expected_fingerprint" ]]; then
             echo "::error::The decoded keystore is not the clean Play Store upload key whose SHA1 fingerprint was verified locally."
