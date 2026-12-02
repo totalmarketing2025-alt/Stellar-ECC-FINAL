@@ -78,7 +78,7 @@ jobs:
           fi
 
           fingerprint="$(printf '%s\n' "$listing" | awk '/SHA1:/{print $2; exit}')"
-          expected_fingerprint="83:6B:AE:7F:A5:E2:E3:C8:5B:4C:F2:1F:82:1C:D6:E1:23:A7:0B:BC"
+          expected_fingerprint="28:9C:61:78:B6:1B:D4:A2:1E:5A:AA:7F:42:23:0B:23:C2:0D:67:B9"
           echo "Decoded upload key SHA1: ${fingerprint:-not found}"
           if [[ "$fingerprint" != "$expected_fingerprint" ]]; then
             echo "::error::The decoded keystore is not the clean Play Store upload key whose SHA1 fingerprint was verified locally."
