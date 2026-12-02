@@ -1,0 +1,97 @@
+name: Play Store Android Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+
+      - name: Prepare release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.STELLAR_RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STELLAR_RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.STELLAR_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.STELLAR_RELEASE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "A required Play Store signing secret is empty."
+              missing=1
+            fi
+          done
+          if [[ "$missing" -ne 0 ]]; then
+            echo "Configure the Play Store signing secrets before running this workflow."
+            exit 1
+          fi
+
+          key_path="$RUNNER_TEMP/stellar-release-upload.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key_path"
+          chmod 600 "$key_path"
+          if [[ ! -s "$key_path" ]]; then
+            echo "The release signing keystore decoded to an empty file."
+            exit 1
+          fi
+
+          {
+            echo "STELLAR_RELEASE_STORE_FILE=$key_path"
+            echo "STELLAR_RELEASE_STORE_PASSWORD=$STORE_PASSWORD"
+            echo "STELLAR_RELEASE_KEY_ALIAS=$KEY_ALIAS"
+            echo "STELLAR_RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Get packages
+        run: flutter pub get
+
+      - name: Run Flutter tests
+        run: flutter test
+
+      - name: Run Android release unit tests
+        run: cd android && ./gradlew :app:testReleaseUnitTest --no-daemon
+
+      - name: Build Play Store app bundle
+        run: flutter build appbundle --release
+
+      - name: Build signed release APK
+        run: flutter build apk --release
+
+      - name: Verify signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          jarsigner -verify -certs build/app/outputs/bundle/release/app-release.aab
+          apk_signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -n "$apk_signer"
+          "$apk_signer" verify --verbose build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload signed Play Store release
+        uses: actions/upload-artifact@v4
+        with:
+          name: stellar-playstore-release
+          if-no-files-found: error
+          path: |
+            build/app/outputs/bundle/release/app-release.aab
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/mapping/release/mapping.txt
