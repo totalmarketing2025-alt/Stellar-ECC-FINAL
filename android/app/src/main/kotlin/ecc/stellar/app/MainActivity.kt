@@ -195,19 +195,19 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(actions)
                 }
                 "registerVerifiedInvitation" -> {
-                    val registered = manager.registerVerifiedInvitation(roomId)
+                    val registered = manager.registerVerifiedInvitation(applicationContext, roomId)
                     if (registered) {
                         ecc.stellar.app.calls.StellarGroupCallNotification.show(applicationContext, roomId)
                     }
                     result.success(registered)
                 }
                 "consumeInvitation" -> {
-                    val consumed = manager.consumeInvitation(roomId)
+                    val consumed = manager.consumeInvitation(applicationContext, roomId)
                     ecc.stellar.app.calls.StellarGroupCallNotification.cancel(applicationContext, roomId)
                     result.success(consumed)
                 }
                 "dismissInvitation" -> {
-                    manager.dismiss(roomId)
+                    manager.dismiss(applicationContext, roomId)
                     ecc.stellar.app.calls.StellarGroupCallNotification.cancel(applicationContext, roomId)
                     result.success(true)
                 }
@@ -1038,7 +1038,7 @@ class MainActivity : FlutterFragmentActivity() {
                 (groupAction == "join" || groupAction == "decline") &&
                 intent?.dataString == "stellar-group-action://invitation/$groupRoom/$groupAction" &&
                 ecc.stellar.app.calls.StellarGroupCallManager.consumeActionToken(
-                    groupRoom, intent?.getStringExtra("stellar.group.token"))) {
+                    applicationContext, groupRoom, intent?.getStringExtra("stellar.group.token"))) {
                 if (pendingGroupActions.size < 4) {
                     pendingGroupActions.putIfAbsent(groupRoom, mapOf(
                         "roomId" to groupRoom, "action" to groupAction
