@@ -664,12 +664,12 @@ class _WantedModeSheetState extends ConsumerState<_WantedModeSheet>
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(stellarText(context, "Cancel")),
+              child: Text(stellarText(dialogContext, "Cancel")),
             ),
             FilledButton(
               onPressed: () =>
                   Navigator.of(dialogContext).pop(controller.text),
-              child: Text(stellarText(context, "Verify")),
+              child: Text(stellarText(dialogContext, "Verify")),
             ),
           ],
         ),
@@ -745,7 +745,7 @@ class _WantedModeSheetState extends ConsumerState<_WantedModeSheet>
         barrierDismissible: true,
         builder: (dialogContext) {
           return AlertDialog(
-            title: Text(stellarText(context, "Confirm app PIN")),
+            title: Text(stellarText(dialogContext, "Confirm app PIN")),
             content: TextField(
               controller: controller,
               autofocus: true,
@@ -764,12 +764,12 @@ class _WantedModeSheetState extends ConsumerState<_WantedModeSheet>
               TextButton(
                 onPressed: () =>
                     Navigator.of(dialogContext).pop(),
-                child: Text(stellarText(context, "Cancel")),
+                child: Text(stellarText(dialogContext, "Cancel")),
               ),
               FilledButton(
                 onPressed: () => Navigator.of(dialogContext)
                     .pop(controller.text),
-                child: Text(stellarText(context, "Confirm")),
+                child: Text(stellarText(dialogContext, "Confirm")),
               ),
             ],
           );

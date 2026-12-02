@@ -407,25 +407,16 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
       supportedLocales: AppLocalizations.supportedLocales,
       routerConfig: router,
       builder: (context, child) {
-        // Keep Wanted Mode's visual toggle below MaterialApp.router. Watching
-        // this provider in StellarEccApp.build rebuilt the entire router while
-        // the Wanted Mode PIN dialog/bottom sheet was active. That can leave
-        // inherited dependents in an inactive route subtree and trip Flutter's
-        // InheritedElement.debugDeactivated assertion when monitoring starts.
-        return Consumer(
-          builder: (context, ref, _) {
-            final wantedModeEnabled =
-                ref.watch(wantedModeWipeEnabledProvider);
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                child ?? const SizedBox.shrink(),
-                if (wantedModeEnabled)
-                  const _WantedModePurpleBottomGlow(),
-                const _StellarIncomingEdgeGlow(),
-              ],
-            );
-          },
+        // Keep the router subtree and overlay child order stable while the
+        // Wanted Mode switch updates. Conditional Stack children were being
+        // inserted/removed while its PIN dialog was open.
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            child ?? const SizedBox.shrink(),
+            const _WantedModeGlowHost(),
+            const _StellarIncomingEdgeGlow(),
+          ],
         );
       },
     );
@@ -433,6 +424,28 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
 }
 
 
+
+class _WantedModeGlowHost extends ConsumerWidget {
+  const _WantedModeGlowHost();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final enabled = ref.watch(wantedModeWipeEnabledProvider);
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 0,
+      height: 22,
+      child: IgnorePointer(
+        child: AnimatedOpacity(
+          opacity: enabled ? 1 : 0,
+          duration: const Duration(milliseconds: 180),
+          child: const _WantedModePurpleBottomGlow(),
+        ),
+      ),
+    );
+  }
+}
 
 // WANTED_MODE_PURPLE_BOTTOM_GLOW_V1
 class _WantedModePurpleBottomGlow extends StatefulWidget {
@@ -459,42 +472,34 @@ class _WantedModePurpleBottomGlowState
 
   @override
   Widget build(BuildContext context) {
-    return Positioned(
-      left: 0,
-      right: 0,
-      bottom: 0,
-      height: 22,
-      child: IgnorePointer(
-        child: AnimatedBuilder(
-          animation: _controller,
-          builder: (context, _) {
-            final intensity = 0.25 + (_controller.value * 0.15);
-            const purple = Color(0xFF9B4DFF);
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final intensity = 0.25 + (_controller.value * 0.15);
+        const purple = Color(0xFF9B4DFF);
 
-            return Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.transparent,
-                    purple.withOpacity(intensity * 0.35),
-                    purple.withOpacity(intensity),
-                  ],
-                  stops: const [0.0, 0.55, 1.0],
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: purple.withOpacity(intensity * 0.25),
-                    blurRadius: 12,
-                    spreadRadius: 1,
-                  ),
-                ],
+        return Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.transparent,
+                purple.withOpacity(intensity * 0.35),
+                purple.withOpacity(intensity),
+              ],
+              stops: const [0.0, 0.55, 1.0],
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: purple.withOpacity(intensity * 0.25),
+                blurRadius: 12,
+                spreadRadius: 1,
               ),
-            );
-          },
-        ),
-      ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
