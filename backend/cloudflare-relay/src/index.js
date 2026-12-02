@@ -263,6 +263,7 @@ async function sendFcmMessage({
   accessToken,
   token,
   data,
+  eventKind = "message",
   priority = "normal",
   ttl = "604800s",
   collapseKey = "stellar-sync",
@@ -296,9 +297,7 @@ async function sendFcmMessage({
     } catch (error) {
       console.error("FCM_FETCH_ERROR", JSON.stringify({
         platform,
-        kind: data?.type === "call" || data?.type === "group-call"
-          ? "call"
-          : data?.wakeKind || "message",
+        kind: eventKind,
         wakeId: data?.wakeId || null,
         attempt: attempt + 1,
         error: String(error),
@@ -307,9 +306,7 @@ async function sendFcmMessage({
       if (attempt === 2) {
         console.error("FCM_SEND_FAILURE", JSON.stringify({
           platform,
-          kind: data?.type === "call" || data?.type === "group-call"
-            ? "call"
-            : data?.wakeKind || "message",
+          kind: eventKind,
           wakeId: data?.wakeId || null,
           reason: "network_error",
           attempts: attempt + 1,
@@ -327,9 +324,7 @@ async function sendFcmMessage({
       console.log("FCM_SEND_SUCCESS", JSON.stringify({
         status: response.status,
         platform,
-        kind: data?.type === "call" || data?.type === "group-call"
-          ? "call"
-          : data?.wakeKind || "message",
+        kind: eventKind,
         wakeId: data?.wakeId || null,
         attempt: attempt + 1,
       }));
@@ -342,9 +337,7 @@ async function sendFcmMessage({
       console.error("FCM_SEND_FAILURE", JSON.stringify({
         status: response.status,
         platform,
-        kind: data?.type === "call" || data?.type === "group-call"
-          ? "call"
-          : data?.wakeKind || "message",
+        kind: eventKind,
         wakeId: data?.wakeId || null,
         reason: "invalid_token",
         attempt: attempt + 1,
@@ -356,9 +349,7 @@ async function sendFcmMessage({
       console.error("FCM_SEND_FAILURE", JSON.stringify({
         status: response.status,
         platform,
-        kind: data?.type === "call" || data?.type === "group-call"
-          ? "call"
-          : data?.wakeKind || "message",
+        kind: eventKind,
         wakeId: data?.wakeId || null,
         reason: responseKind,
         attempt: attempt + 1,
@@ -369,9 +360,7 @@ async function sendFcmMessage({
     console.warn("FCM_RETRY", JSON.stringify({
       status: response.status,
       platform,
-      kind: data?.type === "call" || data?.type === "group-call"
-        ? "call"
-        : data?.wakeKind || "message",
+      kind: eventKind,
       wakeId: data?.wakeId || null,
       nextAttempt: attempt + 2,
     }));
@@ -1759,7 +1748,6 @@ export class RelayRoom {
         data: {
           wake: "1",
           wakeId,
-          wakeKind: callMeta ? "call" : wakeKind,
           ...(callMeta?.group === true
             ? { type: "group-call", roomId: callMeta.callId, sentAt: String(callMeta.sentAt) }
             : callMeta
@@ -1777,6 +1765,7 @@ export class RelayRoom {
         // Chat wakes and calls are time-sensitive. Delivery receipts only
         // need a background sync and must not consume high-priority budget.
         priority: callMeta || wakeKind === "message" ? "high" : "normal",
+        eventKind: callMeta ? "call" : wakeKind,
         ttl: callMeta ? "45s" : "604800s",
         collapseKey: callMeta
           ? null
@@ -1809,7 +1798,7 @@ export class RelayRoom {
     const failed = results.filter((item) => item.result === "other").length;
 
     console.log("FCM_SEND_SUMMARY", JSON.stringify({
-      kind: callMeta ? "call" : "message",
+      kind: callMeta ? "call" : wakeKind,
       total: results.length,
       sent,
       failed,
