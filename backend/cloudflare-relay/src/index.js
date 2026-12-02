@@ -2427,14 +2427,14 @@ export class RelayRoom {
       }
     }
 
-    // Wake only offline recipients. Push failure cannot affect the queue.
-    if (!recipientOnline) {
-      this.ctx.waitUntil(
-        this.sendPushWake(recipient).catch(() => {
-          console.error("FCM_PUSH_WAKE_FAILED");
-        }),
-      );
-    }
+    // Always send a content-free wake. Android may suspend an app while
+    // its authenticated relay socket still appears online; FCM is needed to
+    // drain the durable queue and display notifications in that state.
+    this.ctx.waitUntil(
+      this.sendPushWake(recipient).catch(() => {
+        console.error("FCM_PUSH_WAKE_FAILED");
+      }),
+    );
   }
 
   async webSocketClose(ws) {
