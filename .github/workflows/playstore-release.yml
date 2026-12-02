@@ -67,24 +67,38 @@ jobs:
         run: |
           set -euo pipefail
           key_file="$RUNNER_TEMP/stellar-upload-key-check.csr"
-          keytool -list \
+
+          if ! listing="$(keytool -list -v \
             -storetype JKS \
             -keystore "$STELLAR_RELEASE_STORE_FILE" \
             -storepass "$STELLAR_RELEASE_STORE_PASSWORD" \
-            -alias "$STELLAR_RELEASE_KEY_ALIAS" >/dev/null
-          if ! keytool -certreq \
+            -alias "$STELLAR_RELEASE_KEY_ALIAS" 2>&1)"; then
+            printf '%s\n' "$listing"
+            exit 1
+          fi
+
+          fingerprint="$(printf '%s\n' "$listing" | awk '/SHA1:/{print $2; exit}')"
+          expected_fingerprint="79:F7:93:5D:4D:30:ED:5E:3B:BB:6D:FE:1D:3F:FA:A1:D4:97:E7:17"
+          echo "Decoded upload key SHA1: ${fingerprint:-not found}"
+          if [[ "$fingerprint" != "$expected_fingerprint" ]]; then
+            echo "::error::The decoded keystore is not the clean Play Store upload key whose SHA1 fingerprint was verified locally."
+            exit 1
+          fi
+
+          if ! certreq_output="$(keytool -certreq \
             -storetype JKS \
             -keystore "$STELLAR_RELEASE_STORE_FILE" \
             -storepass "$STELLAR_RELEASE_STORE_PASSWORD" \
             -alias "$STELLAR_RELEASE_KEY_ALIAS" \
             -keypass "$STELLAR_RELEASE_KEY_PASSWORD" \
-            -file "$key_file" >/dev/null; then
-            echo "::error::The JKS store password and alias were accepted, but the private key could not be unlocked with the configured single password."
+            -file "$key_file" 2>&1)"; then
+            printf '%s\n' "$certreq_output"
+            echo "::error::keytool could not create a certificate request from the decoded upload key."
             rm -f "$key_file"
             exit 1
           fi
           rm -f "$key_file"
-          echo "The JKS keystore, alias, and private key password are valid."
+          echo "The expected clean JKS upload key and private key password are valid."
 
       - name: Get packages
         run: flutter pub get
