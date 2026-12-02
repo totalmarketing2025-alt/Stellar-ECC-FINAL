@@ -21,6 +21,11 @@ object StellarMessageNotifications {
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE)
             as NotificationManager
 
+        if (!manager.areNotificationsEnabled()) {
+            Log.w("StellarFCM", "Message notification blocked: app notifications disabled")
+            return
+        }
+
         if (Build.VERSION.SDK_INT >= 33 &&
             appContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
@@ -40,6 +45,16 @@ object StellarMessageNotifications {
                     lightColor = Color.rgb(139, 92, 246)
                 },
             )
+
+            if (manager.getNotificationChannel(CHANNEL_ID)?.importance ==
+                NotificationManager.IMPORTANCE_NONE
+            ) {
+                Log.w(
+                    "StellarFCM",
+                    "Message notification blocked: message channel disabled"
+                )
+                return
+            }
         }
 
         val launch = appContext.packageManager

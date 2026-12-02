@@ -18,8 +18,10 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
 
         val data = remoteMessage.data
 
-        Log.i("StellarFCM", "FCM-11 push received: type=" +
-            (data["type"] ?: "message") + ", wake=" + (data["wake"] ?: "0"))
+        Log.i("StellarFCM", "Push received: type=" +
+            (data["type"] ?: "message") +
+            ", wake=" + (data["wake"] ?: "0") +
+            ", wakeId=" + (data["wakeId"] ?: "none"))
 
         if (data["type"] == "group-call") {
             val wake = StellarGroupCallWake.parse(data)
@@ -53,6 +55,9 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
 
     private fun scheduleBackgroundMessageSync() {
         try {
+            // Persist a single pending bit before enqueueing. The relay queue
+            // is authoritative, so several wake pings can be coalesced.
+            StellarPushSyncSignal.markPending(applicationContext)
             val request =
                 OneTimeWorkRequestBuilder<StellarPushSyncWorker>()
                     .build()
@@ -67,7 +72,7 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
 
             Log.d(
                 "StellarFCM",
-                "FIX1 push sync scheduled"
+                "Push sync scheduled; wake marked pending"
             )
         } catch (error: Throwable) {
             Log.e(

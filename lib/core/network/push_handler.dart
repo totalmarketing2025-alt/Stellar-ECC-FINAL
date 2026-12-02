@@ -55,18 +55,28 @@ class PushHandler {
       );
     }
 
-    unawaited(_registerCurrentTokenWithRetry());
+    unawaited(_registerCurrentTokenWithRetry().catchError((error, stackTrace) {
+      print('FCM token registration failed after retries: $error');
+    }));
 
     messaging.onTokenRefresh.listen(
-      (token) => unawaited(_enqueueTokenRegistration(token)),
+      (token) => unawaited(_enqueueTokenRegistration(token).catchError(
+        (error, stackTrace) {
+          print('FCM refreshed token registration failed after retries: $error');
+        },
+      )),
     );
 
-    FirebaseMessaging.onMessage.listen((_) => _handleWake());
-    FirebaseMessaging.onMessageOpenedApp.listen((_) => _handleWake());
+    FirebaseMessaging.onMessage.listen(
+      (_) => unawaited(_handleWakeSafely()),
+    );
+    FirebaseMessaging.onMessageOpenedApp.listen(
+      (_) => unawaited(_handleWakeSafely()),
+    );
 
     final initialMessage = await messaging.getInitialMessage();
     if (initialMessage != null) {
-      await _handleWake();
+      await _handleWakeSafely();
     }
   }
 
@@ -86,11 +96,11 @@ class PushHandler {
           await _enqueueTokenRegistration(token);
           // Never log the FCM token itself.
           print('FCM-11: push token registered with Directory');
+          return;
         } else {
-          print('FCM-11: Firebase returned no push token');
+          lastError = StateError('Firebase returned no push token');
+          lastStack = StackTrace.current;
         }
-
-        return;
       } catch (error, stack) {
         lastError = error;
         lastStack = stack;
@@ -208,6 +218,14 @@ class PushHandler {
 
     if (!relayClient.isConnected) {
       await relayClient.connect(peer: nickname);
+    }
+  }
+
+  Future<void> _handleWakeSafely() async {
+    try {
+      await _handleWake();
+    } catch (error) {
+      print('FCM wake handling failed; relay reconnect will retry: $error');
     }
   }
 }
