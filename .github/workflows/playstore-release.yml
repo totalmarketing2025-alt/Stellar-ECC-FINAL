@@ -31,11 +31,12 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.STELLAR_RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STELLAR_RELEASE_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.STELLAR_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.STELLAR_RELEASE_KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
           missing=0
-          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS; do
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
             if [[ -z "${!name}" ]]; then
               echo "A required Play Store signing secret is empty."
               missing=1
@@ -58,8 +59,7 @@ jobs:
             echo "STELLAR_RELEASE_STORE_FILE=$key_path"
             echo "STELLAR_RELEASE_STORE_PASSWORD=$STORE_PASSWORD"
             echo "STELLAR_RELEASE_KEY_ALIAS=$KEY_ALIAS"
-            # This upload key was created with one password for both the store and key.
-            echo "STELLAR_RELEASE_KEY_PASSWORD=$STORE_PASSWORD"
+            echo "STELLAR_RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
 
       - name: Verify release signing key
