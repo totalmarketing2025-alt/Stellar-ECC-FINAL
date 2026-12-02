@@ -32,7 +32,7 @@ internal object StellarGroupCallNotification {
         if (Build.VERSION.SDK_INT >= 26 &&
             manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE
         ) return false
-        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return false
         val pending = PendingIntent.getActivity(context, 0, launch,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         fun actionIntent(action: String): PendingIntent {
