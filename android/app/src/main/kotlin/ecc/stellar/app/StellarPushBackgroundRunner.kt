@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import ecc.stellar.app.calls.StellarGroupCallManager
+import ecc.stellar.app.calls.StellarGroupCallNotification
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.embedding.engine.loader.FlutterLoader
@@ -19,7 +21,7 @@ object StellarPushBackgroundRunner {
 
     private val engineLock = Any()
 
-    private fun showMessageNotification(context: Context, messageKey: String) {
+    private fun showMessageNotification(context: Context, messageKey: String): Boolean {
         try {
             val shown = StellarMessageNotifications.show(context, messageKey)
             Log.d(
@@ -27,12 +29,14 @@ object StellarPushBackgroundRunner {
                 if (shown) "Background local message notification shown"
                 else "Background local message notification blocked"
             )
+            return shown
         } catch (error: Throwable) {
             Log.e(
                 "StellarFCM",
                 "Background local message notification failed",
                 error
             )
+            return false
         }
     }
 
@@ -83,8 +87,31 @@ object StellarPushBackgroundRunner {
                                     null,
                                 )
                             } else {
-                                showMessageNotification(context, messageKey)
-                                result.success(true)
+                                result.success(
+                                    showMessageNotification(context, messageKey)
+                                )
+                            }
+                        } else if (call.method == "registerVerifiedGroupInvitation") {
+                            val arguments = call.arguments as? Map<*, *>
+                            val roomId = arguments?.get("roomId") as? String
+                            if (roomId.isNullOrBlank() ||
+                                !Regex("[0-9a-f]{32}").matches(roomId)
+                            ) {
+                                result.success(false)
+                            } else {
+                                val registered =
+                                    StellarGroupCallManager.registerVerifiedInvitation(
+                                        context,
+                                        roomId
+                                    )
+                                val shown = registered &&
+                                    StellarGroupCallNotification.show(context, roomId)
+                                Log.i(
+                                    "StellarFCM",
+                                    if (shown) "Verified background group call notification shown"
+                                    else "Verified background group call notification blocked"
+                                )
+                                result.success(shown)
                             }
                         } else if (call.method == "hasPendingLocalWipe") {
                             result.success(
