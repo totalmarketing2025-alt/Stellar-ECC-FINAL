@@ -31,7 +31,7 @@ object StellarMessageNotifications {
                 PackageManager.PERMISSION_GRANTED
         ) {
             Log.w("StellarFCM", "Message notification blocked: permission denied")
-            return
+            return false
         }
 
         if (Build.VERSION.SDK_INT >= 26) {
