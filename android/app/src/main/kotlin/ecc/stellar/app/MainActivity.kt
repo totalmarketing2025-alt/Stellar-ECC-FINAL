@@ -129,6 +129,10 @@ class MainActivity : FlutterFragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
         )
+
+        // Notification action PendingIntents can cold-start the activity
+        // after Android has recreated the app process.
+        deliverIntent(intent)
     }
 
     override fun configureFlutterEngine(
