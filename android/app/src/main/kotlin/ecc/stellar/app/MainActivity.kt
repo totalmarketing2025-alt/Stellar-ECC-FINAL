@@ -25,6 +25,7 @@ class MainActivity : FlutterFragmentActivity() {
         private const val WANTED_MODE_CHANNEL = "ecc.stellar.app/wanted_mode_monitor"
         private const val WANTED_NAVIGATION_CHANNEL = "ecc.stellar.app/wanted_mode_navigation"
         private const val EDGE_CHANNEL = "ecc.stellar.app/edge_lighting"
+        private const val FOREGROUND_PUSH_CHANNEL = "ecc.stellar.app/push_foreground"
         private const val OPEN_WANTED_SECURITY_ACTION = "ecc.stellar.app.OPEN_WANTED_SECURITY"
         private const val WANTED_NAV_PREFS = "stellar_wanted_navigation"
         private const val PREF_PENDING_SECURITY_NAVIGATION = "pending_security_navigation"
@@ -134,6 +135,23 @@ class MainActivity : FlutterFragmentActivity() {
         flutterEngine: FlutterEngine
     ) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            FOREGROUND_PUSH_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "showMessageNotification") {
+                result.notImplemented()
+            } else {
+                val messageKey = call.arguments as? String
+                if (messageKey.isNullOrBlank()) {
+                    result.error("INVALID_MESSAGE_KEY", "Missing message key", null)
+                } else {
+                    result.success(
+                        StellarMessageNotifications.show(applicationContext, messageKey)
+                    )
+                }
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "ecc.stellar.app/group_calls"
