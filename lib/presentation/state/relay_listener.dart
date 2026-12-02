@@ -3,8 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/media/attachment_payload.dart';
 import '../../core/network/relay_client.dart';
@@ -54,7 +54,9 @@ class RelayListener {
   static const _foregroundPushChannel =
       MethodChannel('ecc.stellar.app/push_foreground');
 
-  Future<void> _notifyAndroidIncomingMessage(Iterable<int> deliveryToken) async {
+  Future<void> _notifyAndroidIncomingMessage(
+    Iterable<int> deliveryToken,
+  ) async {
     if (!Platform.isAndroid) return;
 
     final messageKey = deliveryToken
