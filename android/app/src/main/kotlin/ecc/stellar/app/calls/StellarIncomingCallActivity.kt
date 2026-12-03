@@ -100,7 +100,9 @@ class StellarIncomingCallActivity : Activity() {
             }
 
             ACTION_REJECT -> {
-                forwardAction("open_incoming_call", callId, remote, kind, chatId)
+                // Declining is an explicit action and must reach Flutter even
+                // while the app is PIN-locked. Only Answer opens the call UI.
+                forwardAction("reject", callId, remote, kind, chatId)
                 return
             }
 
@@ -286,7 +288,9 @@ class StellarIncomingCallActivity : Activity() {
                 }
 
                 setOnClickListener {
-                    forwardAction("open_incoming_call", callId, remote, kind, chatId)
+                    val forwardedAction =
+                        if (action == "reject") "reject" else "open_incoming_call"
+                    forwardAction(forwardedAction, callId, remote, kind, chatId)
                 }
             }
         }
