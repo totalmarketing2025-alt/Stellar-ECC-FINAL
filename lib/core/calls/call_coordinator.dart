@@ -51,6 +51,7 @@ class CallCoordinator {
   Timer? _ringTimeout;
   Timer? _disconnectGraceTimeout;
   Timer? _outgoingRingTimeout;
+  Timer? _connectionTimeout;
 
   CallSession? _activeSession;
   bool _activeCallIsOutgoing = false;
@@ -63,6 +64,7 @@ class CallCoordinator {
   static const int _maxPendingPreOfferIceSignals = 128;
   static const Duration _disconnectGraceDuration = Duration(seconds: 15);
   static const Duration _callStartTimeout = Duration(seconds: 30);
+  static const Duration _connectionTimeoutDuration = Duration(seconds: 30);
   static const Duration _outgoingRingDuration = Duration(seconds: 45);
 
   final StreamController<CallSession?> _sessionController =
@@ -114,6 +116,8 @@ class CallCoordinator {
 
     switch (state) {
       case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
+        _connectionTimeout?.cancel();
+        _connectionTimeout = null;
         // Ignore late connection events after this call has ended or failed.
         if (session.state == CallState.failed ||
             session.state == CallState.ended) {
@@ -129,6 +133,13 @@ class CallCoordinator {
           connectedAt: session.connectedAt ?? DateTime.now(),
         );
         _sessionController.add(_activeSession);
+        break;
+
+      case RTCPeerConnectionState.RTCPeerConnectionStateConnecting:
+        if (session.state == CallState.connecting ||
+            session.state == CallState.answering) {
+          _startConnectionTimeout(session);
+        }
         break;
 
       case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
@@ -153,6 +164,8 @@ class CallCoordinator {
         break;
 
       case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+        _connectionTimeout?.cancel();
+        _connectionTimeout = null;
         _stopCallAudio(session.callId);
         _disconnectGraceTimeout?.cancel();
         _disconnectGraceTimeout = null;
@@ -178,6 +191,8 @@ class CallCoordinator {
         break;
 
       case RTCPeerConnectionState.RTCPeerConnectionStateClosed:
+        _connectionTimeout?.cancel();
+        _connectionTimeout = null;
         _stopCallAudio(session.callId);
         _disconnectGraceTimeout?.cancel();
         _disconnectGraceTimeout = null;
@@ -202,6 +217,53 @@ class CallCoordinator {
       default:
         break;
     }
+  }
+
+  void _startConnectionTimeout(CallSession session) {
+    if (_connectionTimeout != null) return;
+    final callId = session.callId;
+    _connectionTimeout = Timer(_connectionTimeoutDuration, () {
+      unawaited(_expireConnectionTimeout(callId));
+    });
+  }
+
+  Future<void> _expireConnectionTimeout(String callId) async {
+    final session = _activeSession;
+    if (session == null ||
+        session.callId != callId ||
+        (session.state != CallState.connecting &&
+            session.state != CallState.answering)) {
+      return;
+    }
+
+    _connectionTimeout = null;
+    _stopCallAudio(callId);
+    print('CALL_CONNECT_TIMEOUT: callId=$callId state=${session.state}');
+    _publishHistory(session, phase: 'ended', outcome: 'failed');
+    _activeSession = session.copyWith(state: CallState.failed);
+    _sessionController.add(_activeSession);
+
+    try {
+      final remote = session.remoteNickname;
+      if (remote != null && remote.isNotEmpty) {
+        await _callService.endForRemote(remote)
+            .timeout(const Duration(seconds: 3));
+      } else {
+        await _callService.end();
+      }
+    } catch (error) {
+      print('CALL_CONNECT_TIMEOUT_CLEANUP: $error');
+    }
+
+    if (_activeSession?.callId != callId) return;
+    _activeSession = null;
+    _activeCallIsOutgoing = false;
+    _lastSignal = null;
+    _pendingPlatformAction = null;
+    _pendingIncomingIceSignals.clear();
+    _pendingPreOfferIceSignals.remove(callId);
+    _answeringCallIds.remove(callId);
+    _sessionController.add(null);
   }
 
   Future<void> _expireDisconnectedCall(String callId) async {
@@ -254,6 +316,8 @@ class CallCoordinator {
     _disconnectGraceTimeout = null;
     _outgoingRingTimeout?.cancel();
     _outgoingRingTimeout = null;
+    _connectionTimeout?.cancel();
+    _connectionTimeout = null;
 
     if (_activeSession != null) {
       throw StateError('Another call is already active');
@@ -497,6 +561,8 @@ class CallCoordinator {
   }
 
   Future<void> endActiveCall() async {
+    _connectionTimeout?.cancel();
+    _connectionTimeout = null;
     _ringTimeout?.cancel();
     _disconnectGraceTimeout?.cancel();
     _disconnectGraceTimeout = null;
@@ -921,6 +987,7 @@ class CallCoordinator {
         _activeSession = _activeSession?.copyWith(
           state: CallState.connecting,
         );
+        _startConnectionTimeout(_activeSession!);
         _sessionController.add(_activeSession);
         break;
 
@@ -1200,6 +1267,7 @@ class CallCoordinator {
             _activeSession = _activeSession?.copyWith(
               state: CallState.connecting,
             );
+            _startConnectionTimeout(_activeSession!);
             _sessionController.add(_activeSession);
           }
 
