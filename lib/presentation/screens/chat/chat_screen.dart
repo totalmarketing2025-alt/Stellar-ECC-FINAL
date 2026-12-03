@@ -427,7 +427,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       // stores a different peer-based ID). The message is already scoped to
       // this chat by the database, so do not compare the sender's embedded ID.
       if (event == null) {
-        timeline.add(_ChatTimelineItem.message(message));
+        // Call history payloads are internal control messages. If an older or
+        // malformed payload cannot be parsed, never expose its raw JSON bubble.
+        if (!message.bodyPlaintext.startsWith(CallEventPayload.prefix)) {
+          timeline.add(_ChatTimelineItem.message(message));
+        }
         continue;
       }
 
