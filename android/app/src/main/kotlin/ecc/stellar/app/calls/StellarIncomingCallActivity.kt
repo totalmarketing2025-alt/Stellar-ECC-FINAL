@@ -95,7 +95,9 @@ class StellarIncomingCallActivity : Activity() {
 
         when (action) {
             ACTION_ANSWER -> {
-                forwardAction("open_incoming_call", callId, remote, kind, chatId)
+                // Answer is an explicit call action. The incoming-call route
+                // is allowed while locked; private app screens still require PIN.
+                forwardAction("answer", callId, remote, kind, chatId)
                 return
             }
 
@@ -288,9 +290,7 @@ class StellarIncomingCallActivity : Activity() {
                 }
 
                 setOnClickListener {
-                    val forwardedAction =
-                        if (action == "reject") "reject" else "open_incoming_call"
-                    forwardAction(forwardedAction, callId, remote, kind, chatId)
+                    forwardAction(action, callId, remote, kind, chatId)
                 }
             }
         }
