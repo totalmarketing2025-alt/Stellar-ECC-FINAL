@@ -1,8 +1,10 @@
 package ecc.stellar.app
 
+import android.os.Build
 import android.util.Log
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 
 import com.google.firebase.messaging.FirebaseMessagingService
@@ -58,9 +60,20 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
             // Persist a single pending bit before enqueueing. The relay queue
             // is authoritative, so several wake pings can be coalesced.
             StellarPushSyncSignal.markPending(applicationContext)
-            val request =
+            val requestBuilder =
                 OneTimeWorkRequestBuilder<StellarPushSyncWorker>()
-                    .build()
+
+            // High-priority FCM grants a brief expedited-work exemption on
+            // Android 12+. Use it so the relay fetch finishes after the
+            // messaging service callback has returned. Older Android versions
+            // keep the regular WorkManager path to avoid an FGS notification.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                requestBuilder.setExpedited(
+                    OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST
+                )
+            }
+
+            val request = requestBuilder.build()
 
             WorkManager
                 .getInstance(applicationContext)
