@@ -525,6 +525,10 @@ final isUnlockedProvider = StateProvider<bool>((ref) => false);
 /// Set only after startup confirms no PIN exists on this device.
 final pinSetupRequiredProvider = StateProvider<bool>((ref) => false);
 
+/// Whether the existing app PIN is required on each cold launch.
+/// Defaults to true so existing installs preserve their current lock behavior.
+final pinRequiredOnOpenProvider = StateProvider<bool>((ref) => true);
+
 // Call notification navigation is not a call decision. This ID is used only
 // after PIN unlock and must match a live authenticated incoming offer.
 final pendingIncomingCallNavigationProvider = StateProvider<String?>((ref) => null);
