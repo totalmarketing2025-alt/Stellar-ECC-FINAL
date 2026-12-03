@@ -585,6 +585,10 @@ class ChatRepository {
     // Capture the expected recipient for this direct message.
     await db.messageDao.trackRecipients(messageId, [peerName]);
 
+    // Publish the locally persisted optimistic message before any session or
+    // network work can delay the send.
+    onChatChanged?.call(chatId);
+
     try {
       if (attachmentBytes != null &&
           attachmentMimeType != null &&
@@ -685,7 +689,9 @@ class ChatRepository {
 
       if (pendingTransport == null) {
         await db.messageDao.updateStatus(messageId, 'failed');
-      } else {
+      }
+      onChatChanged?.call(chatId);
+      if (pendingTransport != null) {
         print(
           'SEND_DIRECT_MESSAGE_RETRY_PENDING: '
           'messageId=$messageId state=${pendingTransport['state']}',
@@ -792,6 +798,9 @@ class ChatRepository {
 
     // Snapshot all expected group recipients for this message.
     await db.messageDao.trackRecipients(messageId, remoteMembers);
+
+    // Group messages should also appear locally before relay delivery.
+    onChatChanged?.call(chatId);
 
     try {
       if (attachmentBytes != null && attachmentMimeType != null) {
