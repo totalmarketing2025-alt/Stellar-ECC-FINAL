@@ -1083,6 +1083,9 @@ class RelayClient {
         (_) => Random.secure().nextInt(256),
       ),
     );
+    final receiptId = deliveryToken
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
 
     final envelope = Envelope(
       deliveryToken: deliveryToken,
@@ -1091,7 +1094,13 @@ class RelayClient {
       relayTtlSeconds: 120,
     );
 
-    await send(envelope.encode());
+    // Calls cannot recover from a silently lost offer, answer, or ICE
+    // candidate. Wait for the relay's durable acceptance receipt so the
+    // caller only advances once signaling is safely queued.
+    await sendWithReceipt(
+      receiptId: receiptId,
+      envelopeBytes: envelope.encode(),
+    );
   }
 
   Future<void> sendCallWake({

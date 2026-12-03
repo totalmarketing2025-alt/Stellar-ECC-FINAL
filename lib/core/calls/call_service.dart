@@ -177,6 +177,10 @@ class CallService {
     _resetOutboundIce();
     _outboundIceQueue = OutboundIceQueue<RTCIceCandidate>(
       keyOf: (candidate) => jsonEncode(candidate.toMap()),
+      // sendCallSignal waits for durable relay acceptance. Allow its
+      // acknowledgement timeout and bounded retries to complete.
+      ttl: const Duration(seconds: 45),
+      sendTimeout: const Duration(seconds: 8),
       send: (candidate) => _sendSignal(remoteNickname, {
         'type': 'ice-candidate',
         'candidate': candidate.toMap(),
