@@ -306,6 +306,22 @@ class CallService {
         _outboundIceQueue?.enqueue(candidate);
       };
 
+      _peerConnection!.onIceConnectionState = (RTCIceConnectionState state) {
+        if (!_isCurrentGeneration(generation) ||
+            _peerConnection != acquiredPeerConnection) {
+          return;
+        }
+        print('CALL_ICE_CONNECTION_STATE: callId=$_callId state=$state');
+      };
+
+      _peerConnection!.onIceGatheringState = (RTCIceGatheringState state) {
+        if (!_isCurrentGeneration(generation) ||
+            _peerConnection != acquiredPeerConnection) {
+          return;
+        }
+        print('CALL_ICE_GATHERING_STATE: callId=$_callId state=$state');
+      };
+
       _peerConnection!.onConnectionState = (RTCPeerConnectionState state) {
         if (!_isCurrentGeneration(generation) ||
             _peerConnection != acquiredPeerConnection) {
