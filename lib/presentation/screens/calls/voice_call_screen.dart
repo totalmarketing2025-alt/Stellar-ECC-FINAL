@@ -12,6 +12,7 @@ import '../../../core/calls/call_coordinator.dart';
 import '../../../domain/models/call_session.dart';
 import '../../state/app_providers.dart';
 import '../../widgets/stellar_avatar.dart';
+import '../../widgets/incoming_call_actions.dart';
 import '../../widgets/call_control_dock.dart';
 import 'add_participant_to_call_dialog.dart';
 
@@ -335,45 +336,14 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
   }
 
   Widget _buildIncomingControls() {
-    final l10n = AppLocalizations.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 28),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: StellarColors.success,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 24,
-                vertical: 16,
-              ),
-            ),
-            onPressed: () async {
-              await _callCoordinator?.answerIncomingCall();
-            },
-            icon: const Icon(Icons.call),
-            label: Text(l10n.answer),
-          ),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: StellarColors.danger,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 24,
-                vertical: 16,
-              ),
-            ),
-            onPressed: () async {
-              await _callCoordinator?.rejectIncomingCall();
-              if (mounted) _closeCallScreen();
-            },
-            icon: const Icon(Icons.call_end),
-            label: Text(l10n.decline),
-          ),
-        ],
-      ),
+    return IncomingCallActions(
+      onAnswer: () async {
+        await _callCoordinator?.answerIncomingCall();
+      },
+      onDecline: () async {
+        await _callCoordinator?.rejectIncomingCall();
+        if (mounted) _closeCallScreen();
+      },
     );
   }
 
