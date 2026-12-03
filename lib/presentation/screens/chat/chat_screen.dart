@@ -889,6 +889,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           );
     } catch (e) {
       if (mounted) {
+        // Reload the local row so failed or retry-pending sends remain visible.
+        ref.invalidate(chatMessagesProvider(widget.chatId));
+        ref.invalidate(chatListProvider);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('SEND ERROR: $e'),
