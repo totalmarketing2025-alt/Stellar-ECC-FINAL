@@ -1762,9 +1762,8 @@ export class RelayRoom {
               }
             : {}),
         },
-        // Chat wakes and calls are time-sensitive. Delivery receipts only
-        // need a background sync and must not consume high-priority budget.
-        priority: callMeta || wakeKind === "message" ? "high" : "normal",
+        // Use urgent delivery for every FCM wake, including receipt sync.
+        priority: "high",
         eventKind: callMeta ? "call" : wakeKind,
         ttl: callMeta ? "45s" : "604800s",
         collapseKey: callMeta
