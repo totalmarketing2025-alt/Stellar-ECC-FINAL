@@ -86,47 +86,95 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
 
   Future<bool?> _confirmCurrentPin() async {
     final pinController = TextEditingController();
+    var verifyingPin = false;
+    String? pinError;
+
+    Future<void> verifyAndClose(
+      BuildContext dialogContext,
+      StateSetter setDialogState,
+    ) async {
+      if (verifyingPin) return;
+      setDialogState(() {
+        verifyingPin = true;
+        pinError = null;
+      });
+
+      try {
+        final valid = await ref
+            .read(platformKeyStoreProvider)
+            .verifyPin(pinController.text);
+        if (!dialogContext.mounted) return;
+        if (valid) {
+          Navigator.of(dialogContext).pop(true);
+        } else {
+          setDialogState(() {
+            verifyingPin = false;
+            pinError = stellarText(context, "Incorrect app PIN.");
+          });
+        }
+      } catch (_) {
+        if (!dialogContext.mounted) return;
+        setDialogState(() {
+          verifyingPin = false;
+          pinError = stellarText(context, "Could not verify app PIN.");
+        });
+      }
+    }
+
     try {
       return await showDialog<bool>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(stellarText(context, "Confirm current PIN")),
-          content: TextField(
-            controller: pinController,
-            autofocus: true,
-            obscureText: true,
-            keyboardType: TextInputType.number,
-            maxLength: 6,
-            decoration: InputDecoration(
-              labelText: stellarText(context, "App PIN"),
-              counterText: '',
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) => AlertDialog(
+            title: Text(stellarText(context, "Confirm current PIN")),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: pinController,
+                  autofocus: true,
+                  obscureText: true,
+                  keyboardType: TextInputType.number,
+                  maxLength: 6,
+                  decoration: InputDecoration(
+                    labelText: stellarText(context, "App PIN"),
+                    counterText: '',
+                  ),
+                  onSubmitted: (_) =>
+                      verifyAndClose(dialogContext, setDialogState),
+                ),
+                if (verifyingPin) const LinearProgressIndicator(),
+                if (pinError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      pinError!,
+                      style: const TextStyle(color: StellarColors.danger),
+                    ),
+                  ),
+              ],
             ),
-            onSubmitted: (_) async {
-              final valid = await ref
-                  .read(platformKeyStoreProvider)
-                  .verifyPin(pinController.text);
-              if (dialogContext.mounted) {
-                Navigator.of(dialogContext).pop(valid);
-              }
-            },
+            actions: [
+              TextButton(
+                onPressed: verifyingPin
+                    ? null
+                    : () => Navigator.of(dialogContext).pop(null),
+                child: Text(stellarText(context, "Cancel")),
+              ),
+              FilledButton(
+                onPressed: verifyingPin
+                    ? null
+                    : () => verifyAndClose(dialogContext, setDialogState),
+                child: verifyingPin
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(stellarText(context, "Confirm")),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(null),
-              child: Text(stellarText(context, "Cancel")),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final valid = await ref
-                    .read(platformKeyStoreProvider)
-                    .verifyPin(pinController.text);
-                if (dialogContext.mounted) {
-                  Navigator.of(dialogContext).pop(valid);
-                }
-              },
-              child: Text(stellarText(context, "Confirm")),
-            ),
-          ],
         ),
       );
     } finally {
