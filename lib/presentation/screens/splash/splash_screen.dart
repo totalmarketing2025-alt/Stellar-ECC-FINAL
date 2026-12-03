@@ -50,6 +50,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
     final lockController = ref.read(appLockControllerProvider);
     await lockController.loadEnabledState();
+    await lockController.loadPinRequirementState();
+    final pinRequiredOnOpen = ref.read(pinRequiredOnOpenProvider);
 
     // A call-only route does not unlock private application content.
     final currentUri = ref.read(appRouterProvider).routeInformationProvider.value.uri;
@@ -85,12 +87,20 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
       return;
     }
 
-    if (hasPin) {
+    if (hasPin && pinRequiredOnOpen) {
       context.go('/unlock');
       return;
     }
 
-    // Never enter the private app when no PIN or biometric unlock exists.
+    if (hasPin) {
+      // The PIN is still configured and remains available for explicit
+      // relocking; the user opted out of the cold-start PIN gate.
+      ref.read(isUnlockedProvider.notifier).state = true;
+      context.go('/chats');
+      return;
+    }
+
+    // Never enter the private app when initial PIN setup is incomplete.
     context.go('/onboarding/app-lock');
   }
 
