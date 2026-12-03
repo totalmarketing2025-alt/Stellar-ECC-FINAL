@@ -25,7 +25,7 @@ class IncomingCallActions extends StatelessWidget {
           backgroundColor: color,
           foregroundColor: Colors.white,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          minimumSize: const Size.fromHeight(56),
+          minimumSize: const Size(0, 56),
           shape: pillShape,
           textStyle: const TextStyle(
             fontSize: 16,
