@@ -423,8 +423,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     for (final message in messages) {
       final event = CallEventPayload.tryParse(message.bodyPlaintext);
-      if (event == null || event.chatId != widget.chatId) {
-        timeline.add(_ChatTimelineItem.message(message));
+      // A direct chat ID is local to each device (for example, each side
+      // stores a different peer-based ID). The message is already scoped to
+      // this chat by the database, so do not compare the sender's embedded ID.
+      if (event == null) {
+        // Call history payloads are internal control messages. If an older or
+        // malformed payload cannot be parsed, never expose its raw JSON bubble.
+        if (!message.bodyPlaintext.startsWith(CallEventPayload.prefix)) {
+          timeline.add(_ChatTimelineItem.message(message));
+        }
         continue;
       }
 
