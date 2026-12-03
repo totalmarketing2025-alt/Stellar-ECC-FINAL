@@ -16,6 +16,24 @@ object StellarMessageNotifications {
 
     private const val CHANNEL_ID = "stellar_messages"
 
+    fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+
+        val appContext = context.applicationContext
+        val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE)
+            as NotificationManager
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID,
+                appContext.getString(R.string.notification_channel_messages),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                enableLights(true)
+                lightColor = Color.rgb(139, 92, 246)
+            },
+        )
+    }
+
     fun show(context: Context, messageKey: String): Boolean {
         val appContext = context.applicationContext
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE)
@@ -34,27 +52,17 @@ object StellarMessageNotifications {
             return false
         }
 
-        if (Build.VERSION.SDK_INT >= 26) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID,
-                    appContext.getString(R.string.notification_channel_messages),
-                    NotificationManager.IMPORTANCE_DEFAULT,
-                ).apply {
-                    enableLights(true)
-                    lightColor = Color.rgb(139, 92, 246)
-                },
-            )
+        ensureChannel(appContext)
 
-            if (manager.getNotificationChannel(CHANNEL_ID)?.importance ==
+        if (Build.VERSION.SDK_INT >= 26 &&
+            manager.getNotificationChannel(CHANNEL_ID)?.importance ==
                 NotificationManager.IMPORTANCE_NONE
-            ) {
-                Log.w(
-                    "StellarFCM",
-                    "Message notification blocked: message channel disabled"
-                )
-                return false
-            }
+        ) {
+            Log.w(
+                "StellarFCM",
+                "Message notification blocked: message channel disabled"
+            )
+            return false
         }
 
         val launch = appContext.packageManager
