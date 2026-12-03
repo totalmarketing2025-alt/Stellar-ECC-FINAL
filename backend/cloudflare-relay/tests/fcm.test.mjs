@@ -184,6 +184,7 @@ test("incoming call sends the expected high-priority FCM payload", async () => {
     assert.equal(message.data.kind, "video");
     assert.equal(message.data.chatId, "direct_bob");
     assert.equal(message.android.priority, "high");
+    assert.equal(message.android.notification, undefined);
     assert.equal(
       request.options.headers.Authorization,
       "Bearer mock-access-token",
@@ -395,7 +396,7 @@ test("persistent transient FCM failure stops after three attempts", async () => 
   assert.equal(fcmAttempts, 3);
 });
 
-test("ordinary wake uses high priority and no call metadata", async () => {
+test("ordinary Android wake uses high priority and an immediate private notification", async () => {
   const fcmMessages = [];
 
   const room = configuredRoom(async (url, options = {}) => {
@@ -428,6 +429,13 @@ test("ordinary wake uses high priority and no call metadata", async () => {
   assert.match(fcmMessages[0].data.wakeId, /^[0-9a-f-]{36}$/i);
   assert.deepEqual(Object.keys(fcmMessages[0].data).sort(), ["wake", "wakeId"]);
   assert.equal(fcmMessages[0].android.priority, "high");
+  assert.deepEqual(fcmMessages[0].android.notification, {
+    title: "Stellar ECC",
+    body: "You have a new secure message",
+    tag: fcmMessages[0].data.wakeId,
+    channel_id: "stellar_messages",
+    visibility: "PRIVATE",
+  });
 });
 
 test("separate message wakes receive different notification deduplication IDs", async () => {
@@ -491,4 +499,5 @@ test("receipt-sync wake uses high FCM priority", async () => {
   assert.equal(fcmMessages[0].data.wake, "1");
   assert.deepEqual(Object.keys(fcmMessages[0].data).sort(), ["wake", "wakeId"]);
   assert.equal(fcmMessages[0].android.priority, "high");
+  assert.equal(fcmMessages[0].android.notification, undefined);
 });

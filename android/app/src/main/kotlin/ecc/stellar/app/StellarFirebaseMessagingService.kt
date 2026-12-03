@@ -13,6 +13,17 @@ import ecc.stellar.app.calls.StellarCallManager
 import ecc.stellar.app.calls.StellarIncomingCallNotification
 
 class StellarFirebaseMessagingService : FirebaseMessagingService() {
+    override fun onCreate() {
+        super.onCreate()
+        try {
+            // FCM may auto-display notification payloads before invoking
+            // onMessageReceived when the app is in the background.
+            StellarMessageNotifications.ensureChannel(applicationContext)
+        } catch (error: Throwable) {
+            Log.e("StellarFCM", "Failed to prepare FCM message channel", error)
+        }
+    }
+
     override fun onMessageReceived(
         remoteMessage: RemoteMessage
     ) {
@@ -23,7 +34,9 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         Log.i("StellarFCM", "Push received: type=" +
             (data["type"] ?: "message") +
             ", wake=" + (data["wake"] ?: "0") +
-            ", wakeId=" + (data["wakeId"] ?: "none"))
+            ", wakeId=" + (data["wakeId"] ?: "none") +
+            ", originalPriority=" + remoteMessage.originalPriority +
+            ", deliveredPriority=" + remoteMessage.priority)
 
         if (data["type"] == "group-call") {
             val wake = StellarGroupCallWake.parse(data)

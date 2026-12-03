@@ -288,6 +288,17 @@ async function sendFcmMessage({
                 priority: "high",
                 ttl,
                 ...(collapseKey ? { collapse_key: collapseKey } : {}),
+                ...(platform === "android" && eventKind === "message"
+                  ? {
+                      notification: {
+                        title: "Stellar ECC",
+                        body: "You have a new secure message",
+                        tag: data?.wakeId || "stellar-message",
+                        channel_id: "stellar_messages",
+                        visibility: "PRIVATE",
+                      },
+                    }
+                  : {}),
               },
             },
           }),
