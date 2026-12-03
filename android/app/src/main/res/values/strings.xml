@@ -9,7 +9,7 @@
     <string name="notification_incoming_voice_call">Incoming voice call</string>
     <string name="notification_incoming_video_call">Incoming video call</string>
     <string name="notification_answer">Answer</string>
-    <string name="notification_reject">Reject</string>
+    <string name="notification_reject">Decline</string>
     <string name="notification_join">Join</string>
     <string name="notification_decline">Decline</string>
     <string name="notification_channel_group_calls">Group calls</string>
