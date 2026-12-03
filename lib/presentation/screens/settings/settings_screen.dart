@@ -200,6 +200,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       await ref
           .read(appLockControllerProvider)
           .setPinRequiredOnOpen(required);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            stellarText(
+              context,
+              required ? "PIN on launch enabled." : "PIN on launch disabled.",
+            ),
+          ),
+        ),
+      );
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -394,7 +405,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                 color: StellarColors.accentBlue),
             title: Text(stellarText(context, "Require PIN on launch")),
             subtitle: Text(stellarText(
-                context, "Ask for the app PIN whenever Stellar ECC opens.")),
+                context,
+                "Controls the PIN gate. Biometric lock remains active separately and may use the PIN as fallback.",
+              )),
             value: ref.watch(pinRequiredOnOpenProvider),
             onChanged: (value) => _setPinRequirement(value),
           ),
