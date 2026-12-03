@@ -1762,7 +1762,7 @@ export class RelayRoom {
               }
             : {}),
         },
-        // Use urgent delivery for every FCM wake, including receipt sync.
+        // Keep every Android FCM wake urgent, including receipt-sync wakes.
         priority: "high",
         eventKind: callMeta ? "call" : wakeKind,
         ttl: callMeta ? "45s" : "604800s",
