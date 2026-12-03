@@ -241,7 +241,13 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Blur content when app is backgrounded": "Замати ја содржината кога апликацијата е во заднина",
     "Cloud backups": "Облачни резервни копии",
     "Off — app data is excluded from device backups by design": "Исклучено — податоците на апликацијата не се вклучуваат во резервни копии",
-    "Biometric / PIN lock": "Биометриско / PIN заклучување",
+    "Biometric / PIN lock": "Биометриско / PIN заклучување",\n
+    "Require PIN on launch": "Барај PIN при стартување",\n
+    "Ask for the app PIN whenever Stellar ECC opens.": "Побарај го PIN-от на апликацијата при секое отворање на Stellar ECC.",\n
+    "Confirm current PIN": "Потврди го тековниот PIN",\n
+    "App PIN": "PIN на апликацијата",\n
+    "Incorrect app PIN.": "Неточен PIN на апликацијата.",\n
+    "Could not update PIN setting.": "Поставката за PIN не можеше да се ажурира.",
     "Biometric authentication was not enabled.": "Биометриската автентикација не е овозможена.",
     "Announcements and attached files": "Соопштенија и прилози",
     "Security audit checklist": "Контролна листа за безбедносна ревизија",
@@ -602,7 +608,13 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Blur content when app is backgrounded": "Turbullo përmbajtjen kur aplikacioni është në sfond",
     "Cloud backups": "Kopje rezervë në cloud",
     "Off — app data is excluded from device backups by design": "Joaktive — të dhënat nuk përfshihen në kopjet rezervë",
-    "Biometric / PIN lock": "Kyçje biometrike / PIN",
+    "Biometric / PIN lock": "Kyçje biometrike / PIN",\n
+    "Require PIN on launch": "Kërko PIN gjatë nisjes",\n
+    "Ask for the app PIN whenever Stellar ECC opens.": "Kërko PIN-in e aplikacionit sa herë hapet Stellar ECC.",\n
+    "Confirm current PIN": "Konfirmo PIN-in aktual",\n
+    "App PIN": "PIN-i i aplikacionit",\n
+    "Incorrect app PIN.": "PIN-i i aplikacionit është i pasaktë.",\n
+    "Could not update PIN setting.": "Cilësimi i PIN-it nuk u përditësua.",
     "Biometric authentication was not enabled.": "Autentifikimi biometrik nuk u aktivizua.",
     "Announcements and attached files": "Njoftime dhe skedarë bashkëngjitur",
     "Security audit checklist": "Lista e kontrollit të auditimit të sigurisë",
@@ -963,7 +975,13 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Blur content when app is backgrounded": "Размывать содержимое в фоне",
     "Cloud backups": "Облачные резервные копии",
     "Off — app data is excluded from device backups by design": "Отключено — данные приложения не включаются в резервные копии",
-    "Biometric / PIN lock": "Биометрическая блокировка / PIN",
+    "Biometric / PIN lock": "Биометрическая блокировка / PIN",\n
+    "Require PIN on launch": "Запрашивать PIN при запуске",\n
+    "Ask for the app PIN whenever Stellar ECC opens.": "Запрашивать PIN приложения при каждом открытии Stellar ECC.",\n
+    "Confirm current PIN": "Подтвердите текущий PIN",\n
+    "App PIN": "PIN приложения",\n
+    "Incorrect app PIN.": "Неверный PIN приложения.",\n
+    "Could not update PIN setting.": "Не удалось изменить настройку PIN.",
     "Biometric authentication was not enabled.": "Биометрическая проверка не включена.",
     "Announcements and attached files": "Объявления и вложения",
     "Security audit checklist": "Контрольный список аудита безопасности",
