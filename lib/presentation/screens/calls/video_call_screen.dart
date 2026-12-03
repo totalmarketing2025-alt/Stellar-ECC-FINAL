@@ -14,6 +14,7 @@ import '../../state/app_providers.dart';
 import '../../widgets/call_control_dock.dart';
 import 'add_participant_to_call_dialog.dart';
 import '../../widgets/stellar_avatar.dart';
+import '../../widgets/incoming_call_actions.dart';
 
 class VideoCallScreen extends ConsumerStatefulWidget {
   const VideoCallScreen({
@@ -245,44 +246,14 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
   }
 
   Widget _buildIncomingControls() {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 28),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: StellarColors.success,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 24,
-                vertical: 16,
-              ),
-            ),
-            onPressed: () async {
-              await _callCoordinator?.answerIncomingCall();
-            },
-            icon: const Icon(Icons.call),
-            label: Text(AppLocalizations.of(context).answer),
-          ),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: StellarColors.danger,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 24,
-                vertical: 16,
-              ),
-            ),
-            onPressed: () async {
-              await _callCoordinator?.rejectIncomingCall();
-              if (mounted) _closeCallScreen();
-            },
-            icon: const Icon(Icons.call_end),
-            label: Text(AppLocalizations.of(context).decline),
-          ),
-        ],
-      ),
+    return IncomingCallActions(
+      onAnswer: () async {
+        await _callCoordinator?.answerIncomingCall();
+      },
+      onDecline: () async {
+        await _callCoordinator?.rejectIncomingCall();
+        if (mounted) _closeCallScreen();
+      },
     );
   }
 
