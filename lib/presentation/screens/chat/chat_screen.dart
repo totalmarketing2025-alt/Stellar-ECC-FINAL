@@ -423,7 +423,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     for (final message in messages) {
       final event = CallEventPayload.tryParse(message.bodyPlaintext);
-      if (event == null || event.chatId != widget.chatId) {
+      // A direct chat ID is local to each device (for example, each side
+      // stores a different peer-based ID). The message is already scoped to
+      // this chat by the database, so do not compare the sender's embedded ID.
+      if (event == null) {
         timeline.add(_ChatTimelineItem.message(message));
         continue;
       }
