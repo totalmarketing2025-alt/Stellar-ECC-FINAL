@@ -264,7 +264,6 @@ async function sendFcmMessage({
   token,
   data,
   eventKind = "message",
-  priority = "normal",
   ttl = "604800s",
   collapseKey = "stellar-sync",
   platform = "unknown",
@@ -286,7 +285,7 @@ async function sendFcmMessage({
               token,
               data,
               android: {
-                priority,
+                priority: "high",
                 ttl,
                 ...(collapseKey ? { collapse_key: collapseKey } : {}),
               },
@@ -1763,7 +1762,6 @@ export class RelayRoom {
             : {}),
         },
         // Keep every Android FCM wake urgent, including receipt-sync wakes.
-        priority: "high",
         eventKind: callMeta ? "call" : wakeKind,
         ttl: callMeta ? "45s" : "604800s",
         collapseKey: callMeta
