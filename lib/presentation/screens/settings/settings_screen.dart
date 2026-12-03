@@ -84,6 +84,84 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     }
   }
 
+  Future<bool?> _confirmCurrentPin() async {
+    final pinController = TextEditingController();
+    try {
+      return await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(stellarText(context, "Confirm current PIN")),
+          content: TextField(
+            controller: pinController,
+            autofocus: true,
+            obscureText: true,
+            keyboardType: TextInputType.number,
+            maxLength: 6,
+            decoration: InputDecoration(
+              labelText: stellarText(context, "App PIN"),
+              counterText: '',
+            ),
+            onSubmitted: (_) async {
+              final valid = await ref
+                  .read(platformKeyStoreProvider)
+                  .verifyPin(pinController.text);
+              if (dialogContext.mounted) {
+                Navigator.of(dialogContext).pop(valid);
+              }
+            },
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(null),
+              child: Text(stellarText(context, "Cancel")),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final valid = await ref
+                    .read(platformKeyStoreProvider)
+                    .verifyPin(pinController.text);
+                if (dialogContext.mounted) {
+                  Navigator.of(dialogContext).pop(valid);
+                }
+              },
+              child: Text(stellarText(context, "Confirm")),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      pinController.dispose();
+    }
+  }
+
+  Future<void> _setPinRequirement(bool required) async {
+    if (!required) {
+      final verified = await _confirmCurrentPin();
+      if (!mounted || verified == null) return;
+      if (!verified) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(stellarText(context, "Incorrect app PIN.")),
+          ),
+        );
+        return;
+      }
+    }
+
+    try {
+      await ref
+          .read(appLockControllerProvider)
+          .setPinRequiredOnOpen(required);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(stellarText(context, "Could not update PIN setting.")),
+        ),
+      );
+    }
+  }
+
   Future<void> _toggleEdgeLighting(bool desired) async {
     if (_edgeLoading || !_edgeSupported) return;
     setState(() => _edgeLoading = true);
@@ -262,6 +340,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           ),
 
           _SectionHeader(l10n.appLockSection),
+          SwitchListTile(
+            activeColor: StellarColors.accentBlue,
+            secondary: const Icon(Icons.lock_outline,
+                color: StellarColors.accentBlue),
+            title: Text(stellarText(context, "Require PIN on launch")),
+            subtitle: Text(stellarText(
+                context, "Ask for the app PIN whenever Stellar ECC opens.")),
+            value: ref.watch(pinRequiredOnOpenProvider),
+            onChanged: (value) => _setPinRequirement(value),
+          ),
           SwitchListTile(
             activeColor: StellarColors.accentBlue,
             title: Text(stellarText(context, "Biometric / PIN lock")),
