@@ -457,3 +457,38 @@ test("separate message wakes receive different notification deduplication IDs", 
   assert.equal(wakeIds.length, 2);
   assert.notEqual(wakeIds[0], wakeIds[1]);
 });
+
+
+test("receipt-sync wake uses high FCM priority", async () => {
+  const fcmMessages = [];
+
+  const room = configuredRoom(async (url, options = {}) => {
+    const parsedUrl = new URL(url);
+
+    if (parsedUrl.hostname === "directory.test") {
+      return jsonResponse({
+        pushRegistrations: [
+          { token: "receipt-wake-token", platform: "android" },
+        ],
+      });
+    }
+
+    if (parsedUrl.hostname === "oauth2.googleapis.com") {
+      return jsonResponse({ access_token: "mock-access-token" });
+    }
+
+    if (parsedUrl.hostname === "fcm.googleapis.com") {
+      fcmMessages.push(JSON.parse(options.body).message);
+      return jsonResponse({ name: "mock-message-id" });
+    }
+
+    throw new Error(`Unexpected request: ${url}`);
+  });
+
+  await room.sendPushWake("alice", null, { wakeKind: "receipt" });
+
+  assert.equal(fcmMessages.length, 1);
+  assert.equal(fcmMessages[0].data.wake, "1");
+  assert.deepEqual(Object.keys(fcmMessages[0].data).sort(), ["wake", "wakeId"]);
+  assert.equal(fcmMessages[0].android.priority, "high");
+});
