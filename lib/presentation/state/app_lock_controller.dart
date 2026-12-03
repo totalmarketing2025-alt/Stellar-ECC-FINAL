@@ -14,6 +14,35 @@ class AppLockController {
   final LocalAuthentication _localAuth = LocalAuthentication();
 
   static const _storageKey = 'stellar.biometric_lock_enabled';
+  static const _pinRequiredOnOpenStorageKey =
+      'stellar.pin_required_on_open';
+
+  Future<bool> isPinRequiredOnOpen() async {
+    final value = await ref
+        .read(platformKeyStoreProvider)
+        .readSecret(_pinRequiredOnOpenStorageKey);
+
+    // Existing installs retain the old behavior unless the user opts out.
+    return value == null || value.isEmpty || value.first != 0;
+  }
+
+  Future<void> loadPinRequirementState() async {
+    final required = await isPinRequiredOnOpen();
+    ref.read(pinRequiredOnOpenProvider.notifier).state = required;
+  }
+
+  Future<void> setPinRequiredOnOpen(bool required) async {
+    final keyStore = ref.read(platformKeyStoreProvider);
+    if (required && !await keyStore.hasPin()) {
+      throw StateError('Set an app PIN before requiring it on launch.');
+    }
+
+    await keyStore.writeSecret(
+      _pinRequiredOnOpenStorageKey,
+      Uint8List.fromList([required ? 1 : 0]),
+    );
+    ref.read(pinRequiredOnOpenProvider.notifier).state = required;
+  }
 
   Future<bool> isBiometricLockEnabled() async {
     final value =
