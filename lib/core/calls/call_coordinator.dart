@@ -52,6 +52,7 @@ class CallCoordinator {
   Timer? _disconnectGraceTimeout;
   Timer? _outgoingRingTimeout;
   Timer? _connectionTimeout;
+  String? _connectionTimeoutCallId;
 
   CallSession? _activeSession;
   bool _activeCallIsOutgoing = false;
@@ -116,8 +117,7 @@ class CallCoordinator {
 
     switch (state) {
       case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
-        _connectionTimeout?.cancel();
-        _connectionTimeout = null;
+        _cancelConnectionTimeout();
         // Ignore late connection events after this call has ended or failed.
         if (session.state == CallState.failed ||
             session.state == CallState.ended) {
@@ -220,11 +220,21 @@ class CallCoordinator {
   }
 
   void _startConnectionTimeout(CallSession session) {
-    if (_connectionTimeout != null) return;
+    if (_connectionTimeout != null &&
+        _connectionTimeoutCallId == session.callId) {
+      return;
+    }
+    _cancelConnectionTimeout();
     final callId = session.callId;
+    _connectionTimeoutCallId = callId;
     _connectionTimeout = Timer(_connectionTimeoutDuration, () {
       unawaited(_expireConnectionTimeout(callId));
     });
+  }
+
+  void _cancelConnectionTimeout() {
+    _cancelConnectionTimeout();
+    _connectionTimeoutCallId = null;
   }
 
   Future<void> _expireConnectionTimeout(String callId) async {
@@ -237,6 +247,7 @@ class CallCoordinator {
     }
 
     _connectionTimeout = null;
+    _connectionTimeoutCallId = null;
     _stopCallAudio(callId);
     print('CALL_CONNECT_TIMEOUT: callId=$callId state=${session.state}');
     _publishHistory(session, phase: 'ended', outcome: 'failed');
@@ -276,6 +287,7 @@ class CallCoordinator {
     }
 
     _disconnectGraceTimeout = null;
+    _cancelConnectionTimeout();
     _stopCallAudio(callId);
     print('CALL_DISCONNECTED_TIMEOUT: callId=$callId');
 
@@ -826,6 +838,7 @@ class CallCoordinator {
       _ringTimeout?.cancel();
       _disconnectGraceTimeout?.cancel();
       _disconnectGraceTimeout = null;
+      _cancelConnectionTimeout();
 
       final queuedPreOfferIceSignals =
           _pendingPreOfferIceSignals.remove(session.callId) ?? const [];
@@ -1021,6 +1034,7 @@ class CallCoordinator {
           return;
         }
 
+        _cancelConnectionTimeout();
         _stopCallAudio(session.callId);
         _ringTimeout?.cancel();
         _ringTimeout = null;
@@ -1091,6 +1105,7 @@ class CallCoordinator {
           }
         }
 
+        _cancelConnectionTimeout();
         _stopCallAudio(session.callId);
         _disconnectGraceTimeout?.cancel();
         _disconnectGraceTimeout = null;
@@ -1290,6 +1305,7 @@ class CallCoordinator {
           // Do not clear a different call if the active session changed
           // while the asynchronous answer operation was running.
           if (_activeSession?.callId == session.callId) {
+            _cancelConnectionTimeout();
             _stopCallAudio(session.callId);
             _publishHistory(
               session,
@@ -1420,6 +1436,7 @@ class CallCoordinator {
 
   Future<void> dispose() async {
     _disposed = true;
+    _cancelConnectionTimeout();
     _stopCallAudio(_activeSession?.callId);
     _ringTimeout?.cancel();
     _disconnectGraceTimeout?.cancel();
