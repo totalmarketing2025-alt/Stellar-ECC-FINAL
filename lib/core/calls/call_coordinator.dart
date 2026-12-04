@@ -644,7 +644,7 @@ class CallCoordinator {
 
   Future<void> answerIncomingCall() async {
     final session = _activeSession;
-    final signal = _lastSignal;
+    final signal = _incomingOfferSignal;
     if (session == null ||
         session.state != CallState.ringing ||
         signal == null ||
@@ -674,7 +674,7 @@ class CallCoordinator {
 
   Future<void> rejectIncomingCall() async {
     final session = _activeSession;
-    final signal = _lastSignal;
+    final signal = _incomingOfferSignal;
     if (session == null ||
         session.state != CallState.ringing ||
         signal == null ||
