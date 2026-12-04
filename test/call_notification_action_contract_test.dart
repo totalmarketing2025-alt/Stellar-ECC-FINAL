@@ -57,9 +57,10 @@ void main() {
     expect(router, contains("state.uri.queryParameters['incoming'] == '1'"));
   });
 
-  test('Notification opens call review without accepting or rejecting', () {
-    expect(activity, contains('forwardAction("open_incoming_call", callId, remote, kind, chatId)'));
-    expect(activity, isNot(contains('forwardAction("answer", callId, remote, kind, chatId)')));
+  test('Answer and reject buttons forward their explicit call actions', () {
+    expect(activity, contains('forwardAction("answer", callId, remote, kind, chatId)'));
+    expect(activity, contains('forwardAction("reject", callId, remote, kind, chatId)'));
+    expect(activity, contains('forwardAction(action, callId, remote, kind, chatId)'));
     expect(activity, isNot(contains('StellarCallManager.setCallEnded(this, callId)')));
     expect(activity, contains('callId.isBlank() || remote.isBlank()'));
   });
