@@ -58,10 +58,15 @@ class CallCoordinator {
   CallSession? _activeSession;
   bool _activeCallIsOutgoing = false;
   CallSignal? _lastSignal;
+  // Keep the authenticated incoming offer separate from subsequent signals.
+  // Answer must always consume the offer even if another valid signal arrives
+  // while the call is ringing or WebRTC is still being initialized.
+  CallSignal? _incomingOfferSignal;
   CallPlatformAction? _pendingPlatformAction;
   final Set<String> _answeringCallIds = <String>{};
   final Set<String> _incomingOfferChecks = <String>{};
   final List<CallSignal> _pendingIncomingIceSignals = [];
+  final List<CallSignal> _pendingIncomingMediaSignals = [];
   final Map<String, List<CallSignal>> _pendingPreOfferIceSignals = {};
 
   static const int _maxPendingPreOfferIceSignals = 128;
@@ -187,7 +192,8 @@ class CallCoordinator {
         _activeSession = null;
         _activeCallIsOutgoing = false;
         _lastSignal = null;
-        _pendingPlatformAction = null;
+        _incomingOfferSignal = null;
+        _pendingIncomingMediaSignals.clear();        _pendingPlatformAction = null;
         _pendingIncomingIceSignals.clear();
         _sessionController.add(null);
         break;
@@ -211,7 +217,8 @@ class CallCoordinator {
         _activeSession = null;
         _activeCallIsOutgoing = false;
         _lastSignal = null;
-        _pendingPlatformAction = null;
+        _incomingOfferSignal = null;
+        _pendingIncomingMediaSignals.clear();        _pendingPlatformAction = null;
         _pendingIncomingIceSignals.clear();
         _sessionController.add(null);
         break;
@@ -273,7 +280,8 @@ class CallCoordinator {
     _activeSession = null;
     _activeCallIsOutgoing = false;
     _lastSignal = null;
-    _pendingPlatformAction = null;
+    _incomingOfferSignal = null;
+    _pendingIncomingMediaSignals.clear();    _pendingPlatformAction = null;
     _pendingIncomingIceSignals.clear();
     _pendingPreOfferIceSignals.remove(callId);
     _answeringCallIds.remove(callId);
@@ -315,7 +323,8 @@ class CallCoordinator {
     _activeSession = null;
     _activeCallIsOutgoing = false;
     _lastSignal = null;
-    _pendingPlatformAction = null;
+    _incomingOfferSignal = null;
+    _pendingIncomingMediaSignals.clear();    _pendingPlatformAction = null;
     _pendingIncomingIceSignals.clear();
     _pendingPreOfferIceSignals.remove(callId);
     _sessionController.add(null);
@@ -352,7 +361,8 @@ class CallCoordinator {
     _activeCallIsOutgoing = true;
 
     _lastSignal = null;
-    _sessionController.add(_activeSession);
+    _incomingOfferSignal = null;
+    _pendingIncomingMediaSignals.clear();    _sessionController.add(_activeSession);
     _publishHistory(_activeSession!, phase: 'started');
 
     // Start local ringback and the overall no-answer timer immediately.
@@ -392,7 +402,8 @@ class CallCoordinator {
           _activeSession = null;
           _activeCallIsOutgoing = false;
           _lastSignal = null;
-          _pendingPlatformAction = null;
+          _incomingOfferSignal = null;
+          _pendingIncomingMediaSignals.clear();          _pendingPlatformAction = null;
           _pendingIncomingIceSignals.clear();
           _pendingPreOfferIceSignals.remove(callId);
           _sessionController.add(null);
@@ -447,7 +458,8 @@ class CallCoordinator {
     _activeSession = null;
     _activeCallIsOutgoing = false;
     _lastSignal = null;
-    _pendingPlatformAction = null;
+    _incomingOfferSignal = null;
+    _pendingIncomingMediaSignals.clear();    _pendingPlatformAction = null;
     _pendingIncomingIceSignals.clear();
     _pendingPreOfferIceSignals.remove(callId);
     _sessionController.add(null);
@@ -620,7 +632,8 @@ class CallCoordinator {
     _activeSession = null;
     _activeCallIsOutgoing = false;
     _lastSignal = null;
-    _pendingPlatformAction = null;
+    _incomingOfferSignal = null;
+    _pendingIncomingMediaSignals.clear();    _pendingPlatformAction = null;
     _pendingIncomingIceSignals.clear();
     if (session != null) {
       _pendingPreOfferIceSignals.remove(session.callId);
@@ -631,11 +644,15 @@ class CallCoordinator {
 
   Future<void> answerIncomingCall() async {
     final session = _activeSession;
-    final signal = _lastSignal;
+    final signal = _incomingOfferSignal;
     if (session == null ||
         session.state != CallState.ringing ||
         signal == null ||
         signal.type != 'offer') {
+      print(
+        'CALL_ANSWER_IGNORED: incoming call is not answerable '
+        'state=${session?.state} offerType=${signal?.type}',
+      );
       return;
     }
 
@@ -657,7 +674,7 @@ class CallCoordinator {
 
   Future<void> rejectIncomingCall() async {
     final session = _activeSession;
-    final signal = _lastSignal;
+    final signal = _incomingOfferSignal;
     if (session == null ||
         session.state != CallState.ringing ||
         signal == null ||
@@ -750,7 +767,8 @@ class CallCoordinator {
         _activeSession = null;
         _activeCallIsOutgoing = false;
         _lastSignal = null;
-        _pendingPlatformAction = null;
+        _incomingOfferSignal = null;
+        _pendingIncomingMediaSignals.clear();        _pendingPlatformAction = null;
         _pendingIncomingIceSignals.clear();
         _pendingPreOfferIceSignals.remove(session.callId);
         _sessionController.add(null);
@@ -868,6 +886,7 @@ class CallCoordinator {
         remoteVideoEnabled: session.kind == CallKind.video,
       );
       _lastSignal = signal;
+      _incomingOfferSignal = signal;
 
       _sessionController.add(_activeSession);
 
@@ -909,7 +928,8 @@ class CallCoordinator {
         _activeSession = null;
         _activeCallIsOutgoing = false;
         _lastSignal = null;
-        _pendingPlatformAction = null;
+        _incomingOfferSignal = null;
+        _pendingIncomingMediaSignals.clear();        _pendingPlatformAction = null;
         _pendingPreOfferIceSignals.remove(session.callId);
         _sessionController.add(null);
       });
@@ -1004,6 +1024,23 @@ class CallCoordinator {
       return;
     }
 
+    // A media-state notification may race the user's Answer tap. There is no
+    // peer connection until the incoming offer has been accepted, so routing
+    // it now would throw "Call peer connection is not initialized" and tear
+    // down the ringing call. Queue it until offer/ICE setup has completed.
+    final activeSession = _activeSession;
+    if (signal.type == 'media-state' &&
+        !_activeCallIsOutgoing &&
+        activeSession != null &&
+        (activeSession.state == CallState.ringing ||
+            activeSession.state == CallState.answering ||
+            _answeringCallIds.contains(activeSession.callId))) {
+      if (_pendingIncomingMediaSignals.length < 64) {
+        _pendingIncomingMediaSignals.add(signal);
+      }
+      return;
+    }
+
     _lastSignal = signal;
 
     switch (signal.type) {
@@ -1088,7 +1125,8 @@ class CallCoordinator {
         _activeSession = null;
         _activeCallIsOutgoing = false;
         _lastSignal = null;
-        _pendingPlatformAction = null;
+        _incomingOfferSignal = null;
+        _pendingIncomingMediaSignals.clear();        _pendingPlatformAction = null;
         _pendingIncomingIceSignals.clear();
         _pendingPreOfferIceSignals.remove(session.callId);
         _answeringCallIds.remove(session.callId);
@@ -1167,7 +1205,8 @@ class CallCoordinator {
         _activeSession = null;
         _activeCallIsOutgoing = false;
         _lastSignal = null;
-        _sessionController.add(null);
+        _incomingOfferSignal = null;
+        _pendingIncomingMediaSignals.clear();        _sessionController.add(null);
         break;
     }
 
@@ -1214,7 +1253,8 @@ class CallCoordinator {
         _activeSession = null;
         _activeCallIsOutgoing = false;
         _lastSignal = null;
-        _pendingPlatformAction = null;
+        _incomingOfferSignal = null;
+        _pendingIncomingMediaSignals.clear();        _pendingPlatformAction = null;
         _pendingIncomingIceSignals.clear();
         _pendingPreOfferIceSignals.remove(session.callId);
         _sessionController.add(null);
@@ -1284,8 +1324,12 @@ class CallCoordinator {
           return;
         }
 
-        final signal = _lastSignal;
+        final signal = _incomingOfferSignal;
         if (signal == null || signal.type != 'offer') {
+          print(
+            'CALL_ANSWER_IGNORED: authenticated incoming offer unavailable '
+            'callId=${session.callId}',
+          );
           return;
         }
 
@@ -1343,6 +1387,22 @@ class CallCoordinator {
               signal: pendingSignal.payload,
             );
           }
+
+          // Drain in batches because a media-state signal can arrive while a
+          // previous queued signal is being applied.
+          while (_activeSession?.callId == session.callId &&
+              _pendingIncomingMediaSignals.isNotEmpty) {
+            final pendingMediaSignals =
+                List<CallSignal>.from(_pendingIncomingMediaSignals);
+            _pendingIncomingMediaSignals.clear();
+            for (final pendingSignal in pendingMediaSignals) {
+              if (pendingSignal.session.callId != session.callId) continue;
+              await _callService.handleSignal(
+                remoteNickname: remoteNickname,
+                signal: pendingSignal.payload,
+              );
+            }
+          }
         } catch (error) {
           // Do not clear a different call if the active session changed
           // while the asynchronous answer operation was running.
@@ -1369,7 +1429,8 @@ class CallCoordinator {
               _activeSession = null;
               _activeCallIsOutgoing = false;
               _lastSignal = null;
-              _pendingIncomingIceSignals.clear();
+              _incomingOfferSignal = null;
+              _pendingIncomingMediaSignals.clear();              _pendingIncomingIceSignals.clear();
               _pendingPreOfferIceSignals.remove(session.callId);
               _pendingPlatformAction = null;
               _sessionController.add(null);
@@ -1420,7 +1481,8 @@ class CallCoordinator {
           _activeSession = null;
           _activeCallIsOutgoing = false;
           _lastSignal = null;
-          _pendingPlatformAction = null;
+          _incomingOfferSignal = null;
+          _pendingIncomingMediaSignals.clear();          _pendingPlatformAction = null;
           _pendingIncomingIceSignals.clear();
           _pendingPreOfferIceSignals.remove(session.callId);
           _sessionController.add(null);
@@ -1445,7 +1507,8 @@ class CallCoordinator {
         _activeSession = null;
         _activeCallIsOutgoing = false;
         _lastSignal = null;
-        _pendingPlatformAction = null;
+        _incomingOfferSignal = null;
+        _pendingIncomingMediaSignals.clear();        _pendingPlatformAction = null;
         _sessionController.add(null);
         break;
     }
@@ -1469,7 +1532,8 @@ class CallCoordinator {
     _activeSession = null;
     _activeCallIsOutgoing = false;
     _lastSignal = null;
-    _pendingPlatformAction = null;
+    _incomingOfferSignal = null;
+    _pendingIncomingMediaSignals.clear();    _pendingPlatformAction = null;
     _pendingIncomingIceSignals.clear();
     _pendingPreOfferIceSignals.clear();
     _answeringCallIds.clear();
@@ -1500,7 +1564,8 @@ class CallCoordinator {
     _incomingOfferChecks.clear();
     _pendingPlatformAction = null;
     _lastSignal = null;
-    _activeSession = null;
+    _incomingOfferSignal = null;
+    _pendingIncomingMediaSignals.clear();    _activeSession = null;
     _activeCallIsOutgoing = false;
 
     _callService.onConnectionStateChanged = null;
