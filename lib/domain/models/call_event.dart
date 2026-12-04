@@ -11,6 +11,7 @@ class CallEventPayload {
     required this.kind,
     this.outcome,
     this.durationSeconds,
+    this.remoteNickname,
   });
 
   static const String prefix = 'STELLAR_CALL_EVENT_V1:';
@@ -21,6 +22,7 @@ class CallEventPayload {
     'no_answer',
     'cancelled',
     'failed',
+    'busy',
   };
 
   final String callId;
@@ -29,6 +31,17 @@ class CallEventPayload {
   final String kind;
   final String? outcome;
   final int? durationSeconds;
+  final String? remoteNickname;
+
+  CallEventPayload copyWith({String? chatId}) => CallEventPayload(
+        callId: callId,
+        chatId: chatId ?? this.chatId,
+        phase: phase,
+        kind: kind,
+        outcome: outcome,
+        durationSeconds: durationSeconds,
+        remoteNickname: remoteNickname,
+      );
 
   String encode() {
     final value = <String, Object?>{
@@ -39,6 +52,7 @@ class CallEventPayload {
       'kind': kind,
       if (outcome != null) 'outcome': outcome,
       if (durationSeconds != null) 'durationSeconds': durationSeconds,
+      if (remoteNickname != null) 'remoteNickname': remoteNickname,
     };
     return '$prefix${jsonEncode(value)}';
   }
@@ -58,6 +72,7 @@ class CallEventPayload {
       final kind = decoded['kind'];
       final outcome = decoded['outcome'];
       final duration = decoded['durationSeconds'];
+      final remoteNickname = decoded['remoteNickname'];
 
       if (callId is! String ||
           !RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(callId)) {
@@ -82,6 +97,11 @@ class CallEventPayload {
         return null;
       }
 
+      if (remoteNickname != null &&
+          (remoteNickname is! String || remoteNickname.trim().isEmpty)) {
+        return null;
+      }
+
       return CallEventPayload(
         callId: callId,
         chatId: chatId,
@@ -89,6 +109,7 @@ class CallEventPayload {
         kind: kind,
         outcome: outcome as String?,
         durationSeconds: duration as int?,
+        remoteNickname: remoteNickname as String?,
       );
     } catch (_) {
       return null;

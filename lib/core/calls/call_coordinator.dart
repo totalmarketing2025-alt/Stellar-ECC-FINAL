@@ -495,6 +495,7 @@ class CallCoordinator {
       kind: session.kind == CallKind.video ? 'video' : 'voice',
       outcome: outcome,
       durationSeconds: durationSeconds,
+      remoteNickname: session.remoteNickname,
     );
 
     unawaited(
@@ -1092,8 +1093,8 @@ class CallCoordinator {
 
       case 'reject':
       case 'end':
+        final currentSession = _activeSession;
         if (signal.type == 'reject') {
-          final currentSession = _activeSession;
           if (!_activeCallIsOutgoing ||
               currentSession == null ||
               (currentSession.state != CallState.ringing &&
@@ -1104,6 +1105,21 @@ class CallCoordinator {
             );
             return;
           }
+          // The authenticated reject is itself a reliable local terminal
+          // signal; record it even if the peer's history message is delayed.
+          _publishHistory(
+            currentSession,
+            phase: 'ended',
+            outcome: 'declined',
+          );
+        } else if (currentSession != null) {
+          _publishHistory(
+            currentSession,
+            phase: 'ended',
+            outcome: currentSession.connectedAt != null
+                ? 'completed'
+                : 'cancelled',
+          );
         }
 
         _cancelConnectionTimeout();

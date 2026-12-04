@@ -21,6 +21,7 @@ class CallEventCard extends StatelessWidget {
       case 'completed':
         return 5;
       case 'declined':
+      case 'busy':
         return 4;
       case 'no_answer':
         return 3;
@@ -95,6 +96,9 @@ class CallEventCard extends StatelessWidget {
         break;
       case 'declined':
         subtitle = stellarText(context, 'Declined');
+        break;
+      case 'busy':
+        subtitle = stellarText(context, 'Busy');
         break;
       case 'no_answer':
         subtitle = stellarText(context, 'No answer');

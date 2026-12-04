@@ -165,16 +165,32 @@ final Provider<CallCoordinator> callCoordinatorProvider = Provider<CallCoordinat
         ref.read(groupCallCoordinatorProvider).isGroupUpgradeReady(roomId),
     onCallHistoryEvent: (event) async {
       final repo = ref.read(chatRepositoryProvider);
-      final chatRow = await repo.db.chatDao.byId(event.chatId);
-      if (chatRow == null || chatRow['chat_type'] != 'direct') return;
 
-      final encodedEvent = event.encode();
+      // Direct-chat IDs are local to each device. Incoming call signals carry
+      // the caller's ID, so resolve history against the authenticated peer
+      // before falling back to the event's original ID.
+      Map<String, Object?>? chatRow;
+      final peer = event.remoteNickname?.trim();
+      if (peer != null && peer.isNotEmpty) {
+        chatRow = await repo.db.chatDao.directByPeer(peer);
+      }
+      chatRow ??= await repo.db.chatDao.byId(event.chatId);
+      if (chatRow == null || chatRow['chat_type'] != 'direct') {
+        throw StateError(
+          'Cannot resolve local direct chat for call history '
+          'callId=${event.callId} peer=${event.remoteNickname ?? 'unknown'}',
+        );
+      }
+
+      final localChatId = chatRow['chat_id'] as String;
+      final localEvent = event.copyWith(chatId: localChatId);
+      final encodedEvent = localEvent.encode();
 
       // A previous attempt may have persisted the message and outbox
       // before a relay flush error. Reuse that durable record instead
       // of creating a duplicate Call History message.
       final existingRows =
-          await repo.db.messageDao.forChat(event.chatId);
+          await repo.db.messageDao.forChat(localChatId);
 
       for (final row in existingRows) {
         if (row['sender_id'] != repo.localNickname ||
@@ -196,7 +212,7 @@ final Provider<CallCoordinator> callCoordinatorProvider = Provider<CallCoordinat
             status == 'read';
 
         if (alreadyPersisted) {
-          ref.invalidate(chatMessagesProvider(event.chatId));
+          ref.invalidate(chatMessagesProvider(localChatId));
           ref.invalidate(chatListProvider);
           print(
             'CALL_HISTORY_EVENT_REUSED: '
@@ -211,12 +227,12 @@ final Provider<CallCoordinator> callCoordinatorProvider = Provider<CallCoordinat
       final ttl = ttlValue is int && ttlValue > 0 ? ttlValue : 3600;
 
       await repo.sendDirectMessage(
-        chatId: event.chatId,
+        chatId: localChatId,
         plaintext: encodedEvent,
         ttlSeconds: ttl,
       );
 
-      ref.invalidate(chatMessagesProvider(event.chatId));
+      ref.invalidate(chatMessagesProvider(localChatId));
       ref.invalidate(chatListProvider);
     },
   );

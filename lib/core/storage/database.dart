@@ -683,6 +683,19 @@ class ChatDao {
     ]);
   }
 
+  Future<Map<String, Object?>?> directByPeer(String peerName) async {
+    final normalizedPeer = peerName.trim().toLowerCase();
+    if (normalizedPeer.isEmpty) return null;
+
+    final rows = _db.select(
+      "SELECT * FROM chat "
+      "WHERE chat_type = 'direct' AND lower(trim(peer_name)) = ? "
+      "ORDER BY created_at DESC LIMIT 1",
+      [normalizedPeer],
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
   Future<Map<String, Object?>?> byId(String chatId) async {
     final rows = _db.select(
       'SELECT * FROM chat WHERE chat_id = ? LIMIT 1',

@@ -1,6 +1,11 @@
 name: Play Store Android Release
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - pubspec.yaml
   workflow_dispatch:
 
 permissions:
