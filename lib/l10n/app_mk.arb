@@ -72,5 +72,6 @@
   "encryptedCallInProgress": "Шифрираниот повик е активен",
   "encryptedVideoCall": "Шифриран видео повик",
   "callEnded": "Повикот заврши",
-  "callFailed": "Повикот не успеа"
+  "callFailed": "Повикот не успеа",
+  "reconnecting": "Повторно поврзување…"
 }

@@ -72,5 +72,6 @@
   "encryptedCallInProgress": "Идёт зашифрованный звонок",
   "encryptedVideoCall": "Зашифрованный видеозвонок",
   "callEnded": "Звонок завершён",
-  "callFailed": "Не удалось выполнить звонок"
+  "callFailed": "Не удалось выполнить звонок",
+  "reconnecting": "Повторное подключение…"
 }

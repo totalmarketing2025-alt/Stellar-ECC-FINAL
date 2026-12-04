@@ -74,7 +74,7 @@ class CallCoordinator {
   final Map<String, List<CallSignal>> _pendingPreOfferIceSignals = {};
 
   static const int _maxPendingPreOfferIceSignals = 128;
-  static const Duration _disconnectGraceDuration = Duration(seconds: 15);
+  static const Duration _reconnectGraceDuration = Duration(seconds: 60);
   static const Duration _callStartTimeout = Duration(seconds: 30);
   static const Duration _connectionTimeoutDuration = Duration(seconds: 30);
   static const Duration _outgoingRingDuration = Duration(seconds: 45);
@@ -147,6 +147,7 @@ class CallCoordinator {
         break;
 
       case RTCPeerConnectionState.RTCPeerConnectionStateConnecting:
+        // Keep the reconnecting label visible while WebRTC retries ICE.
         if (session.state == CallState.connecting ||
             session.state == CallState.answering) {
           _startConnectionTimeout(session);
@@ -154,27 +155,22 @@ class CallCoordinator {
         break;
 
       case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
-        // Allow transient network interruptions to recover for 15 seconds.
         if (session.state == CallState.connected ||
             session.state == CallState.connecting ||
-            session.state == CallState.answering) {
-          if (session.state != CallState.connecting) {
-            _activeSession = session.copyWith(state: CallState.connecting);
-            _sessionController.add(_activeSession);
-          }
-
-          // Start the grace period only once. Repeated disconnected
-          // events must not keep extending the timeout indefinitely.
-          if (_disconnectGraceTimeout == null) {
-            final disconnectedCallId = session.callId;
-            _disconnectGraceTimeout = Timer(_disconnectGraceDuration, () {
-              unawaited(_expireDisconnectedCall(disconnectedCallId));
-            });
-          }
+            session.state == CallState.answering ||
+            session.state == CallState.reconnecting) {
+          _beginReconnectGrace(session, 'disconnected');
         }
         break;
 
       case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+        // A previously established call may recover after a short network
+        // outage. Preserve it during the same bounded reconnect window.
+        if (session.connectedAt != null) {
+          _cancelConnectionTimeout();
+          _beginReconnectGrace(session, 'failed');
+          break;
+        }
         _connectionTimeout?.cancel();
         _connectionTimeout = null;
         _stopCallAudio(session.callId);
@@ -230,6 +226,21 @@ class CallCoordinator {
       default:
         break;
     }
+  }
+
+  void _beginReconnectGrace(CallSession session, String reason) {
+    if (session.state != CallState.reconnecting) {
+      _activeSession = session.copyWith(state: CallState.reconnecting);
+      _sessionController.add(_activeSession);
+    }
+
+    // Repeated callbacks must not extend the deadline indefinitely.
+    if (_disconnectGraceTimeout != null) return;
+    final callId = session.callId;
+    print('CALL_RECONNECTING: callId=$callId reason=$reason');
+    _disconnectGraceTimeout = Timer(_reconnectGraceDuration, () {
+      unawaited(_expireDisconnectedCall(callId));
+    });
   }
 
   void _startConnectionTimeout(CallSession session) {
@@ -297,7 +308,7 @@ class CallCoordinator {
 
     if (session == null ||
         session.callId != callId ||
-        session.state != CallState.connecting) {
+        session.state != CallState.reconnecting) {
       return;
     }
 

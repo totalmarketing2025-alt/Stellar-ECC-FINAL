@@ -219,6 +219,8 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
         return l10n.answering;
       case CallState.connecting:
         return l10n.connecting;
+      case CallState.reconnecting:
+        return l10n.reconnecting;
       case CallState.connected:
         return l10n.encryptedVideoCall;
       case CallState.ended:

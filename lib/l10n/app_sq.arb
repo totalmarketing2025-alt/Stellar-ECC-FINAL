@@ -72,5 +72,6 @@
   "encryptedCallInProgress": "Telefonatë e enkriptuar aktive",
   "encryptedVideoCall": "Telefonatë video e enkriptuar",
   "callEnded": "Telefonata përfundoi",
-  "callFailed": "Telefonata dështoi"
+  "callFailed": "Telefonata dështoi",
+  "reconnecting": "Rilidhja…"
 }

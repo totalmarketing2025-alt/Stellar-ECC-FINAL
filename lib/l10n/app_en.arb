@@ -72,5 +72,6 @@
   "encryptedCallInProgress": "Encrypted call in progress",
   "encryptedVideoCall": "Encrypted video call",
   "callEnded": "Call ended",
-  "callFailed": "Call failed"
+  "callFailed": "Call failed",
+  "reconnecting": "Reconnecting…"
 }

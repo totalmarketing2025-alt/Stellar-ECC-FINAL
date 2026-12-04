@@ -355,6 +355,8 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
         return l10n.answering;
       case CallState.connecting:
         return l10n.connecting;
+      case CallState.reconnecting:
+        return l10n.reconnecting;
       case CallState.connected:
         return l10n.encryptedCallInProgress;
       case CallState.ended:
