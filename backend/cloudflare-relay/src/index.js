@@ -1760,6 +1760,11 @@ export class RelayRoom {
           wakeId,
           ...(callMeta?.group === true
             ? { type: "group-call", roomId: callMeta.callId, sentAt: String(callMeta.sentAt) }
+            : callMeta?.status === "ended"
+            ? {
+                type: "call-ended",
+                callId: callMeta.callId,
+              }
             : callMeta
             ? {
                 type: "call",
@@ -2319,6 +2324,7 @@ export class RelayRoom {
 
         const callId = String(payload.callId || "").trim();
         const kind = String(payload.kind || "").trim().toLowerCase();
+        const event = String(payload.event || "incoming").trim().toLowerCase();
         const chatId = payload.chatId
           ? String(payload.chatId).trim()
           : "";
@@ -2339,20 +2345,25 @@ export class RelayRoom {
         if (
           !recipient ||
           !sender ||
-          !callId ||
-          (kind !== "voice" && kind !== "video")
+          !/^[0-9a-f]{32}$/i.test(callId) ||
+          (kind !== "voice" && kind !== "video") ||
+          (event !== "incoming" && event !== "ended")
         ) {
           return;
         }
 
         const group = payload.group === true;
-        if (group && (!/^[0-9a-f]{32}$/.test(callId) || recipient === sender)) {
+        if (
+          (group && (event !== "incoming" || recipient === sender)) ||
+          (group && !/^[0-9a-f]{32}$/.test(callId))
+        ) {
           return;
         }
 
         this.ctx.waitUntil(
           this.sendPushWake(recipient, {
             ...(group ? { group: true, sentAt: Date.now() } : {}),
+            ...(event === "ended" ? { status: "ended" } : {}),
             callId,
             from: sender,
             kind,
