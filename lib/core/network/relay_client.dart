@@ -1109,9 +1109,11 @@ class RelayClient {
     required String kind,
     String? chatId,
     bool group = false,
+    String event = 'incoming',
   }) async {
     final payload = <String, dynamic>{
       if (group) 'group': true,
+      'event': event,
       'recipient': recipient,
       'callId': callId,
       'kind': kind,
