@@ -31,6 +31,27 @@ void main() {
     expect(CallEventPayload.tryParse(event.encode())?.outcome, 'busy');
   });
 
+  test('answered phase is valid and carries no terminal outcome', () {
+    const event = CallEventPayload(
+      callId: callId,
+      chatId: 'caller-local-chat',
+      phase: 'answered',
+      kind: 'voice',
+      remoteNickname: 'MarvelTest',
+    );
+    final parsed = CallEventPayload.tryParse(event.encode());
+    expect(parsed?.phase, 'answered');
+    expect(parsed?.outcome, isNull);
+  });
+
+  test('answered phase rejects terminal-only fields', () {
+    const invalid = 'STELLAR_CALL_EVENT_V1:'
+        '{"v":1,"callId":"0123456789abcdef0123456789abcdef",'
+        '"chatId":"caller-local-chat","phase":"answered","kind":"voice",'
+        '"outcome":"completed"}';
+    expect(CallEventPayload.tryParse(invalid), isNull);
+  });
+
   test('legacy v1 call events without peer metadata remain readable', () {
     const legacy = 'STELLAR_CALL_EVENT_V1:'
         '{"v":1,"callId":"0123456789abcdef0123456789abcdef",'

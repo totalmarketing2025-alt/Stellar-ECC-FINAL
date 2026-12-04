@@ -41,6 +41,7 @@ class CallCoordinator {
 
   final Future<void> Function(CallEventPayload event)? onCallHistoryEvent;
   final Set<String> _historyStartedCallIds = <String>{};
+  final Set<String> _historyAnsweredCallIds = <String>{};
   final Set<String> _historyTerminalCallIds = <String>{};
   final Set<String> _historyInFlightKeys = <String>{};
   final Map<String, Timer> _historyRetryTimers = <String, Timer>{};
@@ -59,6 +60,7 @@ class CallCoordinator {
   CallSignal? _lastSignal;
   CallPlatformAction? _pendingPlatformAction;
   final Set<String> _answeringCallIds = <String>{};
+  final Set<String> _incomingOfferChecks = <String>{};
   final List<CallSignal> _pendingIncomingIceSignals = [];
   final Map<String, List<CallSignal>> _pendingPreOfferIceSignals = {};
 
@@ -468,9 +470,12 @@ class CallCoordinator {
     if (callback == null || _disposed) return;
 
     final terminal = phase == 'ended';
-    final seen = terminal
-        ? _historyTerminalCallIds
-        : _historyStartedCallIds;
+    final seen = switch (phase) {
+      'started' => _historyStartedCallIds,
+      'answered' => _historyAnsweredCallIds,
+      'ended' => _historyTerminalCallIds,
+      _ => throw ArgumentError.value(phase, 'phase'),
+    };
 
     final eventKey = '$phase:${session.callId}';
 
@@ -800,39 +805,30 @@ class CallCoordinator {
     _subscription ??= _signalRouter.incoming.listen(_handleSignal);
   }
 
-  void _handleSignal(CallSignal signal) {
-    // Group-room signaling is owned by GroupCallCoordinator. Never interpret
-    // an invited group participant as an ordinary 1:1 call.
-    if (signal.type.startsWith('group-') &&
-        signal.type != 'group-upgrade-complete') return;
+  Future<void> _handleIncomingOffer(CallSignal signal) async {
     final session = signal.session;
+    if (!_incomingOfferChecks.add(session.callId)) return;
 
-    if (signal.type == 'offer') {
+    try {
       final activeSession = _activeSession;
-
-      // Never let a new offer overwrite an already active call.
-      // A valid incoming offer is accepted only when there is no
-      // active session yet.
       if (activeSession != null || isGroupCallActive?.call() == true) {
-        // Ignore a duplicate offer for the same call. A different
-        // authenticated offer receives BUSY without touching this call.
         if (activeSession?.callId != session.callId) {
-          final remote = session.remoteNickname;
-          if (remote != null && remote.isNotEmpty) {
-            unawaited(
-              _callService
-                  .sendBusy(
-                    remoteNickname: remote,
-                    callId: session.callId,
-                    chatId: session.chatId,
-                    kind: session.kind,
-                  )
-                  .timeout(const Duration(seconds: 3))
-                  .catchError((Object error) {
-                    print('CALL_BUSY_SIGNAL_FAILED: $error');
-                  }),
-            );
-          }
+          await _sendBusyForIncomingOffer(session);
+        }
+        return;
+      }
+
+      if (await _platformBridge.isExternalCallActive()) {
+        await _sendBusyForIncomingOffer(session);
+        return;
+      }
+
+      // Recheck after the platform lookup: a Stellar call might have started
+      // while the native channel request was in flight.
+      final latestSession = _activeSession;
+      if (latestSession != null || isGroupCallActive?.call() == true) {
+        if (latestSession?.callId != session.callId) {
+          await _sendBusyForIncomingOffer(session);
         }
         return;
       }
@@ -924,6 +920,37 @@ class CallCoordinator {
         _pendingPlatformAction = null;
         unawaited(_handlePlatformAction(pendingAction));
       }
+    } finally {
+      _incomingOfferChecks.remove(session.callId);
+    }
+  }
+
+  Future<void> _sendBusyForIncomingOffer(CallSession session) async {
+    final remote = session.remoteNickname;
+    if (remote == null || remote.trim().isEmpty) return;
+    try {
+      await _callService.sendBusy(
+        remoteNickname: remote,
+        callId: session.callId,
+        chatId: session.chatId,
+        kind: session.kind,
+      ).timeout(const Duration(seconds: 3));
+    } catch (error) {
+      print('CALL_BUSY_SIGNAL_FAILED: $error');
+    }
+  }
+
+  void _handleSignal(CallSignal signal) {
+    // Group-room signaling is owned by GroupCallCoordinator. Never interpret
+    // an invited group participant as an ordinary 1:1 call.
+    if (signal.type.startsWith('group-') &&
+        signal.type != 'group-upgrade-c    if (signal.type == 'offer') {
+      unawaited(_handleIncomingOffer(signal));
+      return;
+    }
+
+mAction(pendingAction));
+      }
 
       return;
     }
@@ -996,6 +1023,7 @@ class CallCoordinator {
           return;
         }
 
+        _publishHistory(currentSession, phase: 'answered');
         _stopCallAudio(session.callId);
         _outgoingRingTimeout?.cancel();
         _outgoingRingTimeout = null;
@@ -1448,6 +1476,7 @@ class CallCoordinator {
     _pendingIncomingIceSignals.clear();
     _pendingPreOfferIceSignals.clear();
     _answeringCallIds.clear();
+    _incomingOfferChecks.clear();
     _sessionController.add(null);
   }
 
@@ -1471,6 +1500,7 @@ class CallCoordinator {
     _pendingIncomingIceSignals.clear();
     _pendingPreOfferIceSignals.clear();
     _answeringCallIds.clear();
+    _incomingOfferChecks.clear();
     _pendingPlatformAction = null;
     _lastSignal = null;
     _activeSession = null;

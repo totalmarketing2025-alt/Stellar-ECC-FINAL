@@ -7,14 +7,17 @@ void main() {
 
   const channel = MethodChannel('ecc.stellar.app/calls');
   final invocations = <MethodCall>[];
+  var externalActive = false;
 
   setUp(() {
     invocations.clear();
+    externalActive = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
       invocations.add(call);
       if (call.method == 'startOutgoingCallForeground') return true;
       if (call.method == 'stopOutgoingCallForeground') return true;
+      if (call.method == 'isExternalCallActive') return externalActive;
       return null;
     });
   });
@@ -22,6 +25,23 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
+  });
+
+  test('queries Android for an active external call', () async {
+    final bridge = CallPlatformBridge();
+    externalActive = true;
+    expect(await bridge.isExternalCallActive(), isTrue);
+    expect(
+      invocations.any((call) => call.method == 'isExternalCallActive'),
+      isTrue,
+    );
+    await bridge.dispose();
+  });
+
+  test('defaults external-call query to false when unsupported', () async {
+    final bridge = CallPlatformBridge();
+    expect(await bridge.isExternalCallActive(), isFalse);
+    await bridge.dispose();
   });
 
   test('starts outgoing foreground service with call media kind', () async {

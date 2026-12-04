@@ -12,6 +12,7 @@ import android.app.NotificationManager
 import android.net.Uri
 import android.provider.Settings
 import android.content.Context
+import android.media.AudioManager
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -237,6 +238,12 @@ class MainActivity : FlutterFragmentActivity() {
         ).also { channel ->
             channel.setMethodCallHandler { call: MethodCall, result ->
                 when (call.method) {
+                    "isExternalCallActive" -> {
+                        result.success(
+                            ecc.stellar.app.calls.StellarExternalCallPolicy
+                                .isExternalCallActive(this@MainActivity)
+                        )
+                    }
                     METHOD_SET_CALL_ACTION_HANDLER_READY -> {
                         val pending = takePendingCallAction()
                         callActionHandlerReady = true

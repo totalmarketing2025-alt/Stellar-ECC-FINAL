@@ -52,6 +52,8 @@ class CallEventCard extends StatelessWidget {
   Widget build(BuildContext context) {
     Message? startedMessage;
     CallEventPayload? started;
+    Message? answeredMessage;
+    CallEventPayload? answered;
     CallEventPayload? terminal;
 
     for (final message in events) {
@@ -64,6 +66,12 @@ class CallEventCard extends StatelessWidget {
           startedMessage = message;
           started = event;
         }
+      } else if (event.phase == 'answered') {
+        if (answeredMessage == null ||
+            message.sentAt.isBefore(answeredMessage.sentAt)) {
+          answeredMessage = message;
+          answered = event;
+        }
       } else if (terminal == null ||
           _outcomeRank(event.outcome) > _outcomeRank(terminal.outcome) ||
           (_outcomeRank(event.outcome) == _outcomeRank(terminal.outcome) &&
@@ -73,11 +81,12 @@ class CallEventCard extends StatelessWidget {
       }
     }
 
-    final event = started ?? terminal;
+    final event = started ?? answered ?? terminal;
     if (event == null) return const SizedBox.shrink();
 
-    final outgoing = startedMessage != null &&
-        startedMessage.senderId.toLowerCase() ==
+    final directionMessage = startedMessage ?? answeredMessage;
+    final outgoing = directionMessage != null &&
+        directionMessage.senderId.toLowerCase() ==
             localNickname.toLowerCase();
 
     final video = event.kind == 'video';
@@ -110,10 +119,12 @@ class CallEventCard extends StatelessWidget {
         subtitle = stellarText(context, 'Failed');
         break;
       default:
-        subtitle = stellarText(context, outgoing ? 'Calling…' : 'Incoming call');
+        subtitle = answered != null
+            ? stellarText(context, 'Answered')
+            : stellarText(context, outgoing ? 'Calling…' : 'Incoming call');
     }
 
-    final timestamp = startedMessage?.sentAt ??
+    final timestamp = startedMessage?.sentAt ?? answeredMessage?.sentAt ??
         events.map((m) => m.sentAt).reduce(
               (a, b) => a.isBefore(b) ? a : b,
             );

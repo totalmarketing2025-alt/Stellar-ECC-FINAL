@@ -70,6 +70,17 @@ class CallPlatformBridge {
     _initialized = true;
   }
 
+  Future<bool> isExternalCallActive() async {
+    try {
+      return await _channel.invokeMethod<bool>('isExternalCallActive') ?? false;
+    } on PlatformException catch (error) {
+      print('CALL_EXTERNAL_ACTIVITY_CHECK_FAILED: ${error.code}');
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   static const MethodChannel _channel = MethodChannel('ecc.stellar.app/calls');
 
   late final StreamController<CallPlatformAction> _controller =

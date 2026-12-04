@@ -80,10 +80,11 @@ class CallEventPayload {
       }
 
       if (chatId is! String || chatId.trim().isEmpty) return null;
-      if (phase != 'started' && phase != 'ended') return null;
+      if (phase != 'started' && phase != 'answered' && phase != 'ended') return null;
       if (kind != 'voice' && kind != 'video') return null;
 
-      if (phase == 'started' && (outcome != null || duration != null)) {
+      if ((phase == 'started' || phase == 'answered') &&
+          (outcome != null || duration != null)) {
         return null;
       }
 
