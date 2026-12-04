@@ -944,14 +944,11 @@ class CallCoordinator {
     // Group-room signaling is owned by GroupCallCoordinator. Never interpret
     // an invited group participant as an ordinary 1:1 call.
     if (signal.type.startsWith('group-') &&
-        signal.type != 'group-upgrade-c    if (signal.type == 'offer') {
+        signal.type != 'group-upgrade-complete') return;
+    final session = signal.session;
+
+    if (signal.type == 'offer') {
       unawaited(_handleIncomingOffer(signal));
-      return;
-    }
-
-mAction(pendingAction));
-      }
-
       return;
     }
 
