@@ -65,4 +65,14 @@ void main() {
     final handler = coordinator.substring(handlerStart, handlerEnd);
     expect(handler, contains('_pendingIncomingCallGate.captureTermination(signal)'));
   });
+
+  test('Android Answer actions are queued by call ID during offer checks', () {
+    expect(coordinator, contains('_pendingPlatformActions.put(action)'));
+    expect(coordinator, contains('_pendingPlatformActions.takeFor(session)'));
+    expect(coordinator, contains('_pendingPlatformActions.remove(session.callId)'));
+    final drain = coordinator.indexOf('_pendingPlatformActions.takeFor(session)');
+    final incomingOffer = coordinator.indexOf('Future<void> _handleIncomingOffer(');
+    final ringingState = coordinator.indexOf('state: CallState.ringing', incomingOffer);
+    expect(drain, greaterThan(ringingState));
+  });
 }
