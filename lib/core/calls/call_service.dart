@@ -777,7 +777,13 @@ class CallService {
       plaintext: plaintext,
     );
 
-    if (signal['type'] == 'offer' &&
+    final signalType = signal['type'];
+    final wakeEvent = signalType == 'offer'
+        ? 'incoming'
+        : (signalType == 'reject' || signalType == 'end')
+            ? 'ended'
+            : null;
+    if (wakeEvent != null &&
         _isCurrentGeneration(generation) &&
         _callId == callId) {
       try {
@@ -786,6 +792,7 @@ class CallService {
           callId: callId,
           kind: callKind == CallKind.video ? 'video' : 'voice',
           chatId: chatId,
+          event: wakeEvent,
         );
       } catch (error, stackTrace) {
         print('CALL_WAKE_FAILED: $error');
