@@ -335,6 +335,12 @@ class StellarIncomingCallActivity : Activity() {
         kind: String,
         chatId: String? = null,
     ) {
+        if (action == "reject" || action == "end") {
+            // Clear the lock-screen/heads-up card at the tap; Flutter still
+            // performs authenticated relay signaling after its PIN unlock.
+            StellarCallManager.setCallEnded(applicationContext, callId)
+        }
+
         val launch = packageManager.getLaunchIntentForPackage(packageName)
 
         if (launch != null) {
