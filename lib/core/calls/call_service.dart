@@ -353,6 +353,11 @@ class CallService {
             break;
 
           case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+            // The coordinator keeps established calls alive during its
+            // reconnect grace period. Only end the native foreground state
+            // after the coordinator performs final cleanup.
+            break;
+
           case RTCPeerConnectionState.RTCPeerConnectionStateClosed:
             unawaited(
               platformBridge.setCallEnded(callId).catchError((Object error) {
