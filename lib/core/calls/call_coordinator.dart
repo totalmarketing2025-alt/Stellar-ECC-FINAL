@@ -233,7 +233,8 @@ class CallCoordinator {
   }
 
   void _cancelConnectionTimeout() {
-    _cancelConnectionTimeout();
+    _connectionTimeout?.cancel();
+    _connectionTimeout = null;
     _connectionTimeoutCallId = null;
   }
 
