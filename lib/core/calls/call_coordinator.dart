@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../../domain/models/call_session.dart';
 import '../../domain/models/call_event.dart';
 import 'call_media_state.dart';
+import 'pending_incoming_call_gate.dart';
 import 'call_platform_bridge.dart';
 import 'call_service.dart';
 import 'call_signal_router.dart';
@@ -64,7 +65,8 @@ class CallCoordinator {
   CallSignal? _incomingOfferSignal;
   CallPlatformAction? _pendingPlatformAction;
   final Set<String> _answeringCallIds = <String>{};
-  final Set<String> _incomingOfferChecks = <String>{};
+  final PendingIncomingCallGate _pendingIncomingCallGate =
+      PendingIncomingCallGate();
   final List<CallSignal> _pendingIncomingIceSignals = [];
   final List<CallSignal> _pendingIncomingMediaSignals = [];
   final Map<String, List<CallSignal>> _pendingPreOfferIceSignals = {};
@@ -825,7 +827,11 @@ class CallCoordinator {
 
   Future<void> _handleIncomingOffer(CallSignal signal) async {
     final session = signal.session;
-    if (!_incomingOfferChecks.add(session.callId)) return;
+    if (!_pendingIncomingCallGate.begin(session)) {
+      print('CALL_OFFER_IGNORED: duplicate or already terminated '
+          'callId=${session.callId}');
+      return;
+    }
 
     try {
       final activeSession = _activeSession;
@@ -836,7 +842,20 @@ class CallCoordinator {
         return;
       }
 
-      if (await _platformBridge.isExternalCallActive()) {
+      final externalCallActive =
+          await _platformBridge.isExternalCallActive();
+
+      // A caller may end/reject while the native platform lookup is pending.
+      // Terminal signals are buffered by call identity until this offer check
+      // completes, so a stale offer can never become a ringing session.
+      if (!_pendingIncomingCallGate.isPending(session) ||
+          _pendingIncomingCallGate.wasTerminated(session)) {
+        print('CALL_OFFER_SUPERSEDED_DURING_PLATFORM_CHECK: '
+            'callId=${session.callId}');
+        return;
+      }
+
+      if (externalCallActive) {
         await _sendBusyForIncomingOffer(session);
         return;
       }
@@ -941,7 +960,7 @@ class CallCoordinator {
         unawaited(_handlePlatformAction(pendingAction));
       }
     } finally {
-      _incomingOfferChecks.remove(session.callId);
+      _pendingIncomingCallGate.finish(session);
     }
   }
 
@@ -996,6 +1015,16 @@ class CallCoordinator {
     }
 
     if (activeSessionForSignal?.callId != session.callId) {
+      if (signal.type == 'end' || signal.type == 'reject') {
+        final matchedPendingOffer =
+            _pendingIncomingCallGate.captureTermination(signal);
+        if (matchedPendingOffer) {
+          print('CALL_TERMINAL_BUFFERED_DURING_OFFER_CHECK: '
+              'type=${signal.type} callId=${session.callId}');
+        }
+        return;
+      }
+
       if (signal.type == 'ice-candidate') {
         final pending =
             _pendingPreOfferIceSignals.putIfAbsent(
@@ -1537,7 +1566,7 @@ class CallCoordinator {
     _pendingIncomingIceSignals.clear();
     _pendingPreOfferIceSignals.clear();
     _answeringCallIds.clear();
-    _incomingOfferChecks.clear();
+    _pendingIncomingCallGate.clear();
     _sessionController.add(null);
   }
 
@@ -1561,7 +1590,7 @@ class CallCoordinator {
     _pendingIncomingIceSignals.clear();
     _pendingPreOfferIceSignals.clear();
     _answeringCallIds.clear();
-    _incomingOfferChecks.clear();
+    _pendingIncomingCallGate.clear();
     _pendingPlatformAction = null;
     _lastSignal = null;
     _incomingOfferSignal = null;

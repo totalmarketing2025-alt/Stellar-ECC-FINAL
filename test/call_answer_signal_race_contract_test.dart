@@ -37,4 +37,32 @@ void main() {
       contains('while (_activeSession?.callId == session.callId &&'),
     );
   });
+
+  test('a caller termination during the Android check blocks ringing', () {
+    final offerStart = coordinator.indexOf('Future<void> _handleIncomingOffer(');
+    final platformCheck = coordinator.indexOf(
+      'await _platformBridge.isExternalCallActive()',
+      offerStart,
+    );
+    final staleOfferGuard = coordinator.indexOf(
+      '_pendingIncomingCallGate.wasTerminated(session)',
+      platformCheck,
+    );
+    final ringingState = coordinator.indexOf(
+      'state: CallState.ringing',
+      staleOfferGuard,
+    );
+    expect(offerStart, greaterThanOrEqualTo(0));
+    expect(platformCheck, greaterThan(offerStart));
+    expect(staleOfferGuard, greaterThan(platformCheck));
+    expect(ringingState, greaterThan(staleOfferGuard));
+
+    final handlerStart = coordinator.indexOf('void _handleSignal(');
+    final handlerEnd = coordinator.indexOf(
+      'Future<void> _handlePlatformAction(',
+      handlerStart,
+    );
+    final handler = coordinator.substring(handlerStart, handlerEnd);
+    expect(handler, contains('_pendingIncomingCallGate.captureTermination(signal)'));
+  });
 }
