@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   release:
@@ -123,6 +123,22 @@ jobs:
           apk_signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -n "$apk_signer"
           "$apk_signer" verify --verbose build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Publish signed APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ vars.STELLAR_RELEASE_VERSION }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${VERSION:-$(sed -n 's/^version: //p' pubspec.yaml | cut -d+ -f1)+$(sed -n 's/^version: //p' pubspec.yaml | cut -d+ -f2)}"
+          tag="v${version}"
+          apk="build/app/outputs/flutter-apk/app-release.apk"
+          test -s "$apk"
+          gh release create "$tag" "$apk#Stellar ECC $version APK" \
+            --title "Stellar ECC $version — Android" \
+            --notes "Signed Android release for Stellar ECC $version. Includes the latest incoming voice and video call button alignment and notification action handling." \
+            --target "$GITHUB_SHA"
 
       - name: Upload signed Play Store release
         uses: actions/upload-artifact@v4
