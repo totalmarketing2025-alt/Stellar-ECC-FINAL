@@ -245,6 +245,12 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
         '${seconds.toString().padLeft(2, '0')}';
   }
 
+  bool get _showLocalPreview =>
+      _session?.state == CallState.connected &&
+      _session?.localVideoEnabled == true;
+
+  bool get _showCallHeader => _session != null;
+
   Widget _buildIncomingControls() {
     return IncomingCallActions(
       onAnswer: () async {
@@ -289,7 +295,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
               label: _identity,
               size: 120,
             )),
-          if (_session?.localVideoEnabled == true) Positioned(
+          if (_showCallHeader) Positioned(
             top: 12,
             left: 12,
             right: 12,
@@ -333,7 +339,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
               ),
             ),
           ),
-          Positioned(
+          if (_showLocalPreview) Positioned(
             left: _pipOffset.dx,
             top: _pipOffset.dy,
             child: GestureDetector(
