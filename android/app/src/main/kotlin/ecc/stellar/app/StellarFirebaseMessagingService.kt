@@ -38,6 +38,20 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
             ", originalPriority=" + remoteMessage.originalPriority +
             ", deliveredPriority=" + remoteMessage.priority)
 
+        if (data["type"] == "call-ended") {
+            val callId = data["callId"].orEmpty()
+            if (!Regex("[0-9a-fA-F]{32}").matches(callId)) {
+                Log.w("StellarFCM", "Invalid call-ended wake ignored")
+                return
+            }
+            // A call-ended wake is server-routed from an authenticated relay
+            // peer. Cancel only this call ID so stale/out-of-order pushes
+            // cannot dismiss a newer incoming call.
+            StellarCallManager.setCallEnded(this, callId)
+            Log.i("StellarFCM", "CALL_NOTIFICATION_CANCELLED: $callId")
+            return
+        }
+
         if (data["type"] == "group-call") {
             val wake = StellarGroupCallWake.parse(data)
             if (wake == null) {
