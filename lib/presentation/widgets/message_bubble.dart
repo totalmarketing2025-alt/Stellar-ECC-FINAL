@@ -5,8 +5,10 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter_linkify/flutter_linkify.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/theme/stellar_theme.dart';
 import '../../l10n/stellar_translations.dart';
@@ -1017,9 +1019,49 @@ class MessageBubble extends StatelessWidget {
                             onLoadAttachment: onLoadAttachment,
                           )
                   else if (!message.isDeleted)
-                    Text(
-                      message.bodyPlaintext,
+                    Linkify(
+                      text: message.bodyPlaintext,
                       style: const TextStyle(fontSize: 15),
+                      linkStyle: const TextStyle(
+                        color: StellarColors.accentBlue,
+                        decoration: TextDecoration.underline,
+                      ),
+                      onOpen: (link) async {
+                        final rawUrl = link.url.trim();
+                        var uri = Uri.tryParse(rawUrl);
+                        if (uri == null) return;
+                        if (uri.scheme.isEmpty) {
+                          uri = Uri.tryParse('https://$rawUrl');
+                        }
+                        if (uri == null ||
+                            (uri.scheme != 'https' && uri.scheme != 'http') ||
+                            uri.host.isEmpty) {
+                          return;
+                        }
+
+                        try {
+                          final opened = await launchUrl(
+                            uri,
+                            mode: Platform.isAndroid || Platform.isIOS
+                                ? LaunchMode.inAppBrowserView
+                                : LaunchMode.externalApplication,
+                          );
+                          if (!opened && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Unable to open link'),
+                              ),
+                            );
+                          }
+                        } catch (_) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Unable to open link'),
+                            ),
+                          );
+                        }
+                      },
                     ),
                   if (isOutgoing &&
                       uploadTotalBytes != null &&
