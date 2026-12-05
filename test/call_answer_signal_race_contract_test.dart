@@ -52,13 +52,16 @@ void main() {
     final iceGuard = coordinator.substring(iceGuardStart, mediaGuardStart);
     expect(iceGuard, contains('!_activeCallIsOutgoing'));
     expect(iceGuard, contains('CallState.ringing'));
-    expect(iceGuard, contains('_answeringCallIds.contains(activeSession.callId)'));
+    expect(
+      iceGuard,
+      contains('_answeringCallIds.contains(activeSession.callId)'),
+    );
     expect(iceGuard, contains('_pendingIncomingIceSignals.add(signal)'));
     expect(iceGuard, contains('_pendingIncomingIceSignals.length < 128'));
 
     final answerStart = coordinator.indexOf('Future<void> _handlePlatformAction(');
     final incomingOfferStart = coordinator.indexOf(
-      'await _callService.handleSignal(\\n            remoteNickname: remoteNickname,\\n            signal: signal.payload,',
+      'await _callService.handleSignal(\n            remoteNickname: remoteNickname,\n            signal: signal.payload,',
       coordinator.indexOf("case 'answer':", answerStart),
     );
     final drainStart = coordinator.indexOf(
