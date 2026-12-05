@@ -1211,11 +1211,6 @@ class CallCoordinator {
         }
 
         _cancelConnectionTimeout();
-        // The user has accepted the incoming call. Update Android Telecom
-        // immediately so its system UI leaves the ringing state while WebRTC
-        // negotiates. This is a no-op on platforms without a native call entry.
-        await _platformBridge.setCallActive(session.callId);
-
         _stopCallAudio(session.callId);
         _ringTimeout?.cancel();
         _ringTimeout = null;
@@ -1463,6 +1458,11 @@ class CallCoordinator {
         if (!_answeringCallIds.add(session.callId)) {
           return;
         }
+
+        // The user has accepted the incoming call. Update Android Telecom
+        // immediately so its system UI leaves the ringing state while WebRTC
+        // negotiates. This is a no-op on platforms without a native call entry.
+        await _platformBridge.setCallActive(session.callId);
 
         _stopCallAudio(session.callId);
         _ringTimeout?.cancel();
