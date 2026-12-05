@@ -54,6 +54,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     _scrollController.addListener(_scheduleVisibleReadCheck);
 
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _markChatReadOnOpen();
+    });
+
     _refreshTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       ref.invalidate(chatMessagesProvider(widget.chatId));
       ref.invalidate(chatListProvider);
@@ -65,6 +69,38 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       if (mounted) _markVisibleMessagesRead(_lastLoadedMessages);
     });
   }
+
+  void _markChatReadOnOpen() {
+    final readOperation = ref
+        .read(chatRepositoryProvider)
+        .markChatRead(widget.chatId);
+
+    // markChatRead persists the local read state before awaiting network
+    // receipts, so refresh the unread badge immediately.
+    ref.invalidate(chatMessagesProvider(widget.chatId));
+    ref.invalidate(chatListProvider);
+
+    unawaited(
+      readOperation.then((_) {
+        if (!mounted) return;
+        ref.invalidate(chatMessagesProvider(widget.chatId));
+        ref.invalidate(chatListProvider);
+      }).catchError((Object error) {
+        debugPrint('CHAT_MARK_READ_ERROR: $error');
+      }),
+    );
+  }
+
+  Future<void> _refreshLocalMessages() async {
+    if (!mounted) return;
+    try {
+      await ref.refresh(chatMessagesProvider(widget.chatId).future);
+    } catch (_) {
+      ref.invalidate(chatMessagesProvider(widget.chatId));
+    }
+    if (mounted) ref.invalidate(chatListProvider);
+  }
+
 
   void _markVisibleMessagesRead(List<Message> messages) {
     final viewport = _messageViewportKey.currentContext?.findRenderObject();
@@ -381,6 +417,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         ),
                       );
                     },
+                    // Keep the last rendered messages visible during the
+                    // periodic/provider refresh; new rows replace them as soon
+                    // as the local query completes.
+                    skipLoadingOnReload: true,
                   ),
                 ),
               ],
@@ -889,9 +929,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           );
     } catch (e) {
       if (mounted) {
-        // Reload the local row so failed or retry-pending sends remain visible.
-        ref.invalidate(chatMessagesProvider(widget.chatId));
-        ref.invalidate(chatListProvider);
+        // A failed relay send can still have a durable local outbox row.
+        await _refreshLocalMessages();
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('SEND ERROR: $e'),
@@ -902,8 +942,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return;
     }
 
-    ref.invalidate(chatMessagesProvider(widget.chatId));
-    ref.invalidate(chatListProvider);
+    await _refreshLocalMessages();
   }
 
   Future<void> _showChatTtlPicker(Chat? chat) async {
