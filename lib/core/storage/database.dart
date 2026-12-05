@@ -1618,6 +1618,20 @@ class TransportOutboxDao {
     );
   }
 
+  /// A successful relay authentication makes queued sends eligible again,
+  /// even if their previous backoff had not expired yet.
+  Future<void> wakeRetries() async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    _db.execute(
+      '''
+      UPDATE transport_outbox
+      SET next_attempt_at = ?
+      WHERE state = 'pending'
+      ''',
+      [now],
+    );
+  }
+
   Future<void> delete(String transportId) async {
     _db.execute(
       'DELETE FROM transport_outbox WHERE transport_id = ?',

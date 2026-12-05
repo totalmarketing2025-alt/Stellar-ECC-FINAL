@@ -42,6 +42,11 @@ class CallService {
   MediaStream? _syntheticRemoteStream;
   MediaStream? _cameraCaptureStream;
   RTCRtpSender? _videoSender;
+  Timer? _videoQualityTimer;
+  bool _videoQualityProbeInProgress = false;
+  bool _lowBandwidthVideoMode = false;
+  int _poorVideoSamples = 0;
+  int _goodVideoSamples = 0;
   bool _localVideoEnabled = false;
   int _outboundMediaRevision = 0;
   int _remoteMediaRevision = 0;
@@ -219,6 +224,9 @@ class CallService {
       _outboundMediaRevision = 0;
       _remoteMediaRevision = 0;
       _videoSender = null;
+      _lowBandwidthVideoMode = false;
+      _poorVideoSamples = 0;
+      _goodVideoSamples = 0;
 
       print(
         'CALL_START_BEGIN: direction=$direction '
@@ -230,7 +238,12 @@ class CallService {
           await navigator.mediaDevices.getUserMedia({
         'audio': true,
         'video': video
-            ? {'facingMode': 'user', 'width': 640, 'height': 480}
+            ? {
+                'facingMode': 'user',
+                'width': 640,
+                'height': 480,
+                'frameRate': 15,
+              }
             : false,
       });
 
@@ -282,6 +295,11 @@ class CallService {
         final sender = await _peerConnection!.addTrack(track, _localStream!);
         if (track.kind == 'video') _videoSender = sender;
         if (!_isCurrentGeneration(generation)) return;
+      }
+
+      if (video && _videoSender != null) {
+        await _applyVideoEncoding(lowBandwidth: false);
+        _startVideoQualityMonitor(generation);
       }
 
       if (!video) {
@@ -472,6 +490,7 @@ class CallService {
   Future<void> _cleanupAfterStartFailure(int generation) async {
     if (!_isCurrentGeneration(generation)) return;
 
+    _stopVideoQualityMonitor();
     final failedCallId = _callId;
     final localStream = _localStream;
     final syntheticRemoteStream = _syntheticRemoteStream;
@@ -535,6 +554,121 @@ class CallService {
     }
 
     print('CALL_START_CLEANUP_DONE: callId=$failedCallId');
+  }
+
+  void _startVideoQualityMonitor(int generation) {
+    _stopVideoQualityMonitor();
+    _videoQualityTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => unawaited(_sampleVideoQuality(generation)),
+    );
+  }
+
+  void _stopVideoQualityMonitor() {
+    _videoQualityTimer?.cancel();
+    _videoQualityTimer = null;
+    _videoQualityProbeInProgress = false;
+    _poorVideoSamples = 0;
+    _goodVideoSamples = 0;
+  }
+
+  Future<void> _sampleVideoQuality(int generation) async {
+    final sender = _videoSender;
+    final peerConnection = _peerConnection;
+    if (_videoQualityProbeInProgress ||
+        !_isCurrentGeneration(generation) ||
+        sender == null ||
+        peerConnection == null ||
+        !_localVideoEnabled) {
+      return;
+    }
+
+    _videoQualityProbeInProgress = true;
+    try {
+      final reports = await peerConnection.getStats();
+      if (!_isCurrentGeneration(generation) ||
+          sender != _videoSender ||
+          peerConnection != _peerConnection) return;
+
+      double? roundTripSeconds;
+      double? outgoingBitrate;
+      final candidatePairs = reports
+          .where((report) => report.type == 'candidate-pair')
+          .toList();
+      final selectedPairs = candidatePairs.where((report) =>
+          report.values['selected'] == true ||
+          report.values['nominated'] == true).toList();
+      for (final report in selectedPairs.isNotEmpty
+          ? selectedPairs
+          : candidatePairs) {
+        final rtt = report.values['currentRoundTripTime'];
+        final bitrate = report.values['availableOutgoingBitrate'];
+        if (rtt is num &&
+            (roundTripSeconds == null || rtt < roundTripSeconds)) {
+          roundTripSeconds = rtt.toDouble();
+        }
+        if (bitrate is num &&
+            (outgoingBitrate == null || bitrate < outgoingBitrate)) {
+          outgoingBitrate = bitrate.toDouble();
+        }
+      }
+
+      final poor = (roundTripSeconds != null && roundTripSeconds >= 0.75) ||
+          (outgoingBitrate != null && outgoingBitrate < 240000);
+      final hasMetrics = roundTripSeconds != null || outgoingBitrate != null;
+      final good = hasMetrics &&
+          (roundTripSeconds == null || roundTripSeconds <= 0.45) &&
+          (outgoingBitrate == null || outgoingBitrate >= 380000);
+
+      if (poor) {
+        _poorVideoSamples++;
+        _goodVideoSamples = 0;
+      } else if (good) {
+        _goodVideoSamples++;
+        _poorVideoSamples = 0;
+      } else {
+        _poorVideoSamples = 0;
+        _goodVideoSamples = 0;
+      }
+
+      if (!_lowBandwidthVideoMode && _poorVideoSamples >= 2) {
+        _lowBandwidthVideoMode = true;
+        await _applyVideoEncoding(lowBandwidth: true);
+      } else if (_lowBandwidthVideoMode && _goodVideoSamples >= 3) {
+        _lowBandwidthVideoMode = false;
+        await _applyVideoEncoding(lowBandwidth: false);
+      }
+    } catch (error) {
+      print('CALL_VIDEO_QUALITY_SAMPLE_FAILED: $error');
+    } finally {
+      _videoQualityProbeInProgress = false;
+    }
+  }
+
+  Future<void> _applyVideoEncoding({required bool lowBandwidth}) async {
+    final sender = _videoSender;
+    if (sender == null) return;
+
+    try {
+      final parameters = sender.parameters;
+      final encodings = parameters.encodings;
+      if (encodings == null || encodings.isEmpty) return;
+
+      parameters.degradationPreference = RTCDegradationPreference.BALANCED;
+      for (final encoding in encodings) {
+        encoding.maxBitrate = lowBandwidth ? 130000 : 320000;
+        encoding.maxFramerate = lowBandwidth ? 10 : 15;
+        encoding.scaleResolutionDownBy = lowBandwidth ? 2.0 : 1.0;
+      }
+
+      final applied = await sender.setParameters(parameters);
+      print(
+        'CALL_VIDEO_NETWORK_PROFILE: '
+        'mode=${lowBandwidth ? 'low' : 'standard'} applied=$applied',
+      );
+    } catch (error) {
+      print('CALL_VIDEO_NETWORK_PROFILE_FAILED: $error');
+    }
   }
 
 
@@ -1144,6 +1278,7 @@ class CallService {
   }
     // Invalidate outstanding start operations before releasing resources.
     _callGeneration++;
+    _stopVideoQualityMonitor();
     _resetOutboundIce();
     _resetIceRestartState();
 
@@ -1233,7 +1368,12 @@ class CallService {
       if (enabled) {
         final capture = await navigator.mediaDevices.getUserMedia({
           'audio': false,
-          'video': {'facingMode': 'user', 'width': 640, 'height': 480},
+          'video': {
+            'facingMode': 'user',
+            'width': 640,
+            'height': 480,
+            'frameRate': 15,
+          },
         });
         if (!_isCurrentGeneration(generation) || _callId != callId) {
           await capture.dispose();
@@ -1249,11 +1389,16 @@ class CallService {
           _cameraCaptureStream = capture;
           _localVideoEnabled = true;
           localRenderer?.srcObject = capture;
+          _lowBandwidthVideoMode = false;
+          await _applyVideoEncoding(lowBandwidth: false);
+          _startVideoQualityMonitor(generation);
         } catch (_) {
           await capture.dispose();
           rethrow;
         }
       } else {
+        _stopVideoQualityMonitor();
+        _lowBandwidthVideoMode = false;
         await sender.replaceTrack(null);
         if (!_isCurrentGeneration(generation) || _callId != callId) return;
         _localVideoEnabled = false;

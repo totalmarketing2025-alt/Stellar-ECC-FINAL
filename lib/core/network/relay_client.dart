@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/status.dart' as ws_status;
@@ -198,6 +199,8 @@ class RelayClient {
   }
 
   bool get isConnected => _channel != null && _ready == true;
+  /// Fired after relay authentication completes, including after reconnect.
+  Future<void> Function()? onReady;
   bool? _ready;
   Timer? _reconnectTimer;
   Future<void>? _connectFuture;
@@ -589,6 +592,13 @@ class RelayClient {
                 if (completer != null && !completer.isCompleted) {
                   completer.complete();
                 }
+
+                final readyCallback = onReady;
+                if (readyCallback != null) {
+                  unawaited(readyCallback().catchError((Object error) {
+                    print('RELAY_READY_CALLBACK_FAILED: $error');
+                  }));
+                }
               }
               return;
             }
@@ -819,7 +829,22 @@ class RelayClient {
   String _uploadAckKey(String uploadId, String type, int? index) =>
       '$uploadId:$type:${index ?? ""}';
 
-  String _newUploadId() {
+  String _newUploadId({String? stableId}) {
+    if (stableId != null && stableId.isNotEmpty) {
+      final digest = sha256.convert(utf8.encode('stellar-upload-v1:$stableId'));
+      final bytes = digest.bytes.take(16).toList();
+      bytes[6] = (bytes[6] & 0x0f) | 0x50;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      final hex = bytes
+          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+          .join();
+      return '${hex.substring(0, 8)}-'
+          '${hex.substring(8, 12)}-'
+          '${hex.substring(12, 16)}-'
+          '${hex.substring(16, 20)}-'
+          '${hex.substring(20, 32)}';
+    }
+
     const digits = '0123456789abcdef';
     final random = Random.secure();
     final hex = List<String>.generate(
@@ -873,7 +898,8 @@ class RelayClient {
       throw ArgumentError('Invalid envelope recipient');
     }
 
-    final uploadId = _newUploadId();
+    // Persisted receipt IDs give retried outbox sends the same upload ID.
+    final uploadId = _newUploadId(stableId: receiptId);
     final chunkCount =
         (envelopeBytes.length + _uploadChunkSize - 1) ~/
             _uploadChunkSize;
@@ -897,20 +923,40 @@ class RelayClient {
       uploadId: uploadId,
     );
 
+    final receivedIndexes = <int>{};
+    final receivedRaw = startAck['receivedIndexes'];
+    if (receivedRaw is List) {
+      for (final value in receivedRaw) {
+        if (value is int && value >= 0 && value < chunkCount) {
+          receivedIndexes.add(value);
+        }
+      }
+    }
+    if (startAck['completed'] == true) {
+      receivedIndexes.addAll(List<int>.generate(chunkCount, (i) => i));
+    }
+
     var acknowledgedBytes = 0;
-    for (var batchStart = 0;
-        batchStart < chunkCount;
-        batchStart += _uploadWindowSize) {
+    for (final index in receivedIndexes) {
+      final start = index * _uploadChunkSize;
+      final end = (start + _uploadChunkSize < envelopeBytes.length)
+          ? start + _uploadChunkSize
+          : envelopeBytes.length;
+      acknowledgedBytes += end - start;
+    }
+    onProgress?.call(acknowledgedBytes, envelopeBytes.length);
+
+    var nextIndex = 0;
+    var windowSize = 1;
+    while (nextIndex < chunkCount) {
       if (!identical(_channel, channel) || _ready != true) {
         throw StateError('Relay disconnected during attachment upload');
       }
 
-      final batchCandidate = batchStart + _uploadWindowSize;
-      final batchEnd = batchCandidate < chunkCount
-          ? batchCandidate
-          : chunkCount;
       final pending = <({int index, Future<Map<String, dynamic>> ack})>[];
-      for (var index = batchStart; index < batchEnd; index++) {
+      while (nextIndex < chunkCount && pending.length < windowSize) {
+        final index = nextIndex++;
+        if (receivedIndexes.contains(index)) continue;
         final start = index * _uploadChunkSize;
         final candidateEnd = start + _uploadChunkSize;
         final end = candidateEnd < envelopeBytes.length
@@ -935,6 +981,9 @@ class RelayClient {
         ));
       }
 
+      if (pending.isEmpty) continue;
+
+      final batchTimer = Stopwatch()..start();
       final acknowledgements = await Future.wait(
         pending.map((item) => item.ack),
       );
@@ -952,9 +1001,16 @@ class RelayClient {
             received > envelopeBytes.length) {
           throw StateError('Relay reported an invalid received byte count');
         }
+        receivedIndexes.add(index);
         if (received > acknowledgedBytes) acknowledgedBytes = received;
         onProgress?.call(acknowledgedBytes, envelopeBytes.length);
       }
+      final ackMs = batchTimer.elapsedMilliseconds;
+      windowSize = ackMs < 900
+          ? _uploadWindowSize
+          : ackMs < 3000
+              ? 2
+              : 1;
     }
 
     if (!identical(_channel, channel) || _ready != true) {
@@ -992,7 +1048,8 @@ class RelayClient {
         uploadId,
         'chunk',
         index: index,
-        timeout: const Duration(seconds: 20),
+        // 128 KiB can take tens of seconds on EDGE; allow a slow link to ACK.
+        timeout: const Duration(seconds: 90),
       );
       channel.sink.add(frame);
       try {
@@ -1061,7 +1118,7 @@ class RelayClient {
       channel.sink.add(envelopeBytes);
 
       await waiter.future.timeout(
-        const Duration(seconds: 5),
+        const Duration(seconds: 30),
         onTimeout: () {
           throw StateError('Relay send receipt timed out: $id');
         },

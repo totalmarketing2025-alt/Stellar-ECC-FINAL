@@ -28,6 +28,8 @@ class OutgoingTransportOutboxService {
   final void Function(String messageId)? onUploadFinished;
 
   Timer? _timer;
+  Timer? _retryTimer;
+  int? _retryAtSeconds;
   bool _flushRequested = false;
   Completer<void>? _activeFlush;
   bool _disposed = false;
@@ -183,6 +185,7 @@ class OutgoingTransportOutboxService {
         nextAttemptAt: nextAttemptAt,
         lastError: error.toString(),
       );
+      _scheduleRetryFlush(delaySeconds);
 
       print(
         'TRANSPORT_OUTBOX_RETRY: '
@@ -200,9 +203,9 @@ class OutgoingTransportOutboxService {
   }
 
   int _retryDelaySeconds(int attempt) {
-    const maxDelay = 3600;
+    const maxDelay = 300;
 
-    var delay = 30;
+    var delay = 3;
 
     for (var i = 1; i < attempt; i++) {
       if (delay >= maxDelay ~/ 2) {
@@ -216,9 +219,34 @@ class OutgoingTransportOutboxService {
     return delay > maxDelay ? maxDelay : delay;
   }
 
+  void _scheduleRetryFlush(int delaySeconds) {
+    if (_disposed || !relayClient.isConnected) return;
+
+    final target = DateTime.now().millisecondsSinceEpoch ~/ 1000 +
+        delaySeconds;
+    if (_retryTimer?.isActive == true &&
+        _retryAtSeconds != null &&
+        _retryAtSeconds! <= target) {
+      return;
+    }
+
+    _retryTimer?.cancel();
+    _retryAtSeconds = target;
+    _retryTimer = Timer(Duration(seconds: delaySeconds), () {
+      _retryTimer = null;
+      _retryAtSeconds = null;
+      if (!_disposed && relayClient.isConnected) {
+        unawaited(flush());
+      }
+    });
+  }
+
   Future<void> dispose() async {
     _disposed = true;
     _timer?.cancel();
     _timer = null;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryAtSeconds = null;
   }
 }

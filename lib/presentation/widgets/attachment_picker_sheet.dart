@@ -40,7 +40,13 @@ class AttachmentPickerSheet extends StatelessWidget {
             color: StellarColors.accentPurple,
             onTap: () async {
               final picker = ImagePicker();
-              final file = await picker.pickImage(source: ImageSource.gallery);
+              final file = await picker.pickImage(
+                source: ImageSource.gallery,
+                maxWidth: 2048,
+                maxHeight: 2048,
+                imageQuality: 75,
+                requestFullMetadata: false,
+              );
               if (context.mounted) Navigator.pop(context, file?.path);
             },
           ),

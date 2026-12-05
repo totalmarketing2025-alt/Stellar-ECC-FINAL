@@ -142,7 +142,7 @@ jobs:
           test -s "$apk"
           gh release create "$tag" "$apk#Stellar ECC $version APK" \
             --title "Stellar ECC $version — Android" \
-            --notes "Signed Android release for Stellar ECC $version. Includes bounded ICE restart negotiation for voice and video call recovery after network interruptions." \
+            --notes "Signed Android release for Stellar ECC $version. Improves message delivery on weak mobile networks, resumes interrupted attachment uploads, and adapts video quality to measured call network conditions." \
             --target "$GITHUB_SHA"
 
       - name: Upload signed Play Store release

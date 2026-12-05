@@ -54,6 +54,11 @@ class ChatRepository {
       onUploadFinished: onUploadFinished,
     );
 
+    relayClient.onReady = () async {
+      await db.transportOutboxDao.wakeRetries();
+      transportOutbox.scheduleFlush();
+    };
+
     unawaited(moderationOutbox.start());
     unawaited(transportOutbox.start());
   }
@@ -81,6 +86,7 @@ class ChatRepository {
   late final OutgoingTransportOutboxService transportOutbox;
 
   Future<void> dispose() async {
+    relayClient.onReady = null;
     await transportOutbox.dispose();
     await moderationOutbox.dispose();
   }
