@@ -34,56 +34,15 @@ object StellarMessageNotifications {
         )
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun show(context: Context, messageKey: String): Boolean {
-        val appContext = context.applicationContext
-        val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE)
-            as NotificationManager
-
-        if (!manager.areNotificationsEnabled()) {
-            Log.w("StellarFCM", "Message notification blocked: app notifications disabled")
-            return false
-        }
-
-        if (Build.VERSION.SDK_INT >= 33 &&
-            appContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-        ) {
-            Log.w("StellarFCM", "Message notification blocked: permission denied")
-            return false
-        }
-
-        ensureChannel(appContext)
-
-        if (Build.VERSION.SDK_INT >= 26 &&
-            manager.getNotificationChannel(CHANNEL_ID)?.importance ==
-                NotificationManager.IMPORTANCE_NONE
-        ) {
-            Log.w(
-                "StellarFCM",
-                "Message notification blocked: message channel disabled"
-            )
-            return false
-        }
-
-        val launch = appContext.packageManager
-            .getLaunchIntentForPackage(appContext.packageName)
-        val pending = launch?.let {
-            PendingIntent.getActivity(
-                appContext,
-                0,
-                it,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        }
-
-        val notification = baseBuilder(appContext, pending)
-            .setOnlyAlertOnce(true)
-            .build()
-
-        // Use the envelope delivery token as the key: FCM/work retries for
-        // this message update the same notification instead of adding copies.
-        manager.notify(notificationTag(messageKey), 0, notification)
-        return true
+        // FCM owns Android message notifications. Do not create a second
+        // local system notification from foreground/background message paths.
+        Log.d(
+            "StellarFCM",
+            "Local message notification suppressed; using FCM notification path"
+        )
+        return false
     }
 
     private fun baseBuilder(
