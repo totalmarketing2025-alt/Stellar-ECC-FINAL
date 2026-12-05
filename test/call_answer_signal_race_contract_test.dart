@@ -38,6 +38,48 @@ void main() {
     );
   });
 
+  test('incoming ICE waits for Answer setup while outgoing ICE is handled', () {
+    final iceGuardStart = coordinator.indexOf(
+      "if (signal.type == 'ice-candidate' &&",
+    );
+    final mediaGuardStart = coordinator.indexOf(
+      "if (signal.type == 'media-state' &&",
+      iceGuardStart,
+    );
+    expect(iceGuardStart, greaterThanOrEqualTo(0));
+    expect(mediaGuardStart, greaterThan(iceGuardStart));
+
+    final iceGuard = coordinator.substring(iceGuardStart, mediaGuardStart);
+    expect(iceGuard, contains('!_activeCallIsOutgoing'));
+    expect(iceGuard, contains('CallState.ringing'));
+    expect(
+      iceGuard,
+      contains('_answeringCallIds.contains(activeSession.callId)'),
+    );
+    expect(iceGuard, contains('_pendingIncomingIceSignals.add(signal)'));
+    expect(iceGuard, contains('_pendingIncomingIceSignals.length < 128'));
+
+    final answerStart = coordinator.indexOf('Future<void> _handlePlatformAction(');
+    final incomingOfferStart = coordinator.indexOf(
+      'await _callService.handleSignal(\n            remoteNickname: remoteNickname,\n            signal: signal.payload,',
+      coordinator.indexOf("case 'answer':", answerStart),
+    );
+    final drainStart = coordinator.indexOf(
+      'while (_activeSession?.callId == session.callId &&',
+      incomingOfferStart,
+    );
+    expect(incomingOfferStart, greaterThan(answerStart));
+    expect(drainStart, greaterThan(incomingOfferStart));
+    expect(
+      coordinator.substring(drainStart, coordinator.indexOf('} catch (error)', drainStart)),
+      contains('_pendingIncomingIceSignals.isNotEmpty'),
+    );
+    expect(
+      coordinator.substring(drainStart, coordinator.indexOf('} catch (error)', drainStart)),
+      contains('List<CallSignal>.from(_pendingIncomingIceSignals)'),
+    );
+  });
+
   test('a caller termination during the Android check blocks ringing', () {
     final offerStart = coordinator.indexOf('Future<void> _handleIncomingOffer(');
     final platformCheck = coordinator.indexOf(

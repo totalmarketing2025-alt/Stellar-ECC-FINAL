@@ -1125,14 +1125,19 @@ class CallCoordinator {
       return;
     }
 
-    // ICE candidates can arrive before the user answers an incoming call.
-    // CallService has no peer connection until start(incoming) is called,
-    // so keep these signals at coordinator level until the call is answered.
-    // Do not overwrite _lastSignal here: it must remain the original offer
-    // so the platform Answer action can still consume it.
+    // Incoming ICE candidates must wait until Answer has initialized
+    // WebRTC and applied the original offer. During the same window, outgoing
+    // calls already have a peer connection, so CallService can safely queue
+    // candidates until the remote answer is applied.
+    final activeSession = _activeSession;
     if (signal.type == 'ice-candidate' &&
-        _activeSession?.state == CallState.ringing) {
-      _pendingIncomingIceSignals.add(signal);
+        !_activeCallIsOutgoing &&
+        activeSession != null &&
+        (activeSession.state == CallState.ringing ||
+            _answeringCallIds.contains(activeSession.callId))) {
+      if (_pendingIncomingIceSignals.length < 128) {
+        _pendingIncomingIceSignals.add(signal);
+      }
       return;
     }
 
@@ -1140,7 +1145,6 @@ class CallCoordinator {
     // peer connection until the incoming offer has been accepted, so routing
     // it now would throw "Call peer connection is not initialized" and tear
     // down the ringing call. Queue it until offer/ICE setup has completed.
-    final activeSession = _activeSession;
     if (signal.type == 'media-state' &&
         !_activeCallIsOutgoing &&
         activeSession != null &&
@@ -1502,21 +1506,22 @@ class CallCoordinator {
             signal: signal.payload,
           );
 
-          final pendingIceSignals =
-              List<CallSignal>.from(_pendingIncomingIceSignals);
-          _pendingIncomingIceSignals.clear();
-
-          for (final pendingSignal in pendingIceSignals) {
-            await _callService.handleSignal(
-              remoteNickname: remoteNickname,
-              signal: pendingSignal.payload,
-            );
-          }
-
-          // Drain in batches because a media-state signal can arrive while a
-          // previous queued signal is being applied.
+          // Drain in batches because ICE and media-state signals can arrive
+          // while a previous queued signal is being applied.
           while (_activeSession?.callId == session.callId &&
-              _pendingIncomingMediaSignals.isNotEmpty) {
+              (_pendingIncomingIceSignals.isNotEmpty ||
+                  _pendingIncomingMediaSignals.isNotEmpty)) {
+            final pendingIceSignals =
+                List<CallSignal>.from(_pendingIncomingIceSignals);
+            _pendingIncomingIceSignals.clear();
+            for (final pendingSignal in pendingIceSignals) {
+              if (pendingSignal.session.callId != session.callId) continue;
+              await _callService.handleSignal(
+                remoteNickname: remoteNickname,
+                signal: pendingSignal.payload,
+              );
+            }
+
             final pendingMediaSignals =
                 List<CallSignal>.from(_pendingIncomingMediaSignals);
             _pendingIncomingMediaSignals.clear();
