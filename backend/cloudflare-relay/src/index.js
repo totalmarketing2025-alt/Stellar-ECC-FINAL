@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 41715)
-Total output lines: 5909
-
 function readU16(bytes, offset) {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     .getUint16(offset, false);
@@ -2189,7 +2186,1496 @@ export class RelayRoom {
 
       if (
         attachment.pendingSendReceiptId ||
-        !/^[A-Za-z0-9_-]{1,128}$…11715 tokens truncated…O UPDATE SET updated_at = excluded.updated_at`,
+        !/^[A-Za-z0-9_-]{1,128}$/.test(receiptId)
+      ) {
+        try {
+          ws.close(1008, "Invalid relay send receipt");
+        } catch (_) {}
+        return;
+      }
+
+      ws.serializeAttachment({
+        ...attachment,
+        pendingSendReceiptId: receiptId,
+      });
+      return;
+    }
+
+    if (attachment.pendingSendReceiptId) {
+      const receiptId = String(attachment.pendingSendReceiptId);
+
+      if (
+        typeof message === "string" ||
+        !(message instanceof ArrayBuffer || ArrayBuffer.isView(message))
+      ) {
+        try {
+          ws.close(1008, "Expected binary envelope after send receipt");
+        } catch (_) {}
+        return;
+      }
+
+      // Clear first, so this receipt ID cannot accidentally apply to
+      // a later unrelated message if processing fails.
+      ws.serializeAttachment({
+        ...attachment,
+        pendingSendReceiptId: null,
+      });
+
+      try {
+        await this.handleSendWithReceipt(ws, receiptId, message);
+      } catch (error) {
+        console.error(
+          "RELAY_SEND_RECEIPT_FAILED",
+          String(error?.message || error),
+        );
+
+        try {
+          if (String(error?.message || error) === "RELAY_RECEIPT_ID_CONFLICT") {
+            ws.close(1008, "Relay receipt ID conflict");
+          } else {
+            ws.close(1011, "Relay send receipt failed");
+          }
+        } catch (_) {}
+      }
+
+      return;
+    }
+
+    if (
+      typeof message === "string" &&
+      message.startsWith(RELAY_ACK_PREFIX)
+    ) {
+      const deliveryId = Number(
+        message.slice(RELAY_ACK_PREFIX.length),
+      );
+
+      if (!Number.isInteger(deliveryId) || deliveryId <= 0) {
+        return;
+      }
+
+      const authenticatedAttachment =
+        ws.deserializeAttachment() || {};
+
+      if (
+        authenticatedAttachment.authenticated !== true ||
+        authenticatedAttachment.authState !== "authenticated"
+      ) {
+        return;
+      }
+
+      const recipient = String(
+        authenticatedAttachment.peer || "",
+      )
+        .trim()
+        .toLowerCase();
+
+      if (!recipient) {
+        return;
+      }
+
+      /*
+       * ACK is scoped to the authenticated recipient.
+       * A peer cannot delete another peer's queued envelope.
+       */
+      // Delete chunks only when the delivery belongs to this
+      // authenticated recipient. A guessed deliveryId must not
+      // allow another peer to destroy queued attachment data.
+      this.ctx.storage.sql.exec(
+        `DELETE FROM relay_queue_chunks
+         WHERE delivery_id IN (
+           SELECT id FROM relay_queue
+           WHERE id = ? AND recipient = ?
+         )`,
+        deliveryId,
+        recipient,
+      );
+
+      this.ctx.storage.sql.exec(
+        `DELETE FROM relay_queue
+         WHERE id = ? AND recipient = ?`,
+        deliveryId,
+        recipient,
+      );
+
+      ws.send(
+        `${RELAY_ACK_OK_PREFIX}${deliveryId}`,
+      );
+
+      return;
+    }
+
+    if (
+      typeof message === "string" &&
+      message.startsWith(RELAY_UPLOAD_START_PREFIX)
+    ) {
+      await this.handleUploadStart(
+        ws,
+        message.slice(RELAY_UPLOAD_START_PREFIX.length),
+        String(attachment.peer || "").trim().toLowerCase(),
+      );
+      return;
+    }
+
+    if (message instanceof ArrayBuffer || ArrayBuffer.isView(message)) {
+      const uploadBytes = message instanceof ArrayBuffer
+        ? new Uint8Array(message)
+        : new Uint8Array(
+            message.buffer,
+            message.byteOffset,
+            message.byteLength,
+          );
+
+      const magic = new TextEncoder().encode(RELAY_UPLOAD_FRAME_MAGIC);
+      let isUploadFrame = uploadBytes.length >= magic.length;
+
+      for (let i = 0; isUploadFrame && i < magic.length; i++) {
+        if (uploadBytes[i] !== magic[i]) isUploadFrame = false;
+      }
+
+      if (isUploadFrame) {
+        await this.handleUploadChunk(
+          ws,
+          uploadBytes,
+          String(attachment.peer || "").trim().toLowerCase(),
+        );
+        return;
+      }
+    }
+
+    if (
+      typeof message === "string" &&
+      message.startsWith(RELAY_UPLOAD_DONE_PREFIX)
+    ) {
+      await this.handleUploadDone(
+        ws,
+        message.slice(RELAY_UPLOAD_DONE_PREFIX.length),
+        String(attachment.peer || "").trim().toLowerCase(),
+      );
+      return;
+    }
+
+    const callWakePrefix = "STELLAR_CALL_WAKE_V1:";
+
+    if (typeof message === "string" && message.startsWith(callWakePrefix)) {
+      try {
+        const payload = JSON.parse(
+          message.slice(callWakePrefix.length),
+        );
+
+        const recipient = String(payload.recipient || "")
+          .trim()
+          .toLowerCase();
+
+        const callId = String(payload.callId || "").trim();
+        const kind = String(payload.kind || "").trim().toLowerCase();
+        const event = String(payload.event || "incoming").trim().toLowerCase();
+        const chatId = payload.chatId
+          ? String(payload.chatId).trim()
+          : "";
+
+        const senderAttachment = ws.deserializeAttachment();
+
+        if (
+          senderAttachment?.authenticated !== true ||
+          senderAttachment?.authState !== "authenticated"
+        ) {
+          return;
+        }
+
+        const sender = String(senderAttachment?.peer || "")
+          .trim()
+          .toLowerCase();
+
+        if (
+          !recipient ||
+          !sender ||
+          !/^[0-9a-f]{32}$/i.test(callId) ||
+          (kind !== "voice" && kind !== "video") ||
+          (event !== "incoming" && event !== "ended")
+        ) {
+          return;
+        }
+
+        const group = payload.group === true;
+        if (
+          (group && (event !== "incoming" || recipient === sender)) ||
+          (group && !/^[0-9a-f]{32}$/.test(callId))
+        ) {
+          return;
+        }
+
+        this.ctx.waitUntil(
+          this.sendPushWake(recipient, {
+            ...(group ? { group: true, sentAt: Date.now() } : {}),
+            ...(event === "ended" ? { status: "ended" } : {}),
+            callId,
+            from: sender,
+            kind,
+            ...(chatId ? { chatId } : {}),
+          }).catch(() => {
+            console.error("FCM_CALL_WAKE_FAILED");
+          }),
+        );
+      } catch (_) {
+        // Invalid call wake metadata is ignored.
+      }
+
+      return;
+    }
+
+    let recipient;
+
+    try {
+      const data =
+        typeof message === "string"
+          ? new TextEncoder().encode(message)
+          : message instanceof ArrayBuffer
+            ? message
+            : message.buffer;
+
+      recipient = decodeRecipientRoute(data)
+        .trim()
+        .toLowerCase();
+    } catch (_) {
+      return;
+    }
+
+    const senderAttachment = ws.deserializeAttachment();
+
+    if (
+      senderAttachment?.authenticated !== true ||
+      senderAttachment?.authState !== "authenticated"
+    ) {
+      return;
+    }
+
+    const sender = String(senderAttachment?.peer || "")
+      .trim()
+      .toLowerCase();
+
+    if (!sender) {
+      return;
+
+    }
+
+    // Persist every legacy envelope before attempting online delivery.
+    // The queue row remains until the authenticated recipient ACKs it.
+    await this.queueEnvelope(
+      recipient,
+      sender,
+      message,
+    );
+
+    let recipientOnline = false;
+
+    for (const peer of this.ctx.getWebSockets()) {
+      if (peer === ws) {
+        continue;
+      }
+
+      try {
+        const attachment = peer.deserializeAttachment();
+
+        if (
+          attachment &&
+          attachment.authenticated === true &&
+          attachment.authState === "authenticated" &&
+          String(attachment.peer || "").trim().toLowerCase() === recipient
+        ) {
+          recipientOnline = await this.flushQueue(peer, recipient);
+          break;
+        }
+      } catch (_) {
+        // Keep the durable queue row if the peer disconnects.
+      }
+    }
+
+    // Always send a content-free wake. Android may suspend an app while
+    // its authenticated relay socket still appears online; FCM is needed to
+    // drain the durable queue and display notifications in that state.
+    this.ctx.waitUntil(
+      this.sendPushWake(recipient).catch(() => {
+        console.error("FCM_PUSH_WAKE_FAILED");
+      }),
+    );
+  }
+
+  async webSocketClose(ws) {
+    try {
+      ws.close();
+    } catch (_) {}
+  }
+
+  async webSocketError(ws) {
+    try {
+      ws.close();
+    } catch (_) {}
+  }
+}
+
+
+export class ModerationRoom {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS moderation_reports (
+        report_id TEXT PRIMARY KEY,
+        reporter TEXT NOT NULL,
+        target TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        description TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `);
+
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS moderation_messages (
+        message_id TEXT PRIMARY KEY,
+        sender TEXT NOT NULL,
+        recipient TEXT NOT NULL,
+        chat_id TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        content_type TEXT NOT NULL,
+        plaintext TEXT NOT NULL,
+        attachment_mime_type TEXT
+      )
+    `);
+
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS moderation_groups (
+        group_id TEXT PRIMARY KEY,
+        group_name TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `);
+
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS moderation_broadcasts (
+        broadcast_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        created_by TEXT NOT NULL,
+        attachment_mime_type TEXT,
+        attachment_size INTEGER
+      )
+    `);
+
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS moderation_wanted_users (
+        nickname TEXT PRIMARY KEY,
+        updated_at INTEGER NOT NULL
+      )
+    `);
+
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS stellar_stories (
+        story_id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        video_extension TEXT NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        media_size INTEGER NOT NULL,
+        media_uploaded INTEGER NOT NULL DEFAULT 0,
+        owner_recovery_envelope TEXT
+      )
+    `);
+    try {
+      this.ctx.storage.sql.exec(
+        `ALTER TABLE stellar_stories ADD COLUMN owner_recovery_envelope TEXT`,
+      );
+    } catch (error) {
+      if (!String(error).toLowerCase().includes("duplicate column")) throw error;
+    }
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS stellar_story_audience (
+        story_id TEXT NOT NULL,
+        nickname TEXT NOT NULL,
+        wrapped_key TEXT NOT NULL,
+        PRIMARY KEY (story_id, nickname),
+        FOREIGN KEY (story_id) REFERENCES stellar_stories(story_id)
+          ON DELETE CASCADE
+      )
+    `);
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS stellar_story_reactions (
+        story_id TEXT NOT NULL,
+        nickname TEXT NOT NULL,
+        emoji TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (story_id, nickname),
+        FOREIGN KEY (story_id) REFERENCES stellar_stories(story_id)
+          ON DELETE CASCADE
+      )
+    `);
+
+    try {
+      this.ctx.storage.sql.exec(
+        `ALTER TABLE moderation_messages
+         ADD COLUMN attachment_mime_type TEXT`,
+      );
+    } catch (error) {
+      if (!String(error).toLowerCase().includes("duplicate column")) {
+        throw error;
+      }
+    }
+  }
+
+  async authenticateModerationSession(request) {
+    const authorization =
+      request.headers.get("Authorization") || "";
+
+    const prefix = "Bearer ";
+
+    if (!authorization.startsWith(prefix)) {
+      return null;
+    }
+
+    const token = authorization.slice(prefix.length);
+
+    if (!token) {
+      return null;
+    }
+
+    const sessionKey =
+      `moderation-session:${token}`;
+
+    const session =
+      await this.ctx.storage.get(sessionKey);
+
+    if (!session) {
+      return null;
+    }
+
+    if (
+      typeof session.expiresAt !== "number" ||
+      session.expiresAt <= Date.now()
+    ) {
+      await this.ctx.storage.delete(sessionKey);
+      return null;
+    }
+
+    if (
+      typeof session.nickname !== "string" ||
+      typeof session.deviceId !== "number" ||
+      typeof session.registrationId !== "number"
+    ) {
+      return null;
+    }
+
+    return session;
+  }
+
+  async authenticateModerationAdminSession(request) {
+    const authorization =
+      request.headers.get("Authorization") || "";
+
+    const prefix = "Bearer ";
+
+    if (!authorization.startsWith(prefix)) {
+      return null;
+    }
+
+    const token = authorization.slice(prefix.length);
+
+    if (!token) {
+      return null;
+    }
+
+    const sessionKey =
+      `moderation-admin-session:${token}`;
+
+    const session =
+      await this.ctx.storage.get(sessionKey);
+
+    if (!session) {
+      return null;
+    }
+
+    if (
+      typeof session.expiresAt !== "number" ||
+      session.expiresAt <= Date.now()
+    ) {
+      await this.ctx.storage.delete(sessionKey);
+      return null;
+    }
+
+    if (session.role !== "admin") {
+      return null;
+    }
+
+    return session;
+  }
+
+  async registerGroup(request) {
+    const session = await this.authenticateModerationSession(request);
+
+    if (!session) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    let body;
+    try {
+      body = await request.json();
+    } catch (_) {
+      return Response.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return Response.json(
+        { error: "Request body must be a JSON object" },
+        { status: 400 },
+      );
+    }
+
+    const groupId =
+      typeof body.groupId === "string" ? body.groupId.trim() : "";
+    const groupName =
+      typeof body.groupName === "string" ? body.groupName.trim() : "";
+    const creator = session.nickname;
+
+    // New group IDs must match the UUID v4 format used by the app.
+    // Older, already-stored groups remain discoverable through message history.
+    if (
+      typeof groupId !== "string" ||
+      !/^group_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(groupId)
+    ) {
+      return Response.json({ error: "Invalid groupId" }, { status: 400 });
+    }
+
+    if (!groupName || groupName.length > 160) {
+      return Response.json({ error: "Invalid groupName" }, { status: 400 });
+    }
+
+    const now = Date.now();
+
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO moderation_groups
+       (group_id, group_name, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      groupId,
+      groupName,
+      creator,
+      now,
+      now,
+    );
+
+    const existing = this.ctx.storage.sql.exec(
+      `SELECT group_id, group_name, created_by, created_at, updated_at
+         FROM moderation_groups
+        WHERE group_id = ?`,
+      groupId,
+    ).one();
+
+    if (!existing) {
+      return Response.json({ error: "Group registration failed" }, { status: 500 });
+    }
+
+    // Only the originally registered creator can rename this group.
+    if (
+      String(existing.created_by).toLowerCase() !== creator.toLowerCase()
+    ) {
+      return Response.json(
+        { error: "Group is already registered to another creator" },
+        { status: 409 },
+      );
+    }
+
+    if (existing.group_name !== groupName) {
+      this.ctx.storage.sql.exec(
+        `UPDATE moderation_groups
+            SET group_name = ?, updated_at = ?
+          WHERE group_id = ? AND lower(created_by) = lower(?)`,
+        groupName,
+        now,
+        groupId,
+        creator,
+      );
+    }
+
+    const group = this.ctx.storage.sql.exec(
+      `SELECT group_id, group_name, created_by, created_at, updated_at
+         FROM moderation_groups
+        WHERE group_id = ?`,
+      groupId,
+    ).one();
+
+    return Response.json({ ok: true, group }, { status: 200 });
+  }
+
+  async listAdminGroups(request) {
+    const session = await this.authenticateModerationAdminSession(request);
+
+    if (!session) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const url = new URL(request.url);
+    const rawLimit = url.searchParams.get("limit");
+    const rawOffset = url.searchParams.get("offset");
+    const limit = rawLimit == null ? 50 : Number(rawLimit);
+    const offset = rawOffset == null ? 0 : Number(rawOffset);
+    const query = (url.searchParams.get("q") || "")
+      .trim()
+      .toLowerCase()
+      .slice(0, 120);
+
+    if (
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+      !Number.isSafeInteger(offset) || offset < 0
+    ) {
+      return Response.json(
+        { error: "Invalid pagination parameters" },
+        { status: 400 },
+      );
+    }
+
+    const registered = this.ctx.storage.sql.exec(
+      `SELECT group_id, group_name, created_by, created_at, updated_at
+         FROM moderation_groups
+        ORDER BY updated_at DESC`,
+    ).toArray();
+
+    const now = Date.now();
+    const discovered = this.ctx.storage.sql.exec(
+      `SELECT DISTINCT substr(recipient, 7) AS group_id
+         FROM moderation_messages
+        WHERE expires_at > ?
+          AND recipient LIKE 'group:%'
+          AND length(substr(recipient, 7)) > 0
+        ORDER BY group_id
+        LIMIT 500`,
+      now,
+    ).toArray();
+
+
+    const groupsById = new Map();
+    for (const group of registered) {
+      groupsById.set(group.group_id, {
+        ...group,
+        registered: true,
+      });
+    }
+
+    for (const row of discovered) {
+      if (!groupsById.has(row.group_id)) {
+        groupsById.set(row.group_id, {
+          group_id: row.group_id,
+          group_name: row.group_id,
+          created_by: "Unknown creator",
+          created_at: null,
+          updated_at: null,
+          registered: false,
+        });
+      }
+    }
+
+    let groups = Array.from(groupsById.values());
+
+    if (query) {
+      groups = groups.filter((group) =>
+        [group.group_id, group.group_name, group.created_by]
+          .some((value) =>
+            String(value || "").toLowerCase().includes(query)
+          )
+      );
+    }
+
+    for (const group of groups) {
+      const stats = this.ctx.storage.sql.exec(
+        `SELECT COUNT(*) AS message_count,
+                MAX(created_at) AS last_message_at
+           FROM moderation_messages
+          WHERE expires_at > ?
+            AND (chat_id = ? OR recipient = ?)`,
+        now,
+        group.group_id,
+        `group:${group.group_id}`,
+      ).one();
+
+      group.message_count = Number(stats?.message_count || 0);
+      group.last_message_at = stats?.last_message_at ?? null;
+    }
+
+    groups.sort((a, b) =>
+      Number(b.last_message_at || b.updated_at || 0) -
+      Number(a.last_message_at || a.updated_at || 0)
+    );
+
+    return Response.json({
+      groups: groups.slice(offset, offset + limit),
+      total: groups.length,
+    });
+  }
+
+  async listAdminGroupMessages(request, groupId) {
+    const session = await this.authenticateModerationAdminSession(request);
+
+    if (!session) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    if (
+      typeof groupId !== "string" ||
+      groupId.length === 0 ||
+      groupId.length > 256
+    ) {
+      return Response.json({ error: "Invalid groupId" }, { status: 400 });
+    }
+
+    const url = new URL(request.url);
+    const rawLimit = url.searchParams.get("limit");
+    const rawOffset = url.searchParams.get("offset");
+    const limit = rawLimit == null ? 100 : Number(rawLimit);
+    const offset = rawOffset == null ? 0 : Number(rawOffset);
+
+    if (
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+      !Number.isSafeInteger(offset) || offset < 0
+    ) {
+      return Response.json(
+        { error: "Invalid pagination parameters" },
+        { status: 400 },
+      );
+    }
+
+    const messages = this.ctx.storage.sql.exec(
+      `SELECT message_id, sender, recipient, chat_id, created_at,
+              expires_at, content_type, plaintext, attachment_mime_type
+         FROM moderation_messages
+        WHERE expires_at > ?
+          AND (chat_id = ? OR recipient = ?)
+        ORDER BY created_at DESC
+        LIMIT ? OFFSET ?`,
+      Date.now(),
+      groupId,
+      `group:${groupId}`,
+      limit,
+      offset,
+    ).toArray();
+
+    return Response.json({ groupId, messages });
+  }
+
+  async createBroadcast(request) {
+    const session =
+      await this.authenticateModerationAdminSession(request);
+
+    if (!session) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    let body;
+    try {
+      body = await request.json();
+    } catch (_) {
+      return Response.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return Response.json(
+        { error: "Request body must be a JSON object" },
+        { status: 400 },
+      );
+    }
+
+    if (
+      typeof body.title !== "string" ||
+      !body.title.trim() ||
+      body.title.trim().length > 160
+    ) {
+      return Response.json({ error: "Invalid title" }, { status: 400 });
+    }
+
+    if (
+      typeof body.message !== "string" ||
+      !body.message.trim()
+    ) {
+      return Response.json({ error: "Invalid message" }, { status: 400 });
+    }
+
+    if (new TextEncoder().encode(body.message).byteLength > 256 * 1024) {
+      return Response.json({ error: "Message too large" }, { status: 413 });
+    }
+
+    let mime = null;
+    if (body.attachmentMimeType != null) {
+      if (
+        typeof body.attachmentMimeType !== "string" ||
+        !body.attachmentMimeType.trim() ||
+        body.attachmentMimeType.length > 128
+      ) {
+        return Response.json(
+          { error: "Invalid attachment MIME type" },
+          { status: 400 },
+        );
+      }
+      mime = body.attachmentMimeType;
+    }
+
+    const id = crypto.randomUUID();
+    const createdAt = Date.now();
+    const createdBy =
+      typeof session.username === "string" &&
+      session.username.length > 0 &&
+      session.username.length <= 128
+        ? session.username
+        : "admin";
+
+    const previousBroadcasts = this.ctx.storage.sql.exec(
+      `SELECT broadcast_id FROM moderation_broadcasts`,
+    ).toArray();
+
+    this.ctx.storage.sql.exec(
+      `INSERT INTO moderation_broadcasts
+       (broadcast_id, title, message, created_at, created_by,
+        attachment_mime_type, attachment_size)
+       VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+      id,
+      body.title.trim(),
+      body.message,
+      createdAt,
+      createdBy,
+      mime,
+    );
+
+    // Keep only the newest broadcast.
+    this.ctx.storage.sql.exec(
+      `DELETE FROM moderation_broadcasts WHERE broadcast_id != ?`,
+      id,
+    );
+
+    // Remove attachments belonging to replaced broadcasts.
+    this.ctx.waitUntil(
+      Promise.all(
+        previousBroadcasts
+          .filter((item) => item.broadcast_id !== id)
+          .map((item) =>
+            this.env.MODERATION_ATTACHMENTS.delete(
+              `broadcasts/${item.broadcast_id}/attachment`,
+            ).catch(() => {}),
+          ),
+      ),
+    );
+
+    return Response.json(
+      {
+        ok: true,
+        broadcast: {
+          broadcast_id: id,
+          title: body.title.trim(),
+          message: body.message,
+          created_at: createdAt,
+          created_by: createdBy,
+          attachment_mime_type: mime,
+          attachment_size: null,
+        },
+      },
+      { status: 201 },
+    );
+  }
+
+  async listBroadcasts(request, adminOnly = false) {
+    const session = adminOnly
+      ? await this.authenticateModerationAdminSession(request)
+      : await this.authenticateModerationSession(request);
+
+    if (!session) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const url = new URL(request.url);
+    const rawLimit = url.searchParams.get("limit");
+    const rawOffset = url.searchParams.get("offset");
+    const limit = rawLimit == null ? 50 : Number(rawLimit);
+    const offset = rawOffset == null ? 0 : Number(rawOffset);
+
+    if (
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 100 ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0
+    ) {
+      return Response.json(
+        { error: "Invalid pagination parameters" },
+        { status: 400 },
+      );
+    }
+
+    const expirationTime = Date.now() - 24 * 60 * 60 * 1000;
+
+    const expiredBroadcasts = this.ctx.storage.sql.exec(
+      `SELECT broadcast_id FROM moderation_broadcasts
+        WHERE created_at <= ?`,
+      expirationTime,
+    ).toArray();
+
+    this.ctx.storage.sql.exec(
+      `DELETE FROM moderation_broadcasts WHERE created_at <= ?`,
+      expirationTime,
+    );
+
+    // Remove expired broadcast attachments from R2.
+    this.ctx.waitUntil(
+      Promise.all(
+        expiredBroadcasts.map((item) =>
+          this.env.MODERATION_ATTACHMENTS.delete(
+            `broadcasts/${item.broadcast_id}/attachment`,
+          ).catch(() => {}),
+        ),
+      ),
+    );
+
+    const broadcasts = this.ctx.storage.sql.exec(
+      `SELECT broadcast_id, title, message, created_at, created_by,
+              attachment_mime_type, attachment_size
+         FROM moderation_broadcasts
+        WHERE created_at > ?
+        ORDER BY created_at DESC
+        LIMIT ? OFFSET ?`,
+      expirationTime,
+      limit,
+      offset,
+    ).toArray();
+
+    return Response.json({ broadcasts });
+  }
+
+  async uploadBroadcastAttachment(request, broadcastId) {
+    const session =
+      await this.authenticateModerationAdminSession(request);
+
+    if (!session) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    if (
+      typeof broadcastId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(broadcastId)
+    ) {
+      return Response.json({ error: "Invalid broadcast ID" }, { status: 400 });
+    }
+
+    const row = this.ctx.storage.sql.exec(
+      `SELECT broadcast_id, attachment_mime_type
+         FROM moderation_broadcasts
+        WHERE broadcast_id = ? AND created_at > ?`,
+      broadcastId,
+      Date.now() - 24 * 60 * 60 * 1000,
+    ).one();
+
+    if (!row) {
+      return Response.json({ error: "Broadcast not found" }, { status: 404 });
+    }
+
+    if (
+      typeof row.attachment_mime_type !== "string" ||
+      !row.attachment_mime_type
+    ) {
+      return Response.json(
+        { error: "Broadcast does not declare an attachment MIME type" },
+        { status: 400 },
+      );
+    }
+
+    const contentType = request.headers.get("Content-Type");
+    if (contentType !== row.attachment_mime_type) {
+      return Response.json(
+        { error: "Attachment MIME type does not match metadata" },
+        { status: 400 },
+      );
+    }
+
+    const rawLength = request.headers.get("Content-Length");
+    if (rawLength != null) {
+      const declaredLength = Number(rawLength);
+      if (
+        !Number.isSafeInteger(declaredLength) ||
+        declaredLength < 0 ||
+        declaredLength > 8 * 1024 * 1024
+      ) {
+        return Response.json({ error: "Invalid attachment size" }, {
+          status: declaredLength > 8 * 1024 * 1024 ? 413 : 400,
+        });
+      }
+    }
+
+    // Read the body incrementally so a missing Content-Length cannot
+    // bypass the attachment limit before the complete body is buffered.
+    const maxAttachmentBytes = 8 * 1024 * 1024;
+    const reader = request.body?.getReader();
+
+    if (!reader) {
+      return Response.json({ error: "Empty attachment" }, { status: 400 });
+    }
+
+    const chunks = [];
+    let totalBytes = 0;
+    let tooLarge = false;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        totalBytes += value.byteLength;
+        if (totalBytes > maxAttachmentBytes) {
+          tooLarge = true;
+          try {
+            await reader.cancel();
+          } catch (_) {
+            // The request may already have closed.
+          }
+          break;
+        }
+
+        chunks.push(value);
+      }
+    } catch (_) {
+      return Response.json(
+        { error: "Unable to read attachment" },
+        { status: 400 },
+      );
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch (_) {
+        // The reader may already have released its lock.
+      }
+    }
+
+    if (tooLarge) {
+      return Response.json(
+        { error: "Attachment too large" },
+
+        { status: 413 },
+      );
+    }
+
+    if (totalBytes === 0) {
+      return Response.json({ error: "Empty attachment" }, { status: 400 });
+    }
+
+    const bytes = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    const key = `broadcasts/${broadcastId}/attachment`;
+    await this.env.MODERATION_ATTACHMENTS.put(key, bytes, {
+      httpMetadata: { contentType },
+    });
+
+    this.ctx.storage.sql.exec(
+      `UPDATE moderation_broadcasts SET attachment_size = ?
+        WHERE broadcast_id = ?`,
+      bytes.byteLength,
+      broadcastId,
+    );
+
+    return Response.json(
+      { ok: true, stored: true, size: bytes.byteLength },
+      { status: 201 },
+    );
+  }
+
+  async getBroadcastAttachment(request, broadcastId) {
+    const session = await this.authenticateModerationSession(request);
+
+    if (!session) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    if (
+      typeof broadcastId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(broadcastId)
+    ) {
+      return Response.json({ error: "Invalid broadcast ID" }, { status: 400 });
+    }
+
+    const row = this.ctx.storage.sql.exec(
+      `SELECT broadcast_id, attachment_mime_type, attachment_size
+         FROM moderation_broadcasts
+        WHERE broadcast_id = ? AND created_at > ?`,
+      broadcastId,
+      Date.now() - 24 * 60 * 60 * 1000,
+    ).one();
+
+    if (!row) {
+      return Response.json({ error: "Broadcast not found" }, { status: 404 });
+    }
+
+    if (
+      typeof row.attachment_mime_type !== "string" ||
+      !row.attachment_mime_type
+    ) {
+      return Response.json({ error: "Attachment not found" }, { status: 404 });
+    }
+
+    const object = await this.env.MODERATION_ATTACHMENTS.get(
+      `broadcasts/${broadcastId}/attachment`,
+    );
+
+    if (!object) {
+      return Response.json({ error: "Attachment not found" }, { status: 404 });
+    }
+
+    return new Response(object.body, {
+      status: 200,
+      headers: {
+        "Content-Type": row.attachment_mime_type,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }
+
+  async createStory(request) {
+    const session = await this.authenticateModerationSession(request);
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+
+    let body;
+    try { body = await readJsonWithLimit(request, 512 * 1024); } catch (error) {
+      return Response.json(
+        { error: error?.message === "BODY_TOO_LARGE" ? "Story metadata is too large" : "Invalid JSON" },
+        { status: error?.message === "BODY_TOO_LARGE" ? 413 : 400 },
+      );
+    }
+    const storyId = typeof body?.storyId === "string" ? body.storyId : "";
+    const mediaType = body?.mediaType;
+    const durationMs = body?.durationMs;
+    const videoExtension = body?.videoExtension;
+    const mediaSize = body?.mediaSize;
+    const audience = body?.audience;
+    const ownerRecoveryEnvelope = body?.ownerRecoveryEnvelope ?? null;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(storyId) ||
+        !["image", "video"].includes(mediaType) ||
+        !Number.isSafeInteger(durationMs) || durationMs < 0 ||
+        (mediaType === "image" && durationMs !== 0) ||
+        (mediaType === "video" && (durationMs < 1 || durationMs > 15000)) ||
+        (mediaType === "image" && videoExtension !== "") ||
+        (mediaType === "video" && !["mp4", "mov", "m4v", "3gp", "webm"].includes(videoExtension)) ||
+        !Number.isSafeInteger(mediaSize) || mediaSize < 1 || mediaSize > 25 * 1024 * 1024 ||
+        !Array.isArray(audience) || audience.length < 1 || audience.length > 100) {
+      return Response.json({ error: "Invalid story metadata" }, { status: 400 });
+    }
+    if (ownerRecoveryEnvelope != null) {
+      if (!isValidStoryRecoveryEnvelope(ownerRecoveryEnvelope)) {
+        return Response.json({ error: "Invalid owner recovery envelope" }, { status: 400 });
+      }
+    }
+    const owner = String(session.nickname || "").trim().toLowerCase();
+    if (!/^[a-z0-9_.-]{1,64}$/.test(owner)) {
+      return Response.json({ error: "Invalid session nickname" }, { status: 400 });
+    }
+    const normalizedAudience = new Map();
+    for (const item of audience) {
+      const nickname = typeof item?.nickname === "string"
+        ? item.nickname.trim().toLowerCase() : "";
+      const wrappedKey = typeof item?.wrappedKey === "string"
+        ? item.wrappedKey : "";
+      if (!/^[a-z0-9_.-]{1,64}$/.test(nickname) || nickname === owner ||
+          wrappedKey.length < 24 || wrappedKey.length > 4096 ||
+          normalizedAudience.has(nickname)) {
+        return Response.json({ error: "Invalid story audience" }, { status: 400 });
+      }
+      let keyEnvelope;
+      try { keyEnvelope = JSON.parse(wrappedKey); } catch (_) {
+        return Response.json({ error: "Invalid story key envelope" }, { status: 400 });
+      }
+      if (![2, 3].includes(keyEnvelope?.type) ||
+          typeof keyEnvelope?.ciphertext !== "string" ||
+          !/^[A-Za-z0-9+/]+={0,2}$/.test(keyEnvelope.ciphertext)) {
+        return Response.json({ error: "Invalid story key envelope" }, { status: 400 });
+      }
+      normalizedAudience.set(nickname, wrappedKey);
+    }
+    const now = Date.now();
+    const activeCount = this.ctx.storage.sql.exec(
+      `SELECT COUNT(*) AS count FROM stellar_stories WHERE owner = ? AND expires_at > ?`,
+      owner, now,
+    ).one()?.count ?? 0;
+    if (Number(activeCount) >= 20) {
+      return Response.json({ error: "Only 20 active Stories are allowed" }, { status: 429 });
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT INTO stellar_stories
+       (story_id, owner, media_type, video_extension, duration_ms, created_at, expires_at, media_size,
+        owner_recovery_envelope)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      storyId, owner, mediaType, videoExtension, durationMs, now, now + 24 * 60 * 60 * 1000,
+      mediaSize, ownerRecoveryEnvelope,
+    );
+    for (const [nickname, wrappedKey] of normalizedAudience) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO stellar_story_audience (story_id, nickname, wrapped_key)
+         VALUES (?, ?, ?)`, storyId, nickname, wrappedKey,
+      );
+    }
+    await this.scheduleNextAlarm();
+    return Response.json({ ok: true, storyId, createdAt: now, expiresAt: now + 86400000 }, { status: 201 });
+  }
+
+  async updateStoryRecoveryEnvelope(request, storyId) {
+    const session = await this.authenticateModerationSession(request);
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const owner = String(session.nickname || "").trim().toLowerCase();
+    let body;
+    try { body = await readJsonWithLimit(request, 8192); } catch (error) {
+      return Response.json(
+        { error: error?.message === "BODY_TOO_LARGE" ? "Recovery envelope is too large" : "Invalid JSON" },
+        { status: error?.message === "BODY_TOO_LARGE" ? 413 : 400 },
+      );
+    }
+    if (!isValidStoryRecoveryEnvelope(body?.ownerRecoveryEnvelope)) {
+      return Response.json({ error: "Invalid owner recovery envelope" }, { status: 400 });
+    }
+    const result = this.ctx.storage.sql.exec(
+      `SELECT story_id FROM stellar_stories
+        WHERE story_id = ? AND owner = ? AND expires_at > ? AND media_uploaded = 1`,
+      storyId, owner, Date.now(),
+    ).one();
+    if (!result) return Response.json({ error: "Story not found" }, { status: 404 });
+    this.ctx.storage.sql.exec(
+      `UPDATE stellar_stories SET owner_recovery_envelope = ? WHERE story_id = ? AND owner = ?`,
+      body.ownerRecoveryEnvelope, storyId, owner,
+    );
+    return Response.json({ ok: true });
+  }
+
+  async uploadStoryMedia(request, storyId) {
+    const session = await this.authenticateModerationSession(request);
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const owner = String(session.nickname || "").trim().toLowerCase();
+    const row = this.ctx.storage.sql.exec(
+      `SELECT media_size FROM stellar_stories WHERE story_id = ? AND owner = ? AND expires_at > ?`,
+      storyId, owner, Date.now(),
+    ).one();
+    if (!row) return Response.json({ error: "Story not found" }, { status: 404 });
+    const contentLength = request.headers.get("Content-Length");
+    const length = contentLength == null ? null : Number(contentLength);
+    if (length != null && (!Number.isSafeInteger(length) || length !== row.media_size)) {
+      return Response.json({ error: "Story media size mismatch" }, { status: 400 });
+    }
+    if (!request.body) return Response.json({ error: "Story media is required" }, { status: 400 });
+    const reader = request.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > 25 * 1024 * 1024 || total > row.media_size) {
+          await reader.cancel();
+          return Response.json({ error: "Story media is too large" }, { status: 413 });
+        }
+        chunks.push(value);
+      }
+    } catch (_) {
+      return Response.json({ error: "Unable to read Story media" }, { status: 400 });
+    } finally {
+      try { reader.releaseLock(); } catch (_) {}
+    }
+    if (total !== row.media_size) {
+      return Response.json({ error: "Story media size mismatch" }, { status: 400 });
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    await this.env.MODERATION_ATTACHMENTS.put(`stories/${storyId}/media`, bytes, {
+      httpMetadata: { contentType: "application/octet-stream" },
+    });
+    this.ctx.storage.sql.exec(
+      `UPDATE stellar_stories SET media_uploaded = 1 WHERE story_id = ? AND owner = ?`,
+      storyId, owner,
+    );
+    return Response.json({ ok: true }, { status: 201 });
+  }
+
+  async listStories(request) {
+    const session = await this.authenticateModerationSession(request);
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const nickname = String(session.nickname || "").trim().toLowerCase();
+    const rows = this.ctx.storage.sql.exec(
+      `SELECT s.story_id, s.owner, s.media_type, s.video_extension, s.duration_ms, s.created_at,
+              s.expires_at, s.media_size, s.owner_recovery_envelope, a.wrapped_key
+         FROM stellar_stories s
+         LEFT JOIN stellar_story_audience a
+           ON a.story_id = s.story_id AND a.nickname = ?
+        WHERE s.expires_at > ? AND s.media_uploaded = 1
+          AND (s.owner = ? OR a.nickname = ?)
+        ORDER BY s.created_at DESC LIMIT 1000`,
+      nickname, Date.now(), nickname, nickname,
+    ).toArray();
+    const stories = rows.map((row) => {
+      const item = { ...row };
+      if (item.owner === nickname) {
+        item.reaction_counts = this.ctx.storage.sql.exec(
+          `SELECT emoji, COUNT(*) AS count FROM stellar_story_reactions
+            WHERE story_id = ? GROUP BY emoji`, item.story_id,
+        ).toArray();
+      } else {
+        item.reaction_counts = [];
+        delete item.owner_recovery_envelope;
+      }
+      return item;
+    });
+    return Response.json({ stories }, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  async getStoryMedia(request, storyId) {
+    const session = await this.authenticateModerationSession(request);
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const nickname = String(session.nickname || "").trim().toLowerCase();
+    const row = this.ctx.storage.sql.exec(
+      `SELECT owner FROM stellar_stories WHERE story_id = ? AND expires_at > ? AND media_uploaded = 1`,
+      storyId, Date.now(),
+    ).one();
+    if (!row) return Response.json({ error: "Story not found" }, { status: 404 });
+    const allowed = row.owner === nickname || this.ctx.storage.sql.exec(
+      `SELECT story_id FROM stellar_story_audience WHERE story_id = ? AND nickname = ?`,
+      storyId, nickname,
+    ).one();
+    if (!allowed) return Response.json({ error: "Forbidden" }, { status: 403 });
+    const object = await this.env.MODERATION_ATTACHMENTS.get(`stories/${storyId}/media`);
+    if (!object) return Response.json({ error: "Story media not found" }, { status: 404 });
+    return new Response(object.body, { headers: {
+      "Content-Type": "application/octet-stream", "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    } });
+  }
+
+  async reactToStory(request, storyId) {
+    const session = await this.authenticateModerationSession(request);
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const nickname = String(session.nickname || "").trim().toLowerCase();
+    const story = this.ctx.storage.sql.exec(
+      `SELECT owner FROM stellar_stories WHERE story_id = ? AND expires_at > ? AND media_uploaded = 1`,
+      storyId, Date.now(),
+    ).one();
+    if (!story) return Response.json({ error: "Story not found" }, { status: 404 });
+    const allowed = story.owner === nickname || this.ctx.storage.sql.exec(
+      `SELECT story_id FROM stellar_story_audience WHERE story_id = ? AND nickname = ?`,
+      storyId, nickname,
+    ).one();
+    if (!allowed) return Response.json({ error: "Forbidden" }, { status: 403 });
+    let body;
+    try { body = await readJsonWithLimit(request, 1024); } catch (error) {
+      return Response.json(
+        { error: error?.message === "BODY_TOO_LARGE" ? "Reaction body is too large" : "Invalid JSON" },
+        { status: error?.message === "BODY_TOO_LARGE" ? 413 : 400 },
+      );
+    }
+    const emoji = body?.emoji;
+    const reactions = new Set(["❤️", "😂", "😮", "😢", "👏", "🔥"]);
+    if (typeof emoji !== "string" || !reactions.has(emoji)) {
+      return Response.json({ error: "Unsupported reaction" }, { status: 400 });
+    }
+    if (story.owner === nickname) return Response.json({ error: "Cannot react to own story" }, { status: 400 });
+    this.ctx.storage.sql.exec(
+      `INSERT INTO stellar_story_reactions (story_id, nickname, emoji, updated_at)
+       VALUES (?, ?, ?, ?) ON CONFLICT(story_id, nickname)
+       DO UPDATE SET emoji = excluded.emoji, updated_at = excluded.updated_at`,
+      storyId, nickname, emoji, Date.now(),
+    );
+    return Response.json({ ok: true });
+  }
+
+  async deleteStory(request, storyId) {
+    const session = await this.authenticateModerationSession(request);
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const owner = String(session.nickname || "").trim().toLowerCase();
+    const result = this.ctx.storage.sql.exec(
+      `SELECT story_id FROM stellar_stories WHERE story_id = ? AND owner = ?`, storyId, owner,
+    ).one();
+    if (!result) return Response.json({ error: "Story not found" }, { status: 404 });
+    this.ctx.storage.sql.exec(`DELETE FROM stellar_story_audience WHERE story_id = ?`, storyId);
+    this.ctx.storage.sql.exec(`DELETE FROM stellar_story_reactions WHERE story_id = ?`, storyId);
+    this.ctx.storage.sql.exec(`DELETE FROM stellar_stories WHERE story_id = ?`, storyId);
+    this.ctx.waitUntil(this.env.MODERATION_ATTACHMENTS.delete(`stories/${storyId}/media`).catch(() => {}));
+    return Response.json({ ok: true });
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/v1/stories") {
+      if (request.method === "POST") return this.createStory(request);
+      if (request.method === "GET") return this.listStories(request);
+      return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, POST" } });
+    }
+    const storyMediaMatch = url.pathname.match(/^\/v1\/stories\/([0-9a-f-]{36})\/media$/i);
+    if (storyMediaMatch) {
+      if (request.method === "POST") return this.uploadStoryMedia(request, storyMediaMatch[1]);
+      if (request.method === "GET") return this.getStoryMedia(request, storyMediaMatch[1]);
+      return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, POST" } });
+    }
+    const storyRecoveryMatch = url.pathname.match(/^\/v1\/stories\/([0-9a-f-]{36})\/recovery$/i);
+    if (storyRecoveryMatch) {
+      if (request.method !== "PUT") {
+        return new Response("Method Not Allowed", { status: 405, headers: { Allow: "PUT" } });
+      }
+      return this.updateStoryRecoveryEnvelope(request, storyRecoveryMatch[1]);
+    }
+    const storyReactionMatch = url.pathname.match(/^\/v1\/stories\/([0-9a-f-]{36})\/reactions$/i);
+    if (storyReactionMatch) {
+      if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST" } });
+      return this.reactToStory(request, storyReactionMatch[1]);
+    }
+    const storyDeleteMatch = url.pathname.match(/^\/v1\/stories\/([0-9a-f-]{36})$/i);
+    if (storyDeleteMatch) {
+      if (request.method !== "DELETE") return new Response("Method Not Allowed", { status: 405, headers: { Allow: "DELETE" } });
+      return this.deleteStory(request, storyDeleteMatch[1]);
+    }
+
+    if (url.pathname === "/v1/moderation/wanted-mode") {
+      if (request.method !== "POST") {
+        return new Response("Method Not Allowed", {
+          status: 405,
+          headers: { Allow: "POST" },
+        });
+      }
+
+      const session = await this.authenticateModerationSession(request);
+      if (!session) {
+        return Response.json({ error: "Unauthorized" }, { status: 401 });
+      }
+
+      let body;
+      try {
+        body = await request.json();
+      } catch (_) {
+
+        return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+      }
+
+      if (!body || typeof body.enabled !== "boolean") {
+        return Response.json({ error: "enabled must be boolean" }, { status: 400 });
+      }
+
+      const nickname = session.nickname.trim().toLowerCase();
+      if (!/^[a-z0-9_.-]{1,64}$/.test(nickname)) {
+        return Response.json({ error: "Invalid session nickname" }, { status: 400 });
+      }
+
+      if (body.enabled) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO moderation_wanted_users (nickname, updated_at)
+           VALUES (?, ?)
+           ON CONFLICT(nickname) DO UPDATE SET updated_at = excluded.updated_at`,
           nickname,
           Date.now(),
         );
