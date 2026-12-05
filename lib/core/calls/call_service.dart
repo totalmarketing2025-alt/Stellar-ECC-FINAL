@@ -60,7 +60,27 @@ class CallService {
 
   bool _remoteDescriptionSet = false;
   final List<RTCIceCandidate> _pendingIceCandidates = [];
+  final Map<String, List<RTCIceCandidate>> _pendingRestartIceCandidates = {};
+  final Map<String, RTCSessionDescription> _completedIceRestartAnswers = {};
   OutboundIceQueue<RTCIceCandidate>? _outboundIceQueue;
+  String? _localIceRestartId;
+  String? _remoteIceRestartId;
+  String? _iceRestartOfferPendingId;
+  int _iceRestartSequence = 0;
+  int _remoteIceRestartSequence = 0;
+  Timer? _iceRestartOfferTimeout;
+
+  void _resetIceRestartState() {
+    _iceRestartOfferTimeout?.cancel();
+    _iceRestartOfferTimeout = null;
+    _localIceRestartId = null;
+    _remoteIceRestartId = null;
+    _iceRestartOfferPendingId = null;
+    _iceRestartSequence = 0;
+    _remoteIceRestartSequence = 0;
+    _pendingRestartIceCandidates.clear();
+    _completedIceRestartAnswers.clear();
+  }
 
   void _resetOutboundIce() {
     _outboundIceQueue?.clear();
@@ -174,6 +194,7 @@ class CallService {
     String? chatId,
   }) async {
     final generation = ++_callGeneration;
+    _resetIceRestartState();
     _resetOutboundIce();
     _outboundIceQueue = OutboundIceQueue<RTCIceCandidate>(
       keyOf: (candidate) => jsonEncode(candidate.toMap()),
@@ -184,6 +205,8 @@ class CallService {
       send: (candidate) => _sendSignal(remoteNickname, {
         'type': 'ice-candidate',
         'candidate': candidate.toMap(),
+        if (_localIceRestartId != null)
+          'restartId': _localIceRestartId,
       }),
     );
     var phase = 'initialize';
@@ -458,6 +481,7 @@ class CallService {
     // A new call can safely start while these resources are closing.
     _callGeneration++;
     _resetOutboundIce();
+    _resetIceRestartState();
     _localStream = null;
     _remoteStream = null;
     _syntheticRemoteStream = null;
@@ -513,6 +537,71 @@ class CallService {
     print('CALL_START_CLEANUP_DONE: callId=$failedCallId');
   }
 
+
+  Future<void> sendIceRestartRequest({
+    required String remoteNickname,
+  }) async {
+    await _sendSignal(remoteNickname, {
+      'type': 'ice-restart-request',
+    });
+  }
+
+  Future<void> startIceRestart({
+    required String remoteNickname,
+  }) async {
+    final peerConnection = _peerConnection;
+    final callId = _callId;
+    if (peerConnection == null || callId == null || callId.isEmpty) {
+      throw StateError('Cannot restart ICE without an active call');
+    }
+    if (_iceRestartOfferPendingId != null) return;
+
+    final generation = _callGeneration;
+    final restartSequence = ++_iceRestartSequence;
+    final restartId = '$callId-r$restartSequence';
+    _localIceRestartId = restartId;
+    _iceRestartOfferPendingId = restartId;
+
+    try {
+      final refreshedIceConfiguration = await _buildIceConfiguration();
+      if (!_isCurrentGeneration(generation) ||
+          _peerConnection != peerConnection ||
+          _callId != callId) return;
+      await peerConnection.setConfiguration(refreshedIceConfiguration);
+      await peerConnection.restartIce();
+      if (!_isCurrentGeneration(generation) ||
+          _peerConnection != peerConnection ||
+          _callId != callId) return;
+
+      final offer = await peerConnection.createOffer();
+      if (!_isCurrentGeneration(generation)) return;
+      await peerConnection.setLocalDescription(offer);
+      if (!_isCurrentGeneration(generation)) return;
+
+      await _sendSignal(remoteNickname, {
+        'type': 'ice-restart-offer',
+        'restartId': restartId,
+        'restartSequence': restartSequence,
+        'sdp': offer.sdp,
+        'sdpType': offer.type,
+      });
+
+      _iceRestartOfferTimeout?.cancel();
+      _iceRestartOfferTimeout = Timer(const Duration(seconds: 12), () {
+        if (_iceRestartOfferPendingId == restartId) {
+          _iceRestartOfferPendingId = null;
+        }
+      });
+      print('CALL_ICE_RESTART_OFFER_SENT: callId=$callId id=$restartId');
+    } catch (_) {
+      if (_iceRestartOfferPendingId == restartId) {
+        _iceRestartOfferPendingId = null;
+      }
+      _iceRestartOfferTimeout?.cancel();
+      _iceRestartOfferTimeout = null;
+      rethrow;
+    }
+  }
 
   Future<void> handleSignal({
     required String remoteNickname,
@@ -581,6 +670,112 @@ class CallService {
         });
         break;
 
+      case 'ice-restart-offer':
+        final restartId = signal['restartId'];
+        final restartSequence = signal['restartSequence'];
+        final sdp = signal['sdp'];
+        final sdpType = signal['sdpType'];
+        if (restartId is! String || restartId.isEmpty ||
+            restartSequence is! int || restartSequence < 1 ||
+            sdp is! String || sdp.isEmpty ||
+            sdpType is! String || sdpType.isEmpty) {
+          throw StateError('Invalid ICE restart offer');
+        }
+
+        final cachedAnswer = _completedIceRestartAnswers[restartId];
+        if (cachedAnswer != null) {
+          await _sendSignal(remoteNickname, {
+            'type': 'ice-restart-answer',
+            'restartId': restartId,
+            'sdp': cachedAnswer.sdp,
+            'sdpType': cachedAnswer.type,
+          });
+          break;
+        }
+        if (restartSequence <= _remoteIceRestartSequence) {
+          print('CALL_ICE_RESTART_STALE_OFFER: id=$restartId');
+          break;
+        }
+
+        _remoteIceRestartSequence = restartSequence;
+        _remoteIceRestartId = restartId;
+        _localIceRestartId = restartId;
+        _pendingRestartIceCandidates.removeWhere(
+          (pendingId, _) => pendingId != restartId,
+        );
+        final refreshedIceConfiguration = await _buildIceConfiguration();
+        if (!stillCurrent()) return;
+        await peerConnection.setConfiguration(refreshedIceConfiguration);
+        await peerConnection.setRemoteDescription(
+          RTCSessionDescription(sdp, sdpType),
+        );
+        if (!stillCurrent()) return;
+
+        _remoteDescriptionSet = true;
+        await _flushRestartIceCandidates(
+          peerConnection,
+          generation,
+          restartId,
+        );
+        if (!stillCurrent()) return;
+
+        final restartAnswer = await peerConnection.createAnswer();
+        if (!stillCurrent()) return;
+        await peerConnection.setLocalDescription(restartAnswer);
+        if (!stillCurrent()) return;
+
+        _completedIceRestartAnswers[restartId] = restartAnswer;
+        while (_completedIceRestartAnswers.length > 4) {
+          _completedIceRestartAnswers.remove(
+            _completedIceRestartAnswers.keys.first,
+          );
+        }
+        await _sendSignal(remoteNickname, {
+          'type': 'ice-restart-answer',
+          'restartId': restartId,
+          'sdp': restartAnswer.sdp,
+          'sdpType': restartAnswer.type,
+        });
+        print('CALL_ICE_RESTART_ANSWER_SENT: callId=$activeCallId id=$restartId');
+        break;
+
+      case 'ice-restart-answer':
+        final restartId = signal['restartId'];
+        final sdp = signal['sdp'];
+        final sdpType = signal['sdpType'];
+        if (restartId is! String ||
+            restartId.isEmpty ||
+            restartId != _iceRestartOfferPendingId ||
+            sdp is! String ||
+            sdp.isEmpty ||
+            sdpType is! String ||
+            sdpType.isEmpty) {
+          print('CALL_ICE_RESTART_ANSWER_IGNORED: stale or invalid');
+          break;
+        }
+
+        await peerConnection.setRemoteDescription(
+          RTCSessionDescription(sdp, sdpType),
+        );
+        if (!stillCurrent()) return;
+
+        _remoteDescriptionSet = true;
+        _remoteIceRestartId = restartId;
+        _pendingRestartIceCandidates.removeWhere(
+          (pendingId, _) => pendingId != restartId,
+        );
+        await _flushRestartIceCandidates(
+          peerConnection,
+          generation,
+          restartId,
+        );
+        if (!stillCurrent()) return;
+        _iceRestartOfferTimeout?.cancel();
+        _iceRestartOfferTimeout = null;
+        _iceRestartOfferPendingId = null;
+        print('CALL_ICE_RESTART_ANSWER_APPLIED: callId=$activeCallId id=$restartId');
+        break;
+
       case 'answer':
         final sdp = signal['sdp'];
         final sdpType = signal['sdpType'];
@@ -602,6 +797,11 @@ class CallService {
         break;
 
       case 'ice-candidate':
+        final restartId = signal['restartId'];
+        if (restartId != null &&
+            (restartId is! String || restartId.isEmpty)) {
+          throw StateError('Invalid ICE restart candidate id');
+        }
         final rawCandidate = signal['candidate'];
 
         if (rawCandidate is! Map) {
@@ -626,7 +826,20 @@ class CallService {
 
         if (!stillCurrent()) return;
 
-        if (!_remoteDescriptionSet) {
+        if (restartId is String) {
+          if (_remoteIceRestartId == restartId && _remoteDescriptionSet) {
+            await peerConnection.addCandidate(iceCandidate);
+          } else {
+            final pending = _pendingRestartIceCandidates.putIfAbsent(
+              restartId,
+              () => <RTCIceCandidate>[],
+            );
+            if (pending.length < 128) pending.add(iceCandidate);
+          }
+        } else if (_remoteIceRestartId != null) {
+          // Ignore delayed candidates from the pre-restart ICE generation.
+          print('CALL_ICE_CANDIDATE_IGNORED: stale initial generation');
+        } else if (!_remoteDescriptionSet) {
           _pendingIceCandidates.add(iceCandidate);
         } else {
           await peerConnection.addCandidate(iceCandidate);
@@ -654,6 +867,26 @@ class CallService {
 
       default:
         throw StateError('Unknown Stellar call signal type: $type');
+    }
+  }
+
+  Future<void> _flushRestartIceCandidates(
+    RTCPeerConnection peerConnection,
+    int generation,
+    String restartId,
+  ) async {
+    if (!_isCurrentGeneration(generation) ||
+        _peerConnection != peerConnection) {
+      return;
+    }
+    final pending = _pendingRestartIceCandidates.remove(restartId);
+    if (pending == null) return;
+    for (final candidate in pending) {
+      if (!_isCurrentGeneration(generation) ||
+          _peerConnection != peerConnection) {
+        return;
+      }
+      await peerConnection.addCandidate(candidate);
     }
   }
 
@@ -912,6 +1145,7 @@ class CallService {
     // Invalidate outstanding start operations before releasing resources.
     _callGeneration++;
     _resetOutboundIce();
+    _resetIceRestartState();
 
     final callId = _callId;
     final localStream = _localStream;

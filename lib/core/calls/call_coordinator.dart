@@ -53,6 +53,7 @@ class CallCoordinator {
   StreamSubscription<CallSignal>? _subscription;
   Timer? _ringTimeout;
   Timer? _disconnectGraceTimeout;
+  Timer? _iceRestartRetryTimer;
   Timer? _outgoingRingTimeout;
   Timer? _connectionTimeout;
   String? _connectionTimeoutCallId;
@@ -136,6 +137,8 @@ class CallCoordinator {
         }
         _disconnectGraceTimeout?.cancel();
         _disconnectGraceTimeout = null;
+        _iceRestartRetryTimer?.cancel();
+        _iceRestartRetryTimer = null;
         _outgoingRingTimeout?.cancel();
         _outgoingRingTimeout = null;
         _stopCallAudio(session.callId);
@@ -199,6 +202,8 @@ class CallCoordinator {
         break;
 
       case RTCPeerConnectionState.RTCPeerConnectionStateClosed:
+        _iceRestartRetryTimer?.cancel();
+        _iceRestartRetryTimer = null;
         _connectionTimeout?.cancel();
         _connectionTimeout = null;
         _stopCallAudio(session.callId);
@@ -234,6 +239,8 @@ class CallCoordinator {
       _sessionController.add(_activeSession);
     }
 
+    _scheduleIceRestartRetry(session.callId);
+
     // Repeated callbacks must not extend the deadline indefinitely.
     if (_disconnectGraceTimeout != null) return;
     final callId = session.callId;
@@ -241,6 +248,51 @@ class CallCoordinator {
     _disconnectGraceTimeout = Timer(_reconnectGraceDuration, () {
       unawaited(_expireDisconnectedCall(callId));
     });
+  }
+
+  void _scheduleIceRestartRetry(String callId) {
+    if (_iceRestartRetryTimer != null) return;
+
+    Future<void> attempt() async {
+      final session = _activeSession;
+      if (_disposed ||
+          session == null ||
+          session.callId != callId ||
+          session.state != CallState.reconnecting) {
+        _iceRestartRetryTimer = null;
+        return;
+      }
+
+      final remote = session.remoteNickname;
+      if (remote == null || remote.trim().isEmpty) {
+        _iceRestartRetryTimer = null;
+        return;
+      }
+
+      try {
+        if (_activeCallIsOutgoing) {
+          await _callService.startIceRestart(remoteNickname: remote);
+        } else {
+          await _callService.sendIceRestartRequest(remoteNickname: remote);
+        }
+      } catch (error) {
+        print('CALL_ICE_RESTART_ATTEMPT_FAILED: $error');
+      }
+
+      final current = _activeSession;
+      if (!_disposed &&
+          current?.callId == callId &&
+          current?.state == CallState.reconnecting) {
+        _iceRestartRetryTimer = Timer(
+          const Duration(seconds: 5),
+          () => unawaited(attempt()),
+        );
+      } else {
+        _iceRestartRetryTimer = null;
+      }
+    }
+
+    _iceRestartRetryTimer = Timer(Duration.zero, () => unawaited(attempt()));
   }
 
   void _startConnectionTimeout(CallSession session) {
@@ -353,6 +405,8 @@ class CallCoordinator {
     _ringTimeout?.cancel();
     _disconnectGraceTimeout?.cancel();
     _disconnectGraceTimeout = null;
+    _iceRestartRetryTimer?.cancel();
+    _iceRestartRetryTimer = null;
     _outgoingRingTimeout?.cancel();
     _outgoingRingTimeout = null;
     _connectionTimeout?.cancel();
@@ -1063,6 +1117,14 @@ class CallCoordinator {
       return;
     }
 
+    if (signal.type == 'ice-restart-request') {
+      if (!_activeCallIsOutgoing || activeSessionForSignal == null) {
+        return;
+      }
+      _beginReconnectGrace(activeSessionForSignal, 'remote-request');
+      return;
+    }
+
     // ICE candidates can arrive before the user answers an incoming call.
     // CallService has no peer connection until start(incoming) is called,
     // so keep these signals at coordinator level until the call is answered.
@@ -1154,6 +1216,8 @@ class CallCoordinator {
         _ringTimeout = null;
         _disconnectGraceTimeout?.cancel();
         _disconnectGraceTimeout = null;
+        _iceRestartRetryTimer?.cancel();
+        _iceRestartRetryTimer = null;
         _outgoingRingTimeout?.cancel();
         _outgoingRingTimeout = null;
 
@@ -1280,6 +1344,12 @@ class CallCoordinator {
         signal: signal.payload,
       );
     } catch (error) {
+      if (signal.type.startsWith('ice-restart-')) {
+        // A transient restart exchange failure must leave the call in its
+        // reconnecting window so the bounded retry can run.
+        print('CALL_ICE_RESTART_SIGNAL_FAILED: $error');
+        return;
+      }
       // An old signal failure must not change a replacement call.
       if (_activeSession?.callId != session.callId) {
         print('CALL_SIGNAL_HANDLE_FAILED (stale call): $error');
