@@ -340,6 +340,9 @@ class StellarConnection(
 
     override fun onAnswer() {
         StellarCallAudio.stop(callId)
+        // The user has accepted the call. Reflect that immediately in Android
+        // Telecom while Flutter completes microphone and WebRTC negotiation.
+        setActive()
 
         val foregroundIntent = Intent(
             appContext,
