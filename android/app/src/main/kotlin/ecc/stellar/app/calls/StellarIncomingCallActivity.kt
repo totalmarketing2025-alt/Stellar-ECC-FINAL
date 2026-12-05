@@ -222,6 +222,29 @@ class StellarIncomingCallActivity : Activity() {
             )
         )
 
+        val callType = TextView(this).apply {
+            text = getString(
+                if (kind == "video") {
+                    R.string.notification_incoming_video_call
+                } else {
+                    R.string.notification_incoming_voice_call
+                }
+            )
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+
+        content.addView(
+            callType,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        )
+
         val statusRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
