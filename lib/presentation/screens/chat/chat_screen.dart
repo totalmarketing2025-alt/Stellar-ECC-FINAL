@@ -94,7 +94,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   Future<void> _refreshLocalMessages() async {
     if (!mounted) return;
     try {
-      await ref.refresh(chatMessagesProvider(widget.chatId).future);
+      final refreshedMessages =
+          await ref.refresh(chatMessagesProvider(widget.chatId).future);
+      if (mounted) _lastLoadedMessages = refreshedMessages;
     } catch (_) {
       ref.invalidate(chatMessagesProvider(widget.chatId));
     }
