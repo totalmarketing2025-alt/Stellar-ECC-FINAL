@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
-import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -390,19 +389,10 @@ Future<void> stellarPushBackgroundMain() async {
                 decrypted: decrypted,
               );
 
-              // Only a stored chat message returns a Message; receipts and
-              // other encrypted control envelopes return null. The stable
-              // envelope token makes notification retries idempotent.
-              if (receivedMessage != null && Platform.isAndroid) {
-                final notificationKey = envelope.deliveryToken
-                    .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-                    .join();
-                await backgroundChannel.invokeMethod<bool>(
-                  'showMessageNotification',
-                  notificationKey,
-                );
-              }
-
+              // FCM's Android notification payload is displayed by the OS
+              // while the app is backgrounded. Do not post a second local
+              // message notification here. Foreground notifications remain
+              // handled by RelayListener.
               developer.log(
                 'Background envelope application processing completed.',
                 name: 'stellar_ecc.push.background',
