@@ -45,6 +45,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   Timer? _typingHeartbeatTimer;
   bool _typingActive = false;
   Timer? _refreshTimer;
+  Timer? _messageExpiryRefreshTimer;
+  DateTime? _scheduledMessageExpiry;
   Message? _replyingTo;
   int _perMessageTtlOverride = -1; // -1 = use chat default
 
@@ -57,11 +59,43 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _markChatReadOnOpen();
     });
+    if (!Platform.isAndroid) {
+      _refreshTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+        ref.invalidate(chatMessagesProvider(widget.chatId));
+        ref.invalidate(chatListProvider);
+      });
+    }
+  }
 
-    _refreshTimer = Timer.periodic(const Duration(seconds: 3), (_) {
-      ref.invalidate(chatMessagesProvider(widget.chatId));
-      ref.invalidate(chatListProvider);
-    });
+  void _scheduleMessageExpiryRefresh(List<Message> messages) {
+    if (!Platform.isAndroid) return;
+    final now = DateTime.now();
+    DateTime? nextExpiry;
+    for (final message in messages) {
+      final expiry = message.expiresAt;
+      if (expiry.isAfter(now) &&
+          (nextExpiry == null || expiry.isBefore(nextExpiry))) {
+        nextExpiry = expiry;
+      }
+    }
+
+    if (nextExpiry == _scheduledMessageExpiry) return;
+    _messageExpiryRefreshTimer?.cancel();
+    _messageExpiryRefreshTimer = null;
+    _scheduledMessageExpiry = nextExpiry;
+    if (nextExpiry == null) return;
+
+    final delay = nextExpiry.difference(now);
+    _messageExpiryRefreshTimer = Timer(
+      delay.isNegative ? Duration.zero : delay,
+      () {
+        _messageExpiryRefreshTimer = null;
+        _scheduledMessageExpiry = null;
+        if (!mounted) return;
+        ref.invalidate(chatMessagesProvider(widget.chatId));
+        ref.invalidate(chatListProvider);
+      },
+    );
   }
 
   void _scheduleVisibleReadCheck() {
@@ -145,6 +179,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   void dispose() {
     _scrollController.removeListener(_scheduleVisibleReadCheck);
     _refreshTimer?.cancel();
+    _messageExpiryRefreshTimer?.cancel();
     _typingStopTimer?.cancel();
     _typingHeartbeatTimer?.cancel();
     if (_typingActive) _sendTypingSignal(false);
@@ -290,6 +325,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     ),
                     data: (messages) {
                       _lastLoadedMessages = messages;
+                      _scheduleMessageExpiryRefresh(messages);
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         if (mounted) _markVisibleMessagesRead(messages);
                       });
@@ -985,40 +1021,69 @@ class _StellarConnectionIndicator extends ConsumerStatefulWidget {
 class _StellarConnectionIndicatorState
     extends ConsumerState<_StellarConnectionIndicator> {
   Timer? _timer;
+  StreamSubscription<bool>? _connectionSubscription;
   bool _online = false;
   bool _pulse = true;
 
   @override
   void initState() {
     super.initState();
-
-    _updateStatus();
-
-    _timer = Timer.periodic(
-      const Duration(milliseconds: 650),
-      (_) => _updateStatus(),
-    );
+    final relay = ref.read(relayClientProvider);
+    _online = relay.isConnected;
+    if (Platform.isAndroid) {
+      _connectionSubscription =
+          relay.connectionStateChanges.listen(_setOnline);
+      if (_online) _startPulse();
+    } else {
+      _updateStatus();
+      _timer = Timer.periodic(
+        const Duration(milliseconds: 650),
+        (_) => _updateStatus(),
+      );
+    }
   }
 
   void _updateStatus() {
     if (!mounted) return;
-
     final online = ref.read(relayClientProvider).isConnected;
-
     setState(() {
       if (online != _online) {
         _pulse = true;
       } else if (online) {
         _pulse = !_pulse;
       }
-
       _online = online;
     });
+  }
+
+  void _setOnline(bool online) {
+    if (!mounted || online == _online) return;
+    setState(() {
+      _online = online;
+      _pulse = true;
+    });
+    if (online) {
+      _startPulse();
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  void _startPulse() {
+    _timer?.cancel();
+    _timer = Timer.periodic(
+      const Duration(milliseconds: 650),
+      (_) {
+        if (mounted && _online) setState(() => _pulse = !_pulse);
+      },
+    );
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _connectionSubscription?.cancel();
     super.dispose();
   }
 

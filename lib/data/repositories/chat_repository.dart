@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 18722)
+Total output lines: 2306
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -207,6 +210,7 @@ class ChatRepository {
       'TRANSPORT_OUTBOX_COMPLETE: '
       'messageId=$messageId transportId=$transportId',
     );
+    if (Platform.isAndroid) onChatChanged?.call(chatId);
   }
 
   static const String _ackPrefix = 'STELLAR_ACK_V1:';
@@ -1109,100 +1113,7 @@ class ChatRepository {
   }
 
   /// Handles an inbound envelope already routed to this chat by the
-  /// caller (see presentation/state/relay_listener.dart in the next
-  /// module, which demultiplexes incoming envelopes by sender before
-  /// calling this).
-  Future<void> _sendReadReceipt({
-    required SignalProtocolAddress recipient,
-    required String recipientRoute,
-    required Uint8List deliveryToken,
-  }) async {
-    final plaintext = Uint8List.fromList(
-      utf8.encode('STELLAR_READ_V1:${base64Encode(deliveryToken)}'),
-    );
-
-    final ciphertextMessage = await sessionManager.encryptForSend(
-      recipient,
-      plaintext,
-    );
-
-    // Store ciphertext, not plaintext, so retries never advance the
-    // Signal ratchet a second time.
-    final receiptId = _uuid.v4();
-    final receiptRelayToken = Uint8List.fromList(
-      utf8.encode(receiptId).take(16).toList(),
-    );
-
-    final envelope = Envelope(
-      deliveryToken: receiptRelayToken,
-      recipientRoute: recipientRoute,
-      ciphertext: Uint8List.fromList(ciphertextMessage.serialize()),
-    );
-
-    await db.transportOutboxDao.enqueue(
-      messageId: 'read-receipt:$receiptId',
-      transportId: receiptId,
-      transportType: 'ack',
-      deliveryToken: receiptRelayToken,
-      recipientRoute: recipientRoute,
-      envelopeBytes: envelope.encode(),
-      createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-    );
-
-    await transportOutbox.flush();
-  }
-
-  Future<void> _sendDeliveryAck({
-    required SignalProtocolAddress recipient,
-    required String recipientRoute,
-    required Uint8List deliveryToken,
-  }) async {
-    final plaintext = _encodeDeliveryAck(deliveryToken);
-
-    final ciphertextMessage = await sessionManager.encryptForSend(
-      recipient,
-      plaintext,
-    );
-
-    // Persist the already-encrypted ACK so retries never advance
-    // the Signal ratchet a second time.
-    final ackId = _uuid.v4();
-    final ackRelayToken = Uint8List.fromList(
-      utf8.encode(ackId).take(16).toList(),
-    );
-
-    final envelope = Envelope(
-      deliveryToken: ackRelayToken,
-      recipientRoute: recipientRoute,
-      ciphertext: Uint8List.fromList(ciphertextMessage.serialize()),
-    );
-
-    await db.transportOutboxDao.enqueue(
-      messageId: 'delivery-ack:$ackId',
-      transportId: ackId,
-      transportType: 'ack',
-      deliveryToken: ackRelayToken,
-      recipientRoute: recipientRoute,
-      envelopeBytes: envelope.encode(),
-      createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-    );
-
-    await transportOutbox.flush();
-  }
-
-  /// Processes an envelope after it has already been decrypted by
-  /// [decryptEnvelope]. This method must never perform another Signal
-  /// decryption, because doing so would advance the Double Ratchet twice.
-  Future<Message?> receiveDecryptedEnvelope({
-    required ({
-      Envelope envelope,
-      String chatId,
-      String senderNickname,
-      SignalProtocolAddress senderAddress,
-      Uint8List plaintextBytes,
-    })
-    decrypted,
-  }) async {
+  /// caller (see presentation/state/rel…722 tokens truncated…nc {
     final envelope = decrypted.envelope;
     final chatId = decrypted.chatId;
     final senderNickname = decrypted.senderNickname;
@@ -1382,10 +1293,11 @@ class ChatRepository {
       try {
         final token = Uint8List.fromList(base64Decode(tokenText));
         if (token.length == 16) {
-          await db.messageDao.markRecipientReadByToken(
+          final updated = await db.messageDao.markRecipientReadByToken(
             token,
             senderNickname,
           );
+          if (Platform.isAndroid && updated) onChatChanged?.call(chatId);
         }
       } on FormatException {
         print('READ_RECEIPT_INVALID_FORMAT');
@@ -1395,10 +1307,11 @@ class ChatRepository {
 
     final ackToken = _decodeDeliveryAck(plaintextBytes);
     if (ackToken != null) {
-      await db.messageDao.markRecipientDeliveredByToken(
+      final updated = await db.messageDao.markRecipientDeliveredByToken(
         ackToken,
         senderNickname,
       );
+      if (Platform.isAndroid && updated) onChatChanged?.call(chatId);
       return null;
     }
 
