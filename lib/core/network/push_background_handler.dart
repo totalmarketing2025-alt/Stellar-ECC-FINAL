@@ -388,10 +388,6 @@ Future<void> stellarPushBackgroundMain() async {
                 decrypted: decrypted,
               );
 
-              // FCM's Android notification payload is displayed by the OS
-              // while the app is backgrounded. Do not post a second local
-              // message notification here. Foreground notifications remain
-              // handled by RelayListener.
               developer.log(
                 'Background envelope application processing completed.',
                 name: 'stellar_ecc.push.background',

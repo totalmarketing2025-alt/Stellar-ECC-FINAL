@@ -267,27 +267,62 @@ class ChatRepository {
 
   Future<List<Message>> loadMessages(String chatId) async {
     final rows = await db.messageDao.forChat(chatId);
-    final messages = <Message>[];
+    return _hydrateMessages(rows);
+  }
 
-    for (final row in rows) {
-      final message = Message.fromRow(row);
-      final reactionRows =
-          await db.reactionDao.forMessage(message.messageId);
+  static const int chatHistoryPageSize = 60;
 
-      messages.add(
-        message.copyWith(
-          reactions: reactionRows.map((reaction) {
-            return Reaction(
-              messageId: reaction['message_id'] as String,
-              senderId: reaction['sender_id'] as String,
-              emoji: reaction['emoji'] as String,
-            );
-          }).toList(),
-        ),
+  Future<List<Message>> loadRecentMessages(String chatId) async {
+    final rows = await db.messageDao.recentForChat(
+      chatId,
+      limit: chatHistoryPageSize,
+    );
+    return _hydrateMessages(rows);
+  }
+
+  Future<List<Message>> loadOlderMessages({
+    required String chatId,
+    required Message before,
+  }) async {
+    final rows = await db.messageDao.olderForChat(
+      chatId,
+      beforeSentAt: before.sentAt.millisecondsSinceEpoch ~/ 1000,
+      beforeMessageId: before.messageId,
+      limit: chatHistoryPageSize,
+    );
+    return _hydrateMessages(rows);
+  }
+
+  Future<List<Message>> searchChatMessages({
+    required String chatId,
+    required String query,
+  }) async {
+    final normalized = query.trim();
+    if (normalized.isEmpty) return const [];
+    final rows = await db.messageDao.searchChat(chatId, normalized);
+    return _hydrateMessages(rows);
+  }
+
+  Future<List<Message>> _hydrateMessages(
+    List<Map<String, Object?>> rows,
+  ) async {
+    if (rows.isEmpty) return const [];
+    final messages = rows.map(Message.fromRow).toList(growable: false);
+    final reactions = await db.reactionDao.forMessages(
+      messages.map((message) => message.messageId),
+    );
+    return messages.map((message) {
+      final reactionRows = reactions[message.messageId] ?? const [];
+      return message.copyWith(
+        reactions: reactionRows.map((reaction) {
+          return Reaction(
+            messageId: reaction['message_id'] as String,
+            senderId: reaction['sender_id'] as String,
+            emoji: reaction['emoji'] as String,
+          );
+        }).toList(growable: false),
       );
-    }
-
-    return messages;
+    }).toList(growable: false);
   }
 
   Future<void> markChatRead(String chatId) async {
@@ -557,19 +592,17 @@ class ChatRepository {
             viewMode: attachmentViewMode,
             viewSeconds: attachmentViewSeconds,
           )
-        : Uint8List.fromList(utf8.encode(plaintext));
+        : utf8.encode(plaintext);
 
     final messageId = _uuid.v4();
-    final plaintextBytes = Uint8List.fromList(
-      utf8.encode(
+    final plaintextBytes = utf8.encode(
         'STELLAR_MESSAGE_V1:'
         '${jsonEncode({
           'messageId': messageId,
           'replyToId': replyToId,
           'payload': base64Encode(rawPayloadBytes),
         })}',
-      ),
-    );
+      );
 
     // Stable per-message token used to correlate delivery ACKs.
     final deliveryToken = Uint8List.fromList(
@@ -774,19 +807,17 @@ class ChatRepository {
             viewMode: attachmentViewMode,
             viewSeconds: attachmentViewSeconds,
           )
-        : Uint8List.fromList(utf8.encode(plaintext));
+        : utf8.encode(plaintext);
 
     final messageId = _uuid.v4();
-    final payloadBytes = Uint8List.fromList(
-      utf8.encode(
+    final payloadBytes = utf8.encode(
         'STELLAR_MESSAGE_V1:'
         '${jsonEncode({
           'messageId': messageId,
           'replyToId': replyToId,
           'payload': base64Encode(rawPayloadBytes),
         })}',
-      ),
-    );
+      );
     final deliveryToken = Uint8List.fromList(
       utf8.encode(_uuid.v4()).take(16).toList(),
     );

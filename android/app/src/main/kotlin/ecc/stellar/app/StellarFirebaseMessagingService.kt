@@ -70,15 +70,26 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         if (data["wake"] == "1") {
-            // The wake only starts authenticated sync. Flutter decrypts the
-            // queued envelope and posts one notification for an actual chat
-            // message; receipts and control envelopes stay silent.
+            // The wake only starts authenticated sync. Foreground message
+            // notifications are posted by RelayListener after decryption;
+            // background FCM uses localized generic system text and never
+            // exposes message content.
             scheduleBackgroundMessageSync()
             return
         }
 
         // Older data-only wake payloads also need authenticated sync. Avoid a
         // generic notification here because we cannot identify its message.
+        scheduleBackgroundMessageSync()
+    }
+
+    override fun onDeletedMessages() {
+        super.onDeletedMessages()
+        // FCM may discard pending non-collapsible wakes after its per-device
+        // queue limit. The relay is durable, so drain it and post one local
+        // notification for every verified message in the queue.
+        Log.w("StellarFCM", "Pending FCM wakes were discarded; requesting full relay sync")
+        StellarMessageNotifications.showRecoverySummary(applicationContext)
         scheduleBackgroundMessageSync()
     }
 

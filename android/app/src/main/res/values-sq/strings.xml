@@ -19,8 +19,9 @@
     <string name="notification_channel_active_calls">Telefonatat aktive në Stellar</string>
     <string name="notification_channel_active_calls_description">Telefonatë aktive në Stellar</string>
     <string name="notification_stellar_call_fallback">Telefonatë Stellar</string>
-    <string name="notification_stellar_voice_call">Telefonatë Stellar me video</string>
-    <string name="notification_stellar_video_call">Telefonatë zanore Stellar</string>
+    <string name="notification_stellar_voice_call">Telefonatë zanore Stellar</string>
+    <string name="notification_stellar_video_call">Telefonatë Stellar me video</string>
+    <string name="notification_channel_messages_description">Njoftime private për mesazhe të reja</string>
     <string name="notification_wanted_channel">Wanted Mode</string>
     <string name="notification_wanted_channel_description">Njoftim kur Wanted Mode është aktiv</string>
     <string name="notification_wanted_power_channel">Wanted Mode — kontrolli i karikuesit</string>

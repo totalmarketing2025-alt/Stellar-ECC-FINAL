@@ -19,8 +19,9 @@
     <string name="notification_channel_active_calls">Active Stellar calls</string>
     <string name="notification_channel_active_calls_description">Ongoing Stellar ECC call</string>
     <string name="notification_stellar_call_fallback">Stellar call</string>
-    <string name="notification_stellar_voice_call">Stellar video call</string>
-    <string name="notification_stellar_video_call">Stellar voice call</string>
+    <string name="notification_stellar_voice_call">Stellar voice call</string>
+    <string name="notification_stellar_video_call">Stellar video call</string>
+    <string name="notification_channel_messages_description">Private notifications for new messages</string>
     <string name="notification_wanted_channel">Wanted Mode</string>
     <string name="notification_wanted_channel_description">Notification while Wanted Mode is active</string>
     <string name="notification_wanted_power_channel">Wanted Mode — charger check</string>

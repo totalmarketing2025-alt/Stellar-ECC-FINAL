@@ -33,6 +33,7 @@ class GroupCallCoordinator {
     required this.prepareDirectMedia,
     required this.onDirectUpgradeComplete,
     required this.onGroupCallHistoryEvent,
+    required this.requestCallPermissions,
   });
 
   final StellarDatabase db;
@@ -46,6 +47,7 @@ class GroupCallCoordinator {
   final Future<CallGroupMedia?> Function({required bool video}) prepareDirectMedia;
   final Future<bool> Function(String roomId) onDirectUpgradeComplete;
   final Future<void> Function(CallEventPayload event) onGroupCallHistoryEvent;
+  final Future<bool> Function({required bool video}) requestCallPermissions;
 
   final _roomController = StreamController<GroupCallRoom?>.broadcast();
   Stream<GroupCallRoom?> get roomStream => _roomController.stream;
@@ -331,6 +333,9 @@ class GroupCallCoordinator {
     if (_room != null) {
       throw StateError('Another call is already active');
     }
+    if (!await requestCallPermissions(video: video)) {
+      throw StateError('Microphone and camera permission are required for this call');
+    }
     var directPeer = hasDirectCall()
         ? GroupCallProtocol.normalize(activeDirectPeer() ?? '')
         : '';
@@ -488,6 +493,9 @@ class GroupCallCoordinator {
     _emit();
     _recordHistoryEvent(room, phase: 'answered', remoteNickname: _local);
     try {
+      if (!await requestCallPermissions(video: room.video)) {
+        throw StateError('Microphone and camera permission were denied');
+      }
       await _prepareMedia(room.video);
       if (!_isCurrent(generation, room.roomId)) return;
       await _groupForeground('startGroupForeground', room.roomId,
@@ -1363,6 +1371,9 @@ class GroupCallCoordinator {
     final room = _room;
     if (room == null || !isActive || _changingVideo) return;
     if (room.localVideo == enabled) return;
+    if (enabled && !await requestCallPermissions(video: true)) {
+      throw StateError('Camera permission was denied');
+    }
     _changingVideo = true;
     final generation = _generation;
     MediaStream? newCapture;

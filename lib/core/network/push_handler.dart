@@ -45,8 +45,9 @@ class PushHandler {
   }
 
   Future<void> initialize() async {
-    // Android notification permission is requested together with the
-    // other startup permissions by MainActivity. Keep this request for iOS.
+    // Android asks for notification permission after the first unlock, where
+    // the value of notifications is clear. Keep plugin-managed permission
+    // handling for iOS.
     if (!Platform.isAndroid) {
       await messaging.requestPermission(
         alert: true,
