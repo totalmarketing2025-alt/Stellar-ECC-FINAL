@@ -24,6 +24,23 @@ void main() {
     expect(notification, contains('StellarIncomingCallActivity::class.java'));
   });
 
+  test('tapping the notification body opens the incoming screen without answering', () {
+    expect(notification, contains('val contentPending = PendingIntent.getActivity('));
+    expect(notification, contains('id(callId) + 3'));
+    expect(notification, contains('Intent(fullScreen)'));
+    expect(notification, contains('.setContentIntent(contentPending)'));
+    expect(notification, contains('action = StellarIncomingCallActivity.ACTION_INCOMING'));
+    expect(notification, contains('PendingIntent.FLAG_IMMUTABLE'));
+
+    final incomingStart = activity.indexOf('ACTION_INCOMING -> {');
+    final incomingEnd = activity.indexOf('else -> finish()', incomingStart);
+    expect(incomingStart, greaterThanOrEqualTo(0));
+    expect(incomingEnd, greaterThan(incomingStart));
+    final incomingBranch = activity.substring(incomingStart, incomingEnd);
+    expect(incomingBranch, contains('showIncomingCall(callId, remote, kind, chatId)'));
+    expect(incomingBranch, isNot(contains('forwardAction(')));
+  });
+
   test('Android CallStyle owns the two buttons on API 31+', () {
     expect(notification, contains('if (Build.VERSION.SDK_INT < 31) {'));
     expect(notification, contains('Notification.CallStyle.forIncomingCall('));

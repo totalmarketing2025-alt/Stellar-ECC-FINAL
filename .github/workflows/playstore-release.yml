@@ -142,7 +142,7 @@ jobs:
           test -s "$apk"
           gh release create "$tag" "$apk#Stellar ECC $version APK" \
             --title "Stellar ECC $version — Android" \
-            --notes "Signed Android release for Stellar ECC $version. Fixes 1:1 voice-to-video camera switching by renegotiating the existing WebRTC video track and adding regression coverage." \
+            --notes "Signed Android release for Stellar ECC $version. Makes incoming 1:1 call notifications open the Stellar call screen when tapped, while keeping Answer as a separate action." \
             --target "$GITHUB_SHA"
 
       - name: Upload signed Play Store release
