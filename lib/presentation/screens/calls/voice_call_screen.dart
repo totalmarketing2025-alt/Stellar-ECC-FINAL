@@ -102,7 +102,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
     final hasExistingSession = active != null &&
         active.chatId == widget.chatId && active.kind == CallKind.voice &&
         active.state != CallState.ended && active.state != CallState.failed;
-    if (hasExistingSession && active != null) {
+    if (hasExistingSession) {
       handleSession(active);
     }
 

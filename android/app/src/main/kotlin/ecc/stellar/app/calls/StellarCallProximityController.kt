@@ -42,6 +42,7 @@ class StellarCallProximityController(context: Context) {
     @Synchronized
     fun setEnabled(enabled: Boolean): Boolean {
         requested = enabled
+        if (enabled && resumed) registerAudioCallback() else unregisterAudioCallback()
         updateLock()
         return wakeLock != null
     }
@@ -49,7 +50,7 @@ class StellarCallProximityController(context: Context) {
     @Synchronized
     fun onActivityResumed() {
         resumed = true
-        registerAudioCallback()
+        if (requested) registerAudioCallback()
         updateLock()
     }
 

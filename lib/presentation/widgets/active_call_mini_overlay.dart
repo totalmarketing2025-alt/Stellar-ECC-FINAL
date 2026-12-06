@@ -11,7 +11,6 @@ import '../../domain/models/call_session.dart';
 import '../../domain/models/group_call_room.dart';
 import '../../l10n/stellar_translations.dart';
 import '../state/app_providers.dart';
-import '../state/security_providers.dart';
 
 class ActiveCallMiniOverlay extends ConsumerStatefulWidget {
   const ActiveCallMiniOverlay({required this.router, super.key});

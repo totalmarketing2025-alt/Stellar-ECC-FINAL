@@ -71,7 +71,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
         active.kind == CallKind.video &&
         active.state != CallState.ended && active.state != CallState.failed;
     if (hasExistingSession) {
-      _session = active!;
+      _session = active;
     }
 
     _sessionSubscription = coordinator.sessionStream.listen((session) {
