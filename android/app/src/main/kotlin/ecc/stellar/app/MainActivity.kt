@@ -139,20 +139,6 @@ class MainActivity : FlutterFragmentActivity() {
         deliverIntent(intent)
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (::callProximityController.isInitialized) {
-            callProximityController.onActivityResumed()
-        }
-    }
-
-    override fun onPause() {
-        if (::callProximityController.isInitialized) {
-            callProximityController.onActivityPaused()
-        }
-        super.onPause()
-    }
-
     override fun onDestroy() {
         if (::callProximityController.isInitialized) {
             callProximityController.release()
@@ -632,12 +618,18 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::callProximityController.isInitialized) {
+            callProximityController.onActivityResumed()
+        }
         StellarEdgeLighting.setAppForeground(true)
         wantedWipePollHandler.removeCallbacks(wantedWipePoll)
         wantedWipePollHandler.post(wantedWipePoll)
     }
 
     override fun onPause() {
+        if (::callProximityController.isInitialized) {
+            callProximityController.onActivityPaused()
+        }
         StellarEdgeLighting.setAppForeground(false)
         wantedWipePollHandler.removeCallbacks(wantedWipePoll)
         wantedWipeSignalSent = false
