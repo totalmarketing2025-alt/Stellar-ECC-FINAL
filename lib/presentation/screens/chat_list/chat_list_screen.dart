@@ -32,6 +32,8 @@ class ChatListScreen extends ConsumerStatefulWidget {
 class _ChatListScreenState extends ConsumerState<ChatListScreen> {
   final _searchController = TextEditingController();
   Timer? _refreshTimer;
+  Timer? _expiryRefreshTimer;
+  DateTime? _scheduledChatExpiry;
   Timer? _broadcastRefreshTimer;
   List<StellarBroadcast> _broadcasts = [];
   String _chatFilter = 'All';
@@ -40,9 +42,11 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
   @override
   void initState() {
     super.initState();
-    _refreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      ref.invalidate(chatListProvider);
-    });
+    if (!Platform.isAndroid) {
+      _refreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+        ref.invalidate(chatListProvider);
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _refreshBroadcasts();
     });
@@ -53,9 +57,40 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
     });
   }
 
+  void _scheduleChatExpiryRefresh(List<Chat> chats) {
+    if (!Platform.isAndroid) return;
+    final now = DateTime.now();
+    DateTime? nextExpiry;
+    for (final chat in chats) {
+      final expiry = chat.oldestVisibleExpiry;
+      if (expiry != null &&
+          expiry.isAfter(now) &&
+          (nextExpiry == null || expiry.isBefore(nextExpiry))) {
+        nextExpiry = expiry;
+      }
+    }
+
+    if (nextExpiry == _scheduledChatExpiry) return;
+    _expiryRefreshTimer?.cancel();
+    _expiryRefreshTimer = null;
+    _scheduledChatExpiry = nextExpiry;
+    if (nextExpiry == null) return;
+
+    final delay = nextExpiry.difference(now);
+    _expiryRefreshTimer = Timer(
+      delay.isNegative ? Duration.zero : delay,
+      () {
+        _expiryRefreshTimer = null;
+        _scheduledChatExpiry = null;
+        if (mounted) ref.invalidate(chatListProvider);
+      },
+    );
+  }
+
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _expiryRefreshTimer?.cancel();
     _broadcastRefreshTimer?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -170,6 +205,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
                     style: const TextStyle(color: StellarColors.danger)),
               ),
               data: (chats) {
+                _scheduleChatExpiryRefresh(chats);
                 final filtered = _filterChats(chats, _searchController.text)
                     .where((chat) => switch (_chatFilter) {
                       'Unread' => chat.unreadCount > 0,
@@ -733,6 +769,15 @@ class _BroadcastAnnouncementCardState
                       snapshot.data!,
                       height: 190,
                       width: double.infinity,
+                      cacheWidth: Platform.isAndroid
+                          ? (MediaQuery.sizeOf(context).width *
+                                  MediaQuery.devicePixelRatioOf(context))
+                              .round()
+                          : null,
+                      cacheHeight: Platform.isAndroid
+                          ? (190 * MediaQuery.devicePixelRatioOf(context))
+                              .round()
+                          : null,
                       fit: BoxFit.cover,
                     ),
                   ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,12 +7,8 @@ import 'package:flutter/material.dart';
 import '../../core/theme/stellar_theme.dart';
 
 /// Small live-ticking ring showing remaining time-to-expiry for a message
-/// or chat's oldest visible message (Phase 5 chat list / chat window
-/// spec). Uses a single shared-per-instance Timer rather than a global
-/// ticker; the chat window batches many of these, see the perf note in
-/// docs/13-performance.md about avoiding per-bubble timer storms — for
-/// very long visible lists, prefer driving this from a single parent
-/// AnimatedBuilder instead of one Timer per tile.
+/// or chat's oldest visible message. Visible rings share one foreground-only
+/// clock instead of creating a periodic timer for every message tile.
 class ExpiryRing extends StatefulWidget {
   const ExpiryRing({super.key, required this.expiresAt, this.size = 16, this.totalDuration});
 
@@ -29,9 +26,11 @@ class _ExpiryRingState extends State<ExpiryRing> {
   @override
   void initState() {
     super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
+    if (!Platform.isAndroid) {
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    }
   }
 
   @override
@@ -42,12 +41,19 @@ class _ExpiryRingState extends State<ExpiryRing> {
 
   @override
   Widget build(BuildContext context) {
+    if (!Platform.isAndroid) return _buildRing();
+    return AnimatedBuilder(
+      animation: _sharedExpiryClock,
+      builder: (_, __) => _buildRing(),
+    );
+  }
+
+  Widget _buildRing() {
     final remaining = widget.expiresAt.difference(DateTime.now());
     final total = widget.totalDuration ?? const Duration(hours: 1);
     final fraction = total.inSeconds == 0
         ? 0.0
         : (remaining.inSeconds / total.inSeconds).clamp(0.0, 1.0);
-
     final isUrgent = remaining.inSeconds < 60;
 
     return SizedBox(
@@ -62,6 +68,47 @@ class _ExpiryRingState extends State<ExpiryRing> {
     );
   }
 }
+
+class _SharedExpiryClock extends ChangeNotifier with WidgetsBindingObserver {
+  Timer? _timer;
+  bool _foreground = true;
+
+  _SharedExpiryClock() {
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    _syncTimer();
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    _syncTimer();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _syncTimer();
+  }
+
+  void _syncTimer() {
+    if (hasListeners && _foreground) {
+      _timer ??= Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => notifyListeners(),
+      );
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+}
+
+final _sharedExpiryClock = _SharedExpiryClock();
 
 class _RingPainter extends CustomPainter {
   _RingPainter({required this.fraction, required this.color});

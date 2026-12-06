@@ -207,6 +207,7 @@ class ChatRepository {
       'TRANSPORT_OUTBOX_COMPLETE: '
       'messageId=$messageId transportId=$transportId',
     );
+    if (Platform.isAndroid) onChatChanged?.call(chatId);
   }
 
   static const String _ackPrefix = 'STELLAR_ACK_V1:';
@@ -1382,10 +1383,11 @@ class ChatRepository {
       try {
         final token = Uint8List.fromList(base64Decode(tokenText));
         if (token.length == 16) {
-          await db.messageDao.markRecipientReadByToken(
+          final updated = await db.messageDao.markRecipientReadByToken(
             token,
             senderNickname,
           );
+          if (Platform.isAndroid && updated) onChatChanged?.call(chatId);
         }
       } on FormatException {
         print('READ_RECEIPT_INVALID_FORMAT');
@@ -1395,10 +1397,11 @@ class ChatRepository {
 
     final ackToken = _decodeDeliveryAck(plaintextBytes);
     if (ackToken != null) {
-      await db.messageDao.markRecipientDeliveredByToken(
+      final updated = await db.messageDao.markRecipientDeliveredByToken(
         ackToken,
         senderNickname,
       );
+      if (Platform.isAndroid && updated) onChatChanged?.call(chatId);
       return null;
     }
 

@@ -121,12 +121,14 @@ final guardCaseServiceProvider = Provider<GuardCaseService>((ref) {
 final guardNicknameProvider = Provider<String?>((ref) =>
     ref.watch(localNicknameProvider));
 
-final relayClientProvider = Provider<RelayClient>(
-  (ref) => RelayClient(
+final relayClientProvider = Provider<RelayClient>((ref) {
+  final client = RelayClient(
     relayUrl: _relayUrl,
     identityStore: ref.watch(identityKeyStoreProvider),
-  ),
-);
+  );
+  ref.onDispose(() => unawaited(client.dispose()));
+  return client;
+});
 
 final callSignalRouterProvider = Provider<CallSignalRouter>((ref) {
   final router = CallSignalRouter();
@@ -555,9 +557,8 @@ final Provider<ChatRepository> chatRepositoryProvider =
   return repository;
 });
 
-/// Chat list — refreshed on demand via `ref.invalidate(chatListProvider)`
-/// after sends/receives/deletes, and on a periodic timer from the chat
-/// list screen so expiring previews/countdowns stay live.
+/// Chat list — refreshed on demand after data changes. Android screens also
+/// schedule a one-shot refresh when the next expiring preview reaches its TTL.
 final AutoDisposeFutureProvider<List<Chat>> chatListProvider =
     FutureProvider.autoDispose<List<Chat>>((ref) async {
   final repo = ref.watch(chatRepositoryProvider);

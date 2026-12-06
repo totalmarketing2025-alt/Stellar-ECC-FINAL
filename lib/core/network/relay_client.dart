@@ -72,6 +72,8 @@ class RelayClient {
   WebSocketChannel? _channel;
   StreamController<Uint8List>? _incomingController;
   StreamController<RelayDelivery>? _incomingDeliveryController;
+  final StreamController<bool> _connectionStateController =
+      StreamController<bool>.broadcast();
 
   // Broadcast streams drop events when there are no listeners.
   // Keep a small bounded delivery buffer during startup so a valid
@@ -199,6 +201,26 @@ class RelayClient {
   }
 
   bool get isConnected => _channel != null && _ready == true;
+  Stream<bool> get connectionStateChanges =>
+      _connectionStateController.stream;
+
+  bool _lastPublishedConnectionState = false;
+
+  void _publishConnectionState() {
+    final connected = isConnected;
+    if (connected == _lastPublishedConnectionState ||
+        _connectionStateController.isClosed) {
+      return;
+    }
+    _lastPublishedConnectionState = connected;
+    _connectionStateController.add(connected);
+  }
+
+  Future<void> dispose() async {
+    await disconnect();
+    await _connectionStateController.close();
+  }
+
   /// Fired after relay authentication completes, including after reconnect.
   Future<void> Function()? onReady;
   bool? _ready;
@@ -587,6 +609,7 @@ class RelayClient {
             if (data == _authOk) {
               if (identical(_channel, channel)) {
                 _ready = true;
+                _publishConnectionState();
 
                 final completer = _authCompleter;
                 if (completer != null && !completer.isCompleted) {
@@ -642,6 +665,7 @@ class RelayClient {
       if (identical(_channel, channel)) {
         _channel = null;
         _ready = false;
+        _publishConnectionState();
       }
       _scheduleReconnect();
       rethrow;
@@ -758,6 +782,7 @@ class RelayClient {
     _channel = null;
     _ready = false;
     _expectedChunkBinary = null;
+    _publishConnectionState();
 
     if (!_manuallyDisconnected) {
       _scheduleReconnect();
@@ -1334,6 +1359,7 @@ class RelayClient {
     final channel = _channel;
     _channel = null;
     _ready = false;
+    _publishConnectionState();
 
     await channel?.sink.close(
       ws_status.normalClosure,
