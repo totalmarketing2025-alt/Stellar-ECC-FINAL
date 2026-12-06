@@ -20,27 +20,21 @@ void main() {
     'lib/core/network/push_background_handler.dart',
   ).readAsStringSync();
 
-  test('FCM wakes sync first and do not post generic duplicate alerts', () {
+  test('FCM wakes sync without posting a duplicate local message alert', () {
     expect(service, contains('scheduleBackgroundMessageSync()'));
     expect(service, isNot(contains('StellarMessageNotifications.show(')));
     expect(service, isNot(contains('showGenericMessageNotification')));
-    expect(helper, contains('manager.notify(notificationTag(messageKey), 0'));
-    expect(helper.split('.notify(').length - 1, 1);
+    expect(helper, contains('Local message notification suppressed'));
+    expect(helper, contains('return false;'));
+    expect(helper, isNot(contains('manager.notify(')));
     expect(helper, isNot(contains('.setGroupSummary(true)')));
     expect(helper, contains('POST_NOTIFICATIONS'));
   });
 
-  test('only decrypted chat messages post one idempotent local alert', () {
-    expect(backgroundHandler, contains('receivedMessage != null'));
-    expect(backgroundHandler, contains('Platform.isAndroid'));
-    expect(backgroundHandler, contains("'showMessageNotification'"));
+  test('background message sync does not post local system notifications', () {
     expect(backgroundHandler, contains('envelope.deliveryToken'));
-    expect(
-      runner,
-      contains('StellarMessageNotifications.show(context, messageKey)'),
-    );
-    expect(runner, contains('StellarMessageNotifications.show('));
-    expect(runner, contains('call.arguments as? String'));
+    expect(backgroundHandler, isNot(contains("'showMessageNotification'")));
+    expect(runner, isNot(contains('StellarMessageNotifications.show(context, messageKey)')));
   });
 
   test('call push stays on separate call notification path', () {
