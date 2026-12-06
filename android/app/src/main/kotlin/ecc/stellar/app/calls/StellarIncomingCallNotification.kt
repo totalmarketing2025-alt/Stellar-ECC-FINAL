@@ -140,6 +140,17 @@ object StellarIncomingCallNotification {
                 PendingIntent.FLAG_IMMUTABLE
         )
 
+        // Tapping the notification body should open the incoming-call screen
+        // without answering. Keep this separate from the fullscreen intent and
+        // action PendingIntents so Android resolves the correct behavior.
+        val contentPending = PendingIntent.getActivity(
+            context,
+            id(callId) + 3,
+            Intent(fullScreen),
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
+        )
+
         val answerPending = PendingIntent.getActivity(
             context,
             id(callId) + 1,
@@ -178,6 +189,7 @@ object StellarIncomingCallNotification {
                 )
                 .setOngoing(true)
                 .setAutoCancel(false)
+                .setContentIntent(contentPending)
                 .setFullScreenIntent(
                     fullScreenPending,
                     true
