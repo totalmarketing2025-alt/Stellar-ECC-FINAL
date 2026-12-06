@@ -40,7 +40,9 @@ Future<bool> _hasPendingNativeWipe() async {
   }
 }
 
-Future<void> _wipeLocalFilesAndKeys() async {
+Future<void> _wipeLocalFilesAndKeys({
+  bool preserveAccountDeletionMarker = false,
+}) async {
   // Поддршка-директориумот ја содржи SQLCipher базата и локалните медиуми.
   final support = await getApplicationSupportDirectory();
   if (await support.exists()) {
@@ -55,7 +57,13 @@ Future<void> _wipeLocalFilesAndKeys() async {
 
   // Ги брише PIN, identity, DB master key и сите други app Secure Storage записи.
   // Не го брише FCM token-от, кој го чува Firebase SDK.
-  await PlatformKeyStore().wipeAll();
+  final keyStore = PlatformKeyStore();
+  if (preserveAccountDeletionMarker) {
+    await keyStore.wipeAllExceptAccountDeletionMarker();
+    await keyStore.clearAccountDeletionWipeMarker();
+  } else {
+    await keyStore.wipeAll();
+  }
 }
 
 Future<void> _cleanupStoryFiles() async {
@@ -193,6 +201,14 @@ Future<void> _initializeOptionalStartupServices(
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  final keyStore = PlatformKeyStore();
+  if (await keyStore.hasPendingAccountDeletionWipe()) {
+    // The marker survives interrupted file/key cleanup and is removed only
+    // after all local app data and secrets have been cleared.
+    await _wipeLocalFilesAndKeys(preserveAccountDeletionMarker: true);
+    return;
+  }
+
   // Ова мора да се провери пред Firebase.initializeApp() и пред отворање DB.
   final wipePendingAtStartup = await _hasPendingNativeWipe();
 
@@ -312,13 +328,70 @@ Future<void> main() async {
         : String.fromCharCodes(nicknameBytes).trim();
 
     if (nickname != null && nickname.isNotEmpty) {
-      // A removed account must never be silently registered again. Only the
-      // signed response for this exact Signal identity can authorize a wipe.
-      final revoked = await container
+      // Reconcile an account deletion on any offline device before push or
+      // Directory synchronization can reuse its old local identity.
+      final deletionStatusFuture = container
+          .read(accountDeletionServiceProvider)
+          .getStatus(nickname)
+          .timeout(const Duration(seconds: 12))
+          .then((status) async {
+        if (status != 'pending') return status;
+        try {
+          await container
+              .read(accountDeletionServiceProvider)
+              .deleteAccount(nickname)
+              .timeout(const Duration(seconds: 10));
+          return 'deleted';
+        } catch (error) {
+          developer.log(
+            'Account deletion cleanup remains pending.',
+            name: 'stellar_ecc.account_deletion',
+            error: error,
+          );
+          return 'pending';
+        }
+      }).catchError((Object error, StackTrace stack) {
+        // Older Directory deployments do not have this endpoint yet. Keep
+        // the existing Guard check and normal startup behavior available.
+        developer.log(
+          'Account deletion status check unavailable.',
+          name: 'stellar_ecc.account_deletion',
+          error: error,
+          stackTrace: stack,
+        );
+        return 'unavailable';
+      });
+      final guardStatusFuture = container
           .read(guardCaseServiceProvider)
           .isAccountRevoked(nickname)
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 12))
+          .then((revoked) => revoked)
+          .catchError((Object error, StackTrace stack) {
+        developer.log(
+          'Guard account status check unavailable.',
+          name: 'stellar_ecc.directory',
+          error: error,
+          stackTrace: stack,
+        );
+        return false;
+      });
+      final statuses = await Future.wait<String>([
+        deletionStatusFuture,
+        guardStatusFuture.then((revoked) => revoked ? 'revoked' : 'active'),
+      ]);
+      final deletionConfirmed = statuses[0] == 'deleted';
+
+      // Guard and account deletion use different server records and proofs.
+      // Both can use the existing durable, verified local-wipe mechanism.
+      final revoked = deletionConfirmed || statuses[1] == 'revoked';
       if (revoked) {
+        if (deletionConfirmed && firebaseAvailable) {
+          try {
+            await FirebaseMessaging.instance.deleteToken();
+          } catch (_) {
+            // The account's server-side push registrations are already removed.
+          }
+        }
         // Persist a native wipe marker *before* removing keys or files.
         // Interrupted cleanup is retried on next launch, then the native
         // Activity restart returns to the welcome screen.

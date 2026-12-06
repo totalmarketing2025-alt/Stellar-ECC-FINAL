@@ -49,6 +49,97 @@ class DirectoryClient {
     ]);
   }
 
+  static String buildAccountDeletionAuthMessage({
+    required String action,
+    required String nickname,
+    required int deviceId,
+    required int registrationId,
+    required String challenge,
+    required String requestId,
+    required String value,
+  }) => jsonEncode([
+        'stellar-account-deletion-v1',
+        action,
+        nickname,
+        deviceId,
+        registrationId,
+        challenge,
+        requestId,
+        value,
+      ]);
+
+  Future<Map<String, dynamic>> getAccountDeletionChallenge({
+    required String nickname,
+    required int deviceId,
+    required int registrationId,
+    required String action,
+    required String identityPublicKey,
+  }) async {
+    final response = await _request(
+      'POST',
+      '/v1/account-deletion/challenge',
+      body: {
+        'nickname': nickname,
+        'deviceId': deviceId,
+        'registrationId': registrationId,
+        'action': action,
+        'identityKey': identityPublicKey,
+      },
+    );
+    final json = _decodeJson(await _readBody(response));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw DirectoryException(
+        json['error']?.toString() ?? 'Account-deletion challenge failed',
+        response.statusCode,
+      );
+    }
+    final challenge = json['challenge'];
+    final expiresAt = json['expiresAt'];
+    final salt = json['salt'];
+    if (challenge is! String || challenge.length < 20 ||
+        expiresAt is! int || expiresAt <= 0 ||
+        (action == 'web-code' && (salt is! String || salt.length < 16))) {
+      throw const FormatException('Invalid account-deletion challenge');
+    }
+    return json;
+  }
+
+  Future<Map<String, dynamic>> submitAccountDeletionProof({
+    required String action,
+    required String nickname,
+    required int deviceId,
+    required int registrationId,
+    required String identityPublicKey,
+    required String challenge,
+    required String requestId,
+    required String value,
+    required String signature,
+  }) async {
+    final response = await _request(
+      'POST',
+      '/v1/account-deletion/proof',
+      body: {
+        'action': action,
+        'nickname': nickname,
+        'deviceId': deviceId,
+        'registrationId': registrationId,
+        'identityKey': identityPublicKey,
+        'challenge': challenge,
+        'requestId': requestId,
+        'value': value,
+        'signature': signature,
+      },
+    );
+    final json = _decodeJson(await _readBody(response));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw DirectoryException(
+        json['error']?.toString() ?? 'Account-deletion request failed',
+        response.statusCode,
+      );
+    }
+    return json;
+  }
+
   // Guard uses the same registered Signal identity as relay and profile
   // operations. The caller signs the canonical, action-bound message before
   // making the proof request; these routes never authorize deletion.

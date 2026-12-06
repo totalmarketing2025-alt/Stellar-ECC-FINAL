@@ -12,6 +12,7 @@ import '../../core/crypto/group_crypto.dart';
 import '../../core/network/relay_client.dart';
 import '../../core/network/directory_client.dart';
 import '../../core/guard/guard_case_service.dart';
+import '../../core/security/account_deletion_service.dart';
 import '../../core/media/media_attachment_service.dart';
 import '../../core/profile/profile_photo_service.dart';
 import '../../core/profile/profile_photo_sync_service.dart';
@@ -107,6 +108,13 @@ final directoryClientProvider = Provider<DirectoryClient>((ref) {
   ref.onDispose(client.dispose);
 
   return client;
+});
+
+final accountDeletionServiceProvider = Provider<AccountDeletionService>((ref) {
+  return AccountDeletionService(
+    directoryClient: ref.watch(directoryClientProvider),
+    identityKeyStore: ref.watch(identityKeyStoreProvider),
+  );
 });
 
 final guardCaseServiceProvider = Provider<GuardCaseService>((ref) {

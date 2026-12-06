@@ -24,6 +24,15 @@ function createHarness() {
   const audiences = new Map();
   const reactions = new Map();
   const objects = new Map();
+  const moderationMessages = new Map([
+    ["message-owned", { message_id: "message-owned", sender: "alice", recipient: "bob" }],
+    ["message-received", { message_id: "message-received", sender: "bob", recipient: "alice" }],
+    ["message-other", { message_id: "message-other", sender: "bob", recipient: "mallory" }],
+  ]);
+  const moderationReports = new Map([
+    ["report-submitted", { reporter: "alice", target: "bob" }],
+    ["report-target", { reporter: "bob", target: "alice" }],
+  ]);
   const sessions = new Map([
     ["moderation-session:alice-token", { nickname: "alice", deviceId: 1, registrationId: 1, expiresAt: Date.now() + 60_000 }],
     ["moderation-session:bob-token", { nickname: "bob", deviceId: 1, registrationId: 1, expiresAt: Date.now() + 60_000 }],
@@ -38,6 +47,51 @@ function createHarness() {
       if (sqlText.startsWith("SELECT COUNT(*) AS count FROM stellar_stories")) {
         const count = [...stories.values()].filter((row) => row.owner === params[0] && row.expires_at > params[1]).length;
         return { one: () => ({ count }), toArray: () => [{ count }] };
+      }
+      if (sqlText.startsWith("SELECT story_id FROM stellar_stories WHERE owner = ?")) {
+        const rows = [...stories.values()].filter((row) => row.owner === params[0])
+          .map((row) => ({ story_id: row.story_id }));
+        return { one: () => rows[0] ?? null, toArray: () => rows };
+      }
+      if (sqlText.startsWith("SELECT message_id FROM moderation_messages WHERE sender = ? OR recipient = ?")) {
+        const rows = [...moderationMessages.values()].filter((row) =>
+          row.sender === params[0] || row.recipient === params[1])
+          .map((row) => ({ message_id: row.message_id }));
+        return { one: () => rows[0] ?? null, toArray: () => rows };
+      }
+      if (sqlText.startsWith("DELETE FROM stellar_story_audience WHERE nickname = ?")) {
+        for (const [key, row] of audiences) if (row.nickname === params[0]) audiences.delete(key);
+        return { one: () => null, toArray: () => [] };
+      }
+      if (sqlText.startsWith("DELETE FROM stellar_story_reactions WHERE nickname = ?")) {
+        for (const [key, row] of reactions) if (row.nickname === params[0]) reactions.delete(key);
+        return { one: () => null, toArray: () => [] };
+      }
+      if (sqlText.startsWith("DELETE FROM stellar_story_audience WHERE story_id IN")) {
+        const matches = new Set([...stories.values()].filter((row) => sqlText.includes("expires_at <= ?")
+          ? row.expires_at <= params[0] : row.owner === params[0]).map((row) => row.story_id));
+        for (const [key, row] of audiences) if (matches.has(row.story_id)) audiences.delete(key);
+        return { one: () => null, toArray: () => [] };
+      }
+      if (sqlText.startsWith("DELETE FROM stellar_story_reactions WHERE story_id IN")) {
+        const matches = new Set([...stories.values()].filter((row) => sqlText.includes("expires_at <= ?")
+          ? row.expires_at <= params[0] : row.owner === params[0]).map((row) => row.story_id));
+        for (const [key, row] of reactions) if (matches.has(row.story_id)) reactions.delete(key);
+        return { one: () => null, toArray: () => [] };
+      }
+      if (sqlText.startsWith("DELETE FROM stellar_stories WHERE owner = ?")) {
+        for (const [id, row] of stories) if (row.owner === params[0]) stories.delete(id);
+        return { one: () => null, toArray: () => [] };
+      }
+      if (sqlText.startsWith("DELETE FROM moderation_messages WHERE sender = ? OR recipient = ?")) {
+        for (const [id, row] of moderationMessages) {
+          if (row.sender === params[0] || row.recipient === params[1]) moderationMessages.delete(id);
+        }
+        return { one: () => null, toArray: () => [] };
+      }
+      if (sqlText.startsWith("DELETE FROM moderation_reports WHERE reporter = ?")) {
+        for (const [id, row] of moderationReports) if (row.reporter === params[0]) moderationReports.delete(id);
+        return { one: () => null, toArray: () => [] };
       }
       if (sqlText.startsWith("INSERT INTO stellar_stories")) {
         const [id, owner, type, extension, duration, created, expires, size, recoveryEnvelope] = params;
@@ -164,13 +218,14 @@ function createHarness() {
     setAlarm: async () => {},
   };
   const room = new (loadModerationRoom())({ storage, waitUntil() {} }, {
+    ACCOUNT_DELETION_SECRET: "deletion-secret-that-is-long-enough",
     MODERATION_ATTACHMENTS: {
       put: async (key, value) => objects.set(key, new Uint8Array(value)),
       get: async (key) => objects.has(key) ? { body: objects.get(key) } : null,
       delete: async (key) => objects.delete(key),
     },
   });
-  return { room, stories, audiences, reactions, objects };
+  return { room, stories, audiences, reactions, objects, moderationMessages, moderationReports };
 }
 
 function request(path, { method = "GET", token, body, headers = {} } = {}) {
@@ -362,4 +417,39 @@ test("expired Stories and their media, audience keys and reactions are removed",
   assert.equal(audiences.size, 0);
   assert.equal(reactions.size, 0);
   assert.equal(objects.size, 0);
+});
+
+test("account deletion removes owned moderation data and media but retains reports naming the account", async () => {
+  const { room, stories, audiences, reactions, objects, moderationMessages, moderationReports } = createHarness();
+  await room.fetch(request("/v1/stories", {
+    method: "POST", token: "alice-token", body: JSON.stringify(metadata()),
+  }));
+  await room.fetch(request(`/v1/stories/${storyId}/media`, {
+    method: "POST", token: "alice-token", body: new Uint8Array([1, 2, 3, 4]),
+  }));
+  await room.fetch(request(`/v1/stories/${storyId}/reactions`, {
+    method: "POST", token: "bob-token", body: JSON.stringify({ emoji: "❤️" }),
+  }));
+  objects.set("messages/message-owned/attachment", new Uint8Array([5]));
+  objects.set("messages/message-received/attachment", new Uint8Array([6]));
+
+  const body = JSON.stringify({ nickname: "alice", requestId: "e1f34a62-98de-4e2e-8560-3c687db2f534" });
+  const denied = await room.fetch(request("/v1/internal/account-delete", {
+    method: "POST", body, headers: { Authorization: "Bearer wrong" },
+  }));
+  assert.equal(denied.status, 401);
+  assert.equal(stories.size, 1);
+
+  const deleted = await room.fetch(request("/v1/internal/account-delete", {
+    method: "POST", body, headers: { Authorization: "Bearer deletion-secret-that-is-long-enough" },
+  }));
+  assert.equal(deleted.status, 200);
+  assert.equal(stories.size, 0);
+  assert.equal(audiences.size, 0);
+  assert.equal(reactions.size, 0);
+  assert.equal(objects.has(`stories/${storyId}/media`), false);
+  assert.equal(objects.has("messages/message-owned/attachment"), false);
+  assert.equal(objects.has("messages/message-received/attachment"), false);
+  assert.deepEqual([...moderationMessages.keys()], ["message-other"]);
+  assert.deepEqual([...moderationReports.keys()], ["report-target"]);
 });

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:go_router/go_router.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/theme/stellar_theme.dart';
 import '../../../l10n/stellar_translations.dart';
@@ -36,6 +38,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   bool _edgeEnabled = false;
   bool _edgeLoading = false;
   bool _edgePendingEnable = false;
+  bool _accountDeletionInProgress = false;
 
   @override
   void initState() {
@@ -251,6 +254,177 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     }
   }
 
+  Future<void> _openPrivacyPolicy() async {
+    final uri = Uri.parse('https://stellarecc.com/privacy.html');
+    if (!await launchUrl(uri, mode: LaunchMode.externalApplication) && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(stellarText(context, "Could not open the privacy policy."))),
+      );
+    }
+  }
+
+  Future<void> _confirmDeleteAccount(BuildContext context, String nickname) async {
+    if (_accountDeletionInProgress) return;
+    final confirmation = TextEditingController();
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          backgroundColor: StellarColors.bgElevated,
+          title: Text(stellarText(context, "Delete your Stellar account?")),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(stellarText(context, "This permanently removes your Directory profile, profile photo, push registrations, queued messages, Stories and local account data.")),
+                const SizedBox(height: 12),
+                Text(stellarText(context, "Messages already delivered to other people cannot be removed from their devices. Security and moderation records may be retained as described in the Privacy Policy.")),
+                const SizedBox(height: 16),
+                Text(stellarText(context, "Type your nickname to confirm")),
+                TextField(
+                  controller: confirmation,
+                  autofocus: true,
+                  autocorrect: false,
+                  decoration: InputDecoration(hintText: nickname),
+                  onChanged: (_) => setDialogState(() {}),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(stellarText(context, "Cancel")),
+            ),
+            TextButton(
+              onPressed: confirmation.text.trim().toLowerCase() == nickname.toLowerCase()
+                  ? () => Navigator.pop(dialogContext, 'website')
+                  : null,
+              child: Text(stellarText(context, "Get website code")),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: StellarColors.danger),
+              onPressed: confirmation.text.trim().toLowerCase() == nickname.toLowerCase()
+                  ? () => Navigator.pop(dialogContext, 'delete')
+                  : null,
+              child: Text(stellarText(context, "Delete account")),
+            ),
+          ],
+        ),
+      ),
+    );
+    confirmation.dispose();
+    if (!mounted || action == null) return;
+
+    final hasPin = await ref.read(platformKeyStoreProvider).hasPin();
+    if (hasPin) {
+      final verified = await _confirmCurrentPin();
+      if (!mounted || verified != true) return;
+    }
+
+    if (action == 'website') {
+      try {
+        final code = await ref
+            .read(accountDeletionServiceProvider)
+            .createWebsiteCode(nickname);
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            backgroundColor: StellarColors.bgElevated,
+            title: Text(stellarText(context, "Website deletion code")),
+            content: SelectableText(
+              '${stellarText(context, "Request ID")}: ${code.requestId}\n'
+              '${stellarText(context, "One-time code")}: ${code.code}\n\n'
+              '${stellarText(context, "Use this code at stellarecc.com/delete-account.html within 15 minutes. It can be used once." )}',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () async {
+                  await launchUrl(
+                    Uri.parse('https://stellarecc.com/delete-account.html'),
+                    mode: LaunchMode.externalApplication,
+                  );
+                },
+                child: Text(stellarText(context, "Open deletion page")),
+              ),
+              TextButton(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(
+                    text: '${code.requestId}\n${code.code}',
+                  ));
+                  if (dialogContext.mounted) Navigator.pop(dialogContext);
+                },
+                child: Text(stellarText(context, "Copy code")),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: Text(stellarText(context, "Close")),
+              ),
+            ],
+          ),
+        );
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarText(context, "Could not create a deletion code. Your account has not been deleted."))),
+        );
+      }
+      return;
+    }
+
+    setState(() => _accountDeletionInProgress = true);
+    var serverDeletionComplete = false;
+    try {
+      await ref.read(accountDeletionServiceProvider).deleteAccount(nickname);
+      serverDeletionComplete = true;
+      final keyStore = ref.read(platformKeyStoreProvider);
+      await keyStore.markAccountDeletionWipePending();
+      ref.read(isUnlockedProvider.notifier).state = false;
+      try {
+        await FirebaseMessaging.instance.deleteToken();
+      } catch (_) {
+        // Directory has already removed every token associated with this account.
+      }
+
+      final db = ref.read(databaseProvider);
+      await ref.read(localNicknameProvider.notifier).clear();
+      await db.clearAllLocalData();
+
+      final support = await getApplicationSupportDirectory();
+      for (final name in <String>['media', 'profile_photos']) {
+        final directory = Directory('${support.path}/$name');
+        if (await directory.exists()) await directory.delete(recursive: true);
+      }
+
+      await keyStore.wipeAllExceptDatabaseKeyAndAccountDeletionMarker();
+      await keyStore.clearAccountDeletionWipeMarker();
+      ref.invalidate(chatRepositoryProvider);
+      ref.invalidate(groupCryptoProvider);
+      ref.invalidate(sessionManagerProvider);
+      ref.invalidate(identityKeyStoreProvider);
+      ref.invalidate(profilePhotoSyncServiceProvider);
+      ref.invalidate(profilePhotoServiceProvider);
+      ref.invalidate(mediaAttachmentServiceProvider);
+      ref.read(isUnlockedProvider.notifier).state = false;
+      if (context.mounted) context.go('/onboarding/welcome');
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarText(
+            context,
+            serverDeletionComplete
+                ? "Server deletion finished, but local cleanup did not complete. Restart Stellar and contact support if data remains."
+                : "Account deletion did not finish. Your local data was kept so you can retry.",
+          ))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _accountDeletionInProgress = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -334,6 +508,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             subtitle: Text(stellarText(context, "Invalidates all sessions — contacts must re-verify you")),
             onTap: () => _confirmResetIdentity(context),
           ),
+          ListTile(
+            leading: _accountDeletionInProgress
+                ? const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.delete_forever_outlined, color: StellarColors.danger),
+            title: Text(
+              stellarText(context, _accountDeletionInProgress
+                  ? "Requesting account deletion..."
+                  : "Delete account"),
+              style: const TextStyle(color: StellarColors.danger),
+            ),
+            subtitle: Text(stellarText(context, "Permanently delete your Stellar account and associated server data")),
+            onTap: _accountDeletionInProgress || nickname == '—' || nickname.trim().isEmpty
+                ? null
+                : () => _confirmDeleteAccount(context, nickname.trim()),
+          ),
 
           ListTile(
             leading: const Icon(
@@ -356,6 +549,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           ),
 
           _SectionHeader(l10n.privacySection),
+          ListTile(
+            leading: const Icon(Icons.policy_outlined, color: StellarColors.accentBlue),
+            title: Text(stellarText(context, "Privacy Policy")),
+            subtitle: Text(stellarText(context, "Read how Stellar handles account and device data")),
+            trailing: const Icon(Icons.open_in_new, color: StellarColors.textSecondary),
+            onTap: _openPrivacyPolicy,
+          ),
           SwitchListTile(
             activeColor: StellarColors.accentBlue,
             title: Text(stellarText(context, "Block screenshots")),
