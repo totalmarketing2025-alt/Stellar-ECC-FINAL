@@ -291,8 +291,8 @@ async function sendFcmMessage({
                 ...(platform === "android" && eventKind === "message"
                   ? {
                       notification: {
-                        title: "Stellar ECC",
-                        body: "You have a new secure message",
+                        title_loc_key: "app_name",
+                        body_loc_key: "notification_new_message",
                         tag: data?.wakeId || "stellar-message",
                         channel_id: "stellar_messages",
                         visibility: "PRIVATE",
@@ -1824,11 +1824,13 @@ export class RelayRoom {
         // Keep every Android FCM wake urgent, including receipt-sync wakes.
         eventKind: callMeta ? "call" : wakeKind,
         ttl: callMeta ? "45s" : "604800s",
-        collapseKey: callMeta
+        // Message wakes must not collapse while a phone is offline: each
+        // verified relay envelope gets its own notification after decryption.
+        // Receipt-only sync wakes remain collapsible because only the newest
+        // sync hint matters.
+        collapseKey: callMeta || wakeKind !== "receipt"
           ? null
-          : wakeKind === "receipt"
-            ? "stellar-receipt"
-            : "stellar-sync",
+          : "stellar-receipt",
         platform: registration.platform,
       });
 

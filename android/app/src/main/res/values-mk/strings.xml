@@ -19,8 +19,9 @@
     <string name="notification_channel_active_calls">Активни Stellar повици</string>
     <string name="notification_channel_active_calls_description">Активен повик во Stellar</string>
     <string name="notification_stellar_call_fallback">Stellar повик</string>
-    <string name="notification_stellar_voice_call">Stellar видео повик</string>
-    <string name="notification_stellar_video_call">Stellar гласовен повик</string>
+    <string name="notification_stellar_voice_call">Stellar гласовен повик</string>
+    <string name="notification_stellar_video_call">Stellar видео повик</string>
+    <string name="notification_channel_messages_description">Приватни известувања за нови пораки</string>
     <string name="notification_wanted_channel">Wanted Mode</string>
     <string name="notification_wanted_channel_description">Известување додека е активен Wanted Mode</string>
     <string name="notification_wanted_power_channel">Wanted Mode — проверка на полнач</string>

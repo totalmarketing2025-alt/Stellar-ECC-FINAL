@@ -79,4 +79,14 @@ class StellarGroupCallForegroundService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // The group media mesh is owned by the Flutter call screen. If the
+        // user swipes that task away, clear this native foreground entry too;
+        // keeping a notification would imply a call that no longer has media.
+        activeRoom = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
 }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' show cos;
 
 import 'package:flutter/material.dart';
@@ -47,6 +48,8 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
       MethodChannel('ecc.stellar.app/wanted_mode_navigation');
   static const MethodChannel _wantedModeMonitorChannel =
       MethodChannel('ecc.stellar.app/wanted_mode_monitor');
+  static const MethodChannel _androidNotificationPermissionChannel =
+      MethodChannel('ecc.stellar.app/push_foreground');
 
   @override
   void initState() {
@@ -379,6 +382,9 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
 
     ref.listen<bool>(isUnlockedProvider, (previous, next) {
       if (next) {
+        if (Platform.isAndroid && previous != true) {
+          unawaited(_requestAndroidNotificationPermission());
+        }
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _navigateToPendingIncomingCall();
           final groupRoom = ref.read(groupCallCoordinatorProvider).activeRoom;
@@ -422,6 +428,18 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
         );
       },
     );
+  }
+
+  Future<void> _requestAndroidNotificationPermission() async {
+    try {
+      await _androidNotificationPermissionChannel.invokeMethod<bool>(
+        'requestNotificationPermission',
+      );
+    } on PlatformException catch (error) {
+      debugPrint('ANDROID_NOTIFICATION_PERMISSION_FAILED: ${error.code}');
+    } on MissingPluginException {
+      // The app remains usable if the native notification bridge is absent.
+    }
   }
 }
 

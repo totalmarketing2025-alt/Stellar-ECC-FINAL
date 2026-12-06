@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 
@@ -84,6 +85,38 @@ class CallPlatformBridge {
   static const MethodChannel _channel = MethodChannel('ecc.stellar.app/calls');
   static const MethodChannel _proximityChannel =
       MethodChannel('ecc.stellar.app/proximity');
+
+  /// Requests only the permissions needed by the call the user just started.
+  /// Other platforms retain their existing plugin-managed permission flow.
+  Future<bool> requestCallPermissions({required bool video}) async {
+    if (!Platform.isAndroid) return true;
+    try {
+      final result = await _channel.invokeMapMethod<String, dynamic>(
+        'requestCallPermissions',
+        <String, dynamic>{'video': video},
+      );
+      return result?['microphoneGranted'] == true &&
+          (!video || result?['cameraGranted'] == true);
+    } on PlatformException catch (error) {
+      print('CALL_PERMISSION_REQUEST_FAILED: ${error.code}');
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// Android may open its special-access page the first time calls are used.
+  /// Declining it still allows a standard incoming-call notification.
+  Future<void> requestFullScreenCallAccess() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>('requestFullScreenCallAccess');
+    } on PlatformException catch (error) {
+      print('CALL_FULLSCREEN_ACCESS_REQUEST_FAILED: ${error.code}');
+    } on MissingPluginException {
+      // Other Android embeddings may not provide this optional call feature.
+    }
+  }
 
   /// Requests Android to blank the display while an active call is at the ear.
   /// Unsupported platforms/devices safely return false.

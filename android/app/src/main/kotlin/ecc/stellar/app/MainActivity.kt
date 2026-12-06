@@ -48,9 +48,9 @@ class MainActivity : FlutterFragmentActivity() {
 
         private const val PREFS_NAME = "stellar_call_state"
         private const val PREF_PENDING_ACTION = "pending_call_action"
-        private const val STARTUP_PERMISSION_REQUEST_CODE = 7304
-        private const val STARTUP_PERMISSION_PREFS = "stellar_startup_permissions"
-        private const val PREF_STARTUP_PERMISSIONS_REQUESTED = "requested_v1"
+        private const val SYSTEM_PERMISSION_REQUEST_CODE = 7304
+        private const val PERMISSION_PREFS = "stellar_permissions"
+        private const val PREF_NOTIFICATION_PERMISSION_REQUESTED = "notifications_requested_v1"
         private const val PREF_FULL_SCREEN_SETTINGS_OPENED = "full_screen_settings_opened_v1"
     }
 
@@ -63,7 +63,11 @@ class MainActivity : FlutterFragmentActivity() {
     private lateinit var wantedModeChallengeStore: WantedModeChallengeStore
     private lateinit var callProximityController: ecc.stellar.app.calls.StellarCallProximityController
     private var callActionHandlerReady = false
-    private var pendingStartupPermissionResult: MethodChannel.Result? = null
+    private var pendingSystemPermissionResult: MethodChannel.Result? = null
+    private var pendingCallPermissionNeedsCamera = false
+    private var pendingNotificationPermission = false
+    private var pendingFullScreenCallAccessResult: MethodChannel.Result? = null
+    private var fullScreenSettingsInProgress = false
 
     // WANTED_PERMISSION_REQUEST
     private val wantedPermissionRequestCode = 7303
@@ -154,17 +158,19 @@ class MainActivity : FlutterFragmentActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             FOREGROUND_PUSH_CHANNEL
         ).setMethodCallHandler { call, result ->
-            if (call.method != "showMessageNotification") {
-                result.notImplemented()
-            } else {
-                val messageKey = call.arguments as? String
-                if (messageKey.isNullOrBlank()) {
-                    result.error("INVALID_MESSAGE_KEY", "Missing message key", null)
-                } else {
-                    result.success(
-                        StellarMessageNotifications.show(applicationContext, messageKey)
-                    )
+            when (call.method) {
+                "showMessageNotification" -> {
+                    val messageKey = call.arguments as? String
+                    if (messageKey.isNullOrBlank()) {
+                        result.error("INVALID_MESSAGE_KEY", "Missing message key", null)
+                    } else {
+                        result.success(
+                            StellarMessageNotifications.show(applicationContext, messageKey)
+                        )
+                    }
                 }
+                "requestNotificationPermission" -> requestNotificationPermission(result)
+                else -> result.notImplemented()
             }
         }
         MethodChannel(
@@ -259,6 +265,11 @@ class MainActivity : FlutterFragmentActivity() {
         ).also { channel ->
             channel.setMethodCallHandler { call: MethodCall, result ->
                 when (call.method) {
+                    "requestCallPermissions" -> requestCallPermissions(
+                        video = call.argument<Boolean>("video") == true,
+                        result = result,
+                    )
+                    "requestFullScreenCallAccess" -> requestFullScreenCallAccess(result)
                     "isExternalCallActive" -> {
                         result.success(
                             ecc.stellar.app.calls.StellarExternalCallPolicy
@@ -419,14 +430,6 @@ class MainActivity : FlutterFragmentActivity() {
 
         wantedModeChannel.setMethodCallHandler { call, result ->
             when (call.method) {
-                "requestStartupPermissions" -> {
-                    requestStartupPermissions(result)
-                }
-
-                "requestFullScreenCallAccess" -> {
-                    requestFullScreenCallAccess(result)
-                }
-
                 "hasPendingLocalWipe" -> {
                     result.success(
                         WantedModeWipeState.hasPending(applicationContext)
@@ -618,6 +621,14 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (fullScreenSettingsInProgress) {
+            fullScreenSettingsInProgress = false
+            pendingFullScreenCallAccessResult?.success(
+                getSystemService(NotificationManager::class.java)
+                    .canUseFullScreenIntent(),
+            )
+            pendingFullScreenCallAccessResult = null
+        }
         if (::callProximityController.isInitialized) {
             callProximityController.onActivityResumed()
         }
@@ -636,76 +647,86 @@ class MainActivity : FlutterFragmentActivity() {
         super.onPause()
     }
 
-    private fun requestStartupPermissions(result: MethodChannel.Result) {
-        val prefs = getSharedPreferences(
-            STARTUP_PERMISSION_PREFS,
-            Context.MODE_PRIVATE
-        )
-
-        // FCM-11: A previous request does not mean notifications are enabled.
-        // Recheck the current Android permission state on every startup.
-        // Keep the one-time behavior for unrelated camera/audio permissions.
-        val previouslyRequested =
-            prefs.getBoolean(PREF_STARTUP_PERMISSIONS_REQUESTED, false)
-        if (previouslyRequested &&
-            (Build.VERSION.SDK_INT < 33 ||
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-                    PackageManager.PERMISSION_GRANTED)
-        ) {
-            result.success(mapOf("alreadyRequested" to true))
-            return
-        }
-
-        if (pendingStartupPermissionResult != null) {
+    private fun requestCallPermissions(
+        video: Boolean,
+        result: MethodChannel.Result,
+    ) {
+        if (pendingSystemPermissionResult != null) {
             result.error(
-                "STARTUP_PERMISSION_REQUEST_IN_PROGRESS",
-                "Startup permission request is already running.",
-                null
+                "SYSTEM_PERMISSION_REQUEST_IN_PROGRESS",
+                "A permission request is already running.",
+                null,
             )
             return
         }
 
-        val required = mutableListOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO
-        )
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            required.add(Manifest.permission.BLUETOOTH_CONNECT)
-        }
-
-        if (Build.VERSION.SDK_INT >= 33) {
-            required.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-
-        val missing = required.filter {
-            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED &&
-                (!previouslyRequested ||
-                    it == Manifest.permission.POST_NOTIFICATIONS)
-        }
+        val missing = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) missing.add(Manifest.permission.RECORD_AUDIO)
+        if (video && checkSelfPermission(Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED
+        ) missing.add(Manifest.permission.CAMERA)
 
         if (missing.isEmpty()) {
-            prefs.edit()
-                .putBoolean(PREF_STARTUP_PERMISSIONS_REQUESTED, true)
-                .apply()
-            result.success(mapOf("allAlreadyGranted" to true))
+            result.success(callPermissionState(video))
             return
         }
 
-        pendingStartupPermissionResult = result
+        pendingSystemPermissionResult = result
+        pendingCallPermissionNeedsCamera = video
+        pendingNotificationPermission = false
+        try {
+            requestPermissions(missing.toTypedArray(), SYSTEM_PERMISSION_REQUEST_CODE)
+        } catch (error: Exception) {
+            pendingSystemPermissionResult = null
+            result.error("CALL_PERMISSION_REQUEST_FAILED", error.message, null)
+        }
+    }
 
+    private fun callPermissionState(video: Boolean): Map<String, Boolean> = mapOf(
+        "microphoneGranted" to (
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            ),
+        "cameraGranted" to (!video || checkSelfPermission(Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED),
+    )
+
+    private fun requestNotificationPermission(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            result.success(true)
+            return
+        }
+
+        val prefs = getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(PREF_NOTIFICATION_PERMISSION_REQUESTED, false)) {
+            result.success(false)
+            return
+        }
+        if (pendingSystemPermissionResult != null) {
+            result.error(
+                "SYSTEM_PERMISSION_REQUEST_IN_PROGRESS",
+                "A permission request is already running.",
+                null,
+            )
+            return
+        }
+
+        pendingSystemPermissionResult = result
+        pendingNotificationPermission = true
         try {
             requestPermissions(
-                missing.toTypedArray(),
-                STARTUP_PERMISSION_REQUEST_CODE
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                SYSTEM_PERMISSION_REQUEST_CODE,
             )
         } catch (error: Exception) {
-            pendingStartupPermissionResult = null
-            result.error(
-                "STARTUP_PERMISSION_REQUEST_FAILED",
-                error.message,
-                null
-            )
+            pendingSystemPermissionResult = null
+            pendingNotificationPermission = false
+            result.error("NOTIFICATION_PERMISSION_REQUEST_FAILED", error.message, null)
         }
     }
 
@@ -724,8 +745,17 @@ class MainActivity : FlutterFragmentActivity() {
             return
         }
 
+        if (pendingFullScreenCallAccessResult != null) {
+            result.error(
+                "FULL_SCREEN_ACCESS_REQUEST_IN_PROGRESS",
+                "Full-screen call access is already being requested.",
+                null,
+            )
+            return
+        }
+
         val prefs = getSharedPreferences(
-            STARTUP_PERMISSION_PREFS,
+            PERMISSION_PREFS,
             Context.MODE_PRIVATE
         )
 
@@ -735,12 +765,16 @@ class MainActivity : FlutterFragmentActivity() {
                 .apply()
 
             try {
+                pendingFullScreenCallAccessResult = result
+                fullScreenSettingsInProgress = true
                 startActivity(
                     Intent(
                         Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT
                     ).setData(Uri.parse("package:$packageName"))
                 )
             } catch (error: Exception) {
+                fullScreenSettingsInProgress = false
+                pendingFullScreenCallAccessResult = null
                 result.error(
                     "FULL_SCREEN_SETTINGS_FAILED",
                     error.message,
@@ -750,7 +784,9 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
-        result.success(manager.canUseFullScreenIntent())
+        if (!fullScreenSettingsInProgress) {
+            result.success(manager.canUseFullScreenIntent())
+        }
     }
 
     private fun startWantedModeService() {
@@ -847,23 +883,25 @@ class MainActivity : FlutterFragmentActivity() {
             grantResults
         )
 
-        if (requestCode == STARTUP_PERMISSION_REQUEST_CODE) {
-            getSharedPreferences(
-                STARTUP_PERMISSION_PREFS,
-                Context.MODE_PRIVATE
-            ).edit()
-                .putBoolean(PREF_STARTUP_PERMISSIONS_REQUESTED, true)
-                .apply()
-
-            val permissionResults = permissions.mapIndexed { index, permission ->
-                permission to (
-                    grantResults.getOrNull(index) ==
-                        PackageManager.PERMISSION_GRANTED
+        if (requestCode == SYSTEM_PERMISSION_REQUEST_CODE) {
+            if (pendingNotificationPermission) {
+                getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_NOTIFICATION_PERMISSION_REQUESTED, true)
+                    .apply()
+                pendingSystemPermissionResult?.success(
+                    Build.VERSION.SDK_INT < 33 ||
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                            PackageManager.PERMISSION_GRANTED,
                 )
-            }.toMap()
-
-            pendingStartupPermissionResult?.success(permissionResults)
-            pendingStartupPermissionResult = null
+            } else {
+                pendingSystemPermissionResult?.success(
+                    callPermissionState(pendingCallPermissionNeedsCamera),
+                )
+            }
+            pendingSystemPermissionResult = null
+            pendingNotificationPermission = false
+            pendingCallPermissionNeedsCamera = false
             return
         }
 

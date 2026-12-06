@@ -13,6 +13,7 @@ import '../../../l10n/stellar_translations.dart';
 import '../../../domain/models/message.dart';
 import '../../../domain/models/call_event.dart';
 import '../../../domain/models/chat.dart';
+import '../../../data/repositories/chat_repository.dart';
 import '../../state/app_providers.dart';
 import '../../widgets/stellar_avatar.dart';
 import '../../widgets/message_bubble.dart';
@@ -46,6 +47,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   bool _typingActive = false;
   Timer? _refreshTimer;
   Timer? _messageExpiryRefreshTimer;
+  Timer? _messageSearchDebounce;
+  List<Message> _olderMessages = const [];
+  List<Message>? _searchResults;
+  bool _hasMoreMessages = true;
+  bool _loadingOlderMessages = false;
+  String _searchRequest = '';
   DateTime? _scheduledMessageExpiry;
   Message? _replyingTo;
   int _perMessageTtlOverride = -1; // -1 = use chat default
@@ -55,6 +62,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     super.initState();
 
     _scrollController.addListener(_scheduleVisibleReadCheck);
+    _scrollController.addListener(_maybeLoadOlderMessages);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _markChatReadOnOpen();
@@ -64,6 +72,95 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ref.invalidate(chatMessagesProvider(widget.chatId));
         ref.invalidate(chatListProvider);
       });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.chatId == widget.chatId) return;
+    _olderMessages = const [];
+    _searchResults = null;
+    _searchRequest = '';
+    _hasMoreMessages = true;
+    _loadingOlderMessages = false;
+    _messageSearchDebounce?.cancel();
+    _messageKeys.clear();
+  }
+
+  void _maybeLoadOlderMessages() {
+    if (!Platform.isAndroid || !_scrollController.hasClients || _loadingOlderMessages ||
+        !_hasMoreMessages || _searchController.text.trim().isNotEmpty) return;
+    final position = _scrollController.position;
+    if (position.maxScrollExtent - position.pixels <= 280) {
+      unawaited(_loadOlderMessages());
+    }
+  }
+
+  Future<void> _loadOlderMessages() async {
+    if (_loadingOlderMessages || !_hasMoreMessages || !mounted) return;
+    final recent = _lastLoadedMessages;
+    final before = _olderMessages.isNotEmpty
+        ? _olderMessages.first
+        : recent.isNotEmpty
+            ? recent.first
+            : null;
+    if (before == null) {
+      _hasMoreMessages = false;
+      return;
+    }
+
+    setState(() => _loadingOlderMessages = true);
+    try {
+      final older = await ref.read(chatRepositoryProvider).loadOlderMessages(
+        chatId: widget.chatId,
+        before: before,
+      );
+      if (!mounted) return;
+      setState(() {
+        _olderMessages = [...older, ..._olderMessages];
+        if (older.length < ChatRepository.chatHistoryPageSize) {
+          _hasMoreMessages = false;
+        }
+      });
+    } catch (error) {
+      debugPrint('CHAT_LOAD_OLDER_MESSAGES_FAILED: $error');
+    } finally {
+      if (mounted) setState(() => _loadingOlderMessages = false);
+    }
+  }
+
+  void _onMessageSearchChanged(String value) {
+    if (!Platform.isAndroid) {
+      setState(() {});
+      return;
+    }
+    final query = value.trim();
+    _messageSearchDebounce?.cancel();
+    _searchRequest = query;
+    if (query.isEmpty) {
+      setState(() => _searchResults = null);
+      return;
+    }
+    setState(() => _searchResults = null);
+    _messageSearchDebounce = Timer(const Duration(milliseconds: 250), () {
+      unawaited(_searchAllMessages(query));
+    });
+  }
+
+  Future<void> _searchAllMessages(String query) async {
+    try {
+      final results = await ref.read(chatRepositoryProvider).searchChatMessages(
+        chatId: widget.chatId,
+        query: query,
+      );
+      if (!mounted || _searchRequest != query) return;
+      setState(() => _searchResults = results);
+    } catch (error) {
+      if (mounted && _searchRequest == query) {
+        debugPrint('CHAT_SEARCH_FAILED: $error');
+        setState(() => _searchResults = const []);
+      }
     }
   }
 
@@ -178,6 +275,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   @override
   void dispose() {
     _scrollController.removeListener(_scheduleVisibleReadCheck);
+    _scrollController.removeListener(_maybeLoadOlderMessages);
+    _messageSearchDebounce?.cancel();
     _refreshTimer?.cancel();
     _messageExpiryRefreshTimer?.cancel();
     _typingStopTimer?.cancel();
@@ -253,6 +352,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             onPressed: () => setState(() {
               _searchMode = !_searchMode;
               _searchController.clear();
+            _searchResults = null;
+            _searchRequest = '';
+            _messageSearchDebounce?.cancel();
             }),
           ),
           const _StellarConnectionIndicator(),
@@ -293,10 +395,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   prefixIcon: const Icon(Icons.search),
                   suffixIcon: IconButton(
                     icon: const Icon(Icons.close),
-                    onPressed: () => setState(() => _searchController.clear()),
+                    onPressed: () {
+                      _searchController.clear();
+                      _onMessageSearchChanged('');
+                    },
                   ),
                 ),
-                onChanged: (_) => setState(() {}),
+                onChanged: _onMessageSearchChanged,
               ),
             ),
           Expanded(
@@ -324,15 +429,42 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       ),
                     ),
                     data: (messages) {
-                      _lastLoadedMessages = messages;
-                      _scheduleMessageExpiryRefresh(messages);
+                      if (messages.length < ChatRepository.chatHistoryPageSize) {
+                        _hasMoreMessages = false;
+                      }
+                      final allMessages = [..._olderMessages, ...messages];
+                      _lastLoadedMessages = allMessages;
+                      _scheduleMessageExpiryRefresh(allMessages);
                       WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) _markVisibleMessagesRead(messages);
+                        if (!mounted) return;
+                        if (_searchController.text.trim().isEmpty) {
+                          _markVisibleMessagesRead(allMessages);
+                          _maybeLoadOlderMessages();
+                        }
                       });
                       final query = _searchController.text.trim().toLowerCase();
+                      if (Platform.isAndroid &&
+                          query.isNotEmpty &&
+                          _searchResults == null) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
                       final visibleMessages = query.isEmpty
-                          ? messages
-                          : messages.where((m) => !m.isDeleted && m.bodyPlaintext.toLowerCase().contains(query)).toList();
+                          ? allMessages
+                          : Platform.isAndroid
+                              ? _searchResults ?? const <Message>[]
+                              : allMessages
+                                  .where((message) =>
+                                      !message.isDeleted &&
+                                      message.bodyPlaintext
+                                          .toLowerCase()
+                                          .contains(query))
+                                  .toList();
+                      final visibleIds = visibleMessages
+                          .map((message) => message.messageId)
+                          .toSet();
+                      _messageKeys.removeWhere(
+                        (messageId, _) => !visibleIds.contains(messageId),
+                      );
                       if (visibleMessages.isEmpty) {
                         return Center(
                           child: Text(
@@ -346,7 +478,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         );
                       }
                       final messagesById = {
-                        for (final entry in messages)
+                        for (final entry in allMessages)
+                          entry.messageId: entry,
+                        for (final entry in visibleMessages)
                           entry.messageId: entry,
                       };
                       final timeline = _buildChatTimeline(visibleMessages);
@@ -359,8 +493,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           horizontal: 12,
                           vertical: 8,
                         ),
-                        itemCount: timeline.length,
+                        itemCount: timeline.length +
+                            (query.isEmpty && _loadingOlderMessages ? 1 : 0),
                         itemBuilder: (context, index) {
+                          if (index >= timeline.length) {
+                            return const Padding(
+                              padding: EdgeInsets.all(16),
+                              child: Center(
+                                child: SizedBox.square(
+                                  dimension: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              ),
+                            );
+                          }
                           final item = timeline[timeline.length - 1 - index];
                           final localNickname =
                               ref.read(localNicknameProvider);

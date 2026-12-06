@@ -19,8 +19,9 @@
     <string name="notification_channel_active_calls">Активные вызовы Stellar</string>
     <string name="notification_channel_active_calls_description">Активный вызов Stellar</string>
     <string name="notification_stellar_call_fallback">Вызов Stellar</string>
-    <string name="notification_stellar_voice_call">Видеовызов Stellar</string>
-    <string name="notification_stellar_video_call">Голосовой вызов Stellar</string>
+    <string name="notification_stellar_voice_call">Голосовой вызов Stellar</string>
+    <string name="notification_stellar_video_call">Видеовызов Stellar</string>
+    <string name="notification_channel_messages_description">Приватные уведомления о новых сообщениях</string>
     <string name="notification_wanted_channel">Wanted Mode</string>
     <string name="notification_wanted_channel_description">Уведомление во время работы Wanted Mode</string>
     <string name="notification_wanted_power_channel">Wanted Mode — проверка зарядного устройства</string>

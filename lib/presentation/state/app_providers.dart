@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -270,6 +271,9 @@ final Provider<GroupCallCoordinator> groupCallCoordinatorProvider = Provider<Gro
             .prepareMediaForGroupUpgrade(video: video),
     onDirectUpgradeComplete: (roomId) =>
         ref.read(callCoordinatorProvider).completeGroupUpgrade(roomId),
+    requestCallPermissions: ({required video}) =>
+        ref.read(callPlatformBridgeProvider)
+            .requestCallPermissions(video: video),
     onGroupCallHistoryEvent: (event) async {
       final repo = ref.read(chatRepositoryProvider);
       final chatRow = await repo.db.chatDao.byId(event.chatId);
@@ -569,7 +573,9 @@ final AutoDisposeFutureProviderFamily<List<Message>, String>
     chatMessagesProvider = FutureProvider.autoDispose
         .family<List<Message>, String>((ref, chatId) async {
       final repo = ref.watch(chatRepositoryProvider);
-      return repo.loadMessages(chatId);
+      return Platform.isAndroid
+          ? repo.loadRecentMessages(chatId)
+          : repo.loadMessages(chatId);
     });
 
 /// App-lock state — whether the user has passed biometric/PIN auth for

@@ -423,6 +423,13 @@ class CallCoordinator {
       throw StateError('Another call is already active');
     }
 
+    if (!await _platformBridge.requestCallPermissions(video: video)) {
+      throw StateError('Microphone and camera permission are required for this call');
+    }
+    // Full-screen call access is optional. Request it only after the user
+    // starts a call; ordinary call notifications remain available if denied.
+    await _platformBridge.requestFullScreenCallAccess();
+
     final callId = _generateCallId();
 
     _activeSession = CallSession(
@@ -787,6 +794,9 @@ class CallCoordinator {
         remote == null || remote.isEmpty) {
       return null;
     }
+    if (video && !await _platformBridge.requestCallPermissions(video: true)) {
+      throw StateError('Camera permission is required to upgrade to video');
+    }
     return _callService.prepareGroupUpgradeMedia(
       remoteNickname: remote,
       video: video,
@@ -874,6 +884,10 @@ class CallCoordinator {
     if (session == null || session.state != CallState.connected ||
         remote == null || remote.isEmpty) {
       throw StateError('Camera can only be switched during a connected call');
+    }
+
+    if (enabled && !await _platformBridge.requestCallPermissions(video: true)) {
+      throw StateError('Camera permission was denied');
     }
 
     try {
@@ -1485,6 +1499,11 @@ class CallCoordinator {
         _sessionController.add(_activeSession);
 
         try {
+          if (!await _platformBridge.requestCallPermissions(
+            video: action.kind == 'video',
+          )) {
+            throw StateError('Call permission was denied');
+          }
           await _callService.start(
             remoteNickname: remoteNickname,
             direction: CallDirection.incoming,
