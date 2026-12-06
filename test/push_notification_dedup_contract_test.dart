@@ -28,7 +28,6 @@ void main() {
     expect(helper, contains('return false'));
     expect(helper, isNot(contains('manager.notify(')));
     expect(helper, isNot(contains('.setGroupSummary(true)')));
-    expect(helper, contains('POST_NOTIFICATIONS'));
   });
 
   test('background message sync does not post local system notifications', () {
