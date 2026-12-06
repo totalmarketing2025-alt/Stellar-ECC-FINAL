@@ -150,7 +150,90 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  if (!window_handle_) return false;
+  ShowWindow(window_handle_, SW_SHOWMAXIMIZED);
+  return true;
+}
+
+bool Win32Window::SetFullScreen(bool enabled) {
+  if (!window_handle_) return false;
+  if (enabled == is_full_screen_) return true;
+
+  if (enabled) {
+    RECT window_rect{};
+    if (!GetWindowRect(window_handle_, &window_rect)) return false;
+
+    const HMONITOR monitor =
+        MonitorFromWindow(window_handle_, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO monitor_info{};
+    monitor_info.cbSize = sizeof(monitor_info);
+    if (!GetMonitorInfo(monitor, &monitor_info)) return false;
+
+    windowed_rect_ = window_rect;
+    windowed_style_ = GetWindowLongPtr(window_handle_, GWL_STYLE);
+    has_windowed_rect_ = true;
+
+    SetLastError(0);
+    const LONG_PTR previous_style = SetWindowLongPtr(
+        window_handle_, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+    if (previous_style == 0 && GetLastError() != 0) {
+      has_windowed_rect_ = false;
+      return false;
+    }
+
+    if (!SetWindowPos(
+            window_handle_, HWND_TOP, monitor_info.rcMonitor.left,
+            monitor_info.rcMonitor.top,
+            monitor_info.rcMonitor.right - monitor_info.rcMonitor.left,
+            monitor_info.rcMonitor.bottom - monitor_info.rcMonitor.top,
+            SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW)) {
+      SetWindowLongPtr(window_handle_, GWL_STYLE, windowed_style_);
+      SetWindowPos(window_handle_, nullptr, window_rect.left, window_rect.top,
+                   window_rect.right - window_rect.left,
+                   window_rect.bottom - window_rect.top,
+                   SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER);
+      has_windowed_rect_ = false;
+      return false;
+    }
+
+    is_full_screen_ = true;
+    return true;
+  }
+
+  if (!has_windowed_rect_) return false;
+  SetLastError(0);
+  const LONG_PTR previous_style =
+      SetWindowLongPtr(window_handle_, GWL_STYLE, windowed_style_);
+  if (previous_style == 0 && GetLastError() != 0) return false;
+
+  if (!SetWindowPos(
+          window_handle_, nullptr, windowed_rect_.left, windowed_rect_.top,
+          windowed_rect_.right - windowed_rect_.left,
+          windowed_rect_.bottom - windowed_rect_.top,
+          SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_SHOWWINDOW)) {
+    const HMONITOR monitor =
+        MonitorFromWindow(window_handle_, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO monitor_info{};
+    monitor_info.cbSize = sizeof(monitor_info);
+    if (GetMonitorInfo(monitor, &monitor_info)) {
+      SetWindowLongPtr(window_handle_, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+      SetWindowPos(
+          window_handle_, HWND_TOP, monitor_info.rcMonitor.left,
+          monitor_info.rcMonitor.top,
+          monitor_info.rcMonitor.right - monitor_info.rcMonitor.left,
+          monitor_info.rcMonitor.bottom - monitor_info.rcMonitor.top,
+          SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+    }
+    return false;
+  }
+
+  has_windowed_rect_ = false;
+  is_full_screen_ = false;
+  return true;
+}
+
+bool Win32Window::IsFullScreen() const {
+  return is_full_screen_;
 }
 
 // static
@@ -202,7 +285,7 @@ Win32Window::MessageHandler(HWND hwnd,
       const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
       const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
       const double scale_factor = dpi / 96.0;
-      min_max_info->ptMinTrackSize.x = Scale(900, scale_factor);
+      min_max_info->ptMinTrackSize.x = Scale(760, scale_factor);
       min_max_info->ptMinTrackSize.y = Scale(560, scale_factor);
       return 0;
     }
