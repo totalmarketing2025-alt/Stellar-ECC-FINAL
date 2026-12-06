@@ -141,7 +141,11 @@ class CallService {
       return null;
     }
     if (_localVideoEnabled != video) {
-      await setVideoEnabled(remoteNickname, video);
+      await _setVideoEnabled(
+        remoteNickname,
+        video,
+        renegotiateDirectPeer: false,
+      );
     }
     final audio = _localStream;
     if (audio == null || audio.getAudioTracks().isEmpty) return null;
@@ -1438,7 +1442,18 @@ class CallService {
   /// Both peers negotiate a video transceiver before connecting, even when
   /// the original call was voice-only. A signed media-state signal tells the
   /// other UI which stream should be visible.
-  Future<void> setVideoEnabled(String remoteNickname, bool enabled) async {
+  Future<void> setVideoEnabled(String remoteNickname, bool enabled) =>
+      _setVideoEnabled(
+        remoteNickname,
+        enabled,
+        renegotiateDirectPeer: true,
+      );
+
+  Future<void> _setVideoEnabled(
+    String remoteNickname,
+    bool enabled, {
+    required bool renegotiateDirectPeer,
+  }) async {
     if (_videoChangeInProgress) {
       throw StateError('Camera transition already in progress');
     }
@@ -1486,12 +1501,14 @@ class CallService {
         // The initial voice SDP was created without a camera track. Ask
         // the call initiator to renegotiate the existing bidirectional
         // video transceiver so the far end gets a live receiver track.
-        if (_isCallInitiator) {
-          await _createMediaNegotiationOffer(remoteNickname, generation);
-        } else {
-          await _sendSignal(remoteNickname, {
-            'type': 'media-negotiate-request',
-          });
+        if (renegotiateDirectPeer) {
+          if (_isCallInitiator) {
+            await _createMediaNegotiationOffer(remoteNickname, generation);
+          } else {
+            await _sendSignal(remoteNickname, {
+              'type': 'media-negotiate-request',
+            });
+          }
         }
       } else {
         _stopVideoQualityMonitor();

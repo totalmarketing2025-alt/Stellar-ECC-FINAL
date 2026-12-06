@@ -19,8 +19,11 @@ void main() {
   });
 
   test('camera activation renegotiates media before advertising video state', () {
-    final enable = service.indexOf('Future<void> setVideoEnabled(');
-    final disable = service.indexOf('Future<void> setSpeakerphone(', enable);
+    final enable = service.indexOf('Future<void> _setVideoEnabled(');
+    final disable = service.indexOf(
+      'Future<void> _createMediaNegotiationOffer(',
+      enable,
+    );
     expect(enable, greaterThanOrEqualTo(0));
     expect(disable, greaterThan(enable));
     final toggle = service.substring(enable, disable);
@@ -37,6 +40,17 @@ void main() {
     expect(service, contains("'type': 'media-answer'"));
     expect(service, contains("negotiationId != _pendingMediaNegotiationId"));
     expect(service, contains('answerReceived.future.timeout'));
+  });
+
+  test('group upgrade borrows camera without direct call renegotiation', () {
+    final groupUpgrade = service.indexOf('Future<CallGroupMedia?> prepareGroupUpgradeMedia(');
+    final fetchIce = service.indexOf('Future<Map<String, dynamic>> _fetchIceServers(', groupUpgrade);
+    expect(groupUpgrade, greaterThanOrEqualTo(0));
+    expect(fetchIce, greaterThan(groupUpgrade));
+    expect(
+      service.substring(groupUpgrade, fetchIce),
+      contains('renegotiateDirectPeer: false'),
+    );
   });
 
   test('media renegotiation types pass both relay and call-router allowlists', () {
