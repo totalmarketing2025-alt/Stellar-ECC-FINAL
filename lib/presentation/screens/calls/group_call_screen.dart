@@ -11,6 +11,7 @@ import '../../../core/theme/stellar_theme.dart';
 import '../../../l10n/stellar_translations.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../domain/models/group_call_room.dart';
+import '../../../core/calls/minimized_call.dart';
 import '../../state/app_providers.dart';
 import '../../widgets/call_control_dock.dart';
 import '../../widgets/stellar_avatar.dart';
@@ -46,6 +47,8 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
   @override
   void initState() {
     super.initState();
+    _speakerOn = ref.read(restoredCallSpeakerOnProvider) ?? true;
+    ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
     unawaited(_init());
   }
 
@@ -69,6 +72,7 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
         _room = room;
         _startedCall = true;
       });
+      _syncProximity();
     });
 
     final existing = coordinator.activeRoom;
@@ -81,6 +85,7 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
         _room = existing;
         _startedCall = true;
       });
+      _syncProximity();
       return;
     }
     if (widget.incoming) {
@@ -129,8 +134,39 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
   }
 
   Future<void> _endCall() async {
+    ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
     await _coordinator?.leaveRoom();
     if (mounted) _close();
+  }
+
+  bool get _canMinimize =>
+      _room != null &&
+      !_room!.isIncoming &&
+      _room!.phase == GroupCallPhase.connected;
+
+  Future<void> _syncProximity() async {
+    await ref.read(callPlatformBridgeProvider).setCallProximityEnabled(
+          _room?.phase == GroupCallPhase.connected && !_speakerOn,
+        );
+  }
+
+  void _minimizeCall() {
+    final room = _coordinator?.activeRoom ?? _room;
+    if (!_canMinimize || room == null || room.roomId.isEmpty) return;
+    final isVideo = room.video || room.localVideo ||
+        room.remoteVideo.values.any((enabled) => enabled);
+    ref.read(minimizedCallProvider.notifier).state = MinimizedCall(
+      kind: isVideo
+          ? MinimizedCallKind.groupVideo
+          : MinimizedCallKind.groupVoice,
+      chatId: room.chatId,
+      callId: room.roomId,
+      title: stellarText(context, 'Group call'),
+      speakerOn: _speakerOn,
+    );
+    unawaited(ref.read(callPlatformBridgeProvider)
+        .setCallProximityEnabled(false));
+    context.go('/chat/${Uri.encodeComponent(room.chatId)}');
   }
 
   Future<void> _toggleVideo() async {
@@ -159,10 +195,16 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
   void dispose() {
     _subscription?.cancel();
     final coordinator = _coordinator;
+    final activeRoom = coordinator?.activeRoom;
     coordinator?.detachLocalRenderer(_localRenderer);
-    if (coordinator?.activeRoom?.chatId == widget.chatId) {
-      unawaited(coordinator!.leaveRoom());
+    if (activeRoom?.chatId == widget.chatId) {
+      if (ref.read(minimizedCallProvider)?.callId !=
+          activeRoom?.roomId) {
+        unawaited(coordinator!.leaveRoom());
+      }
     }
+    unawaited(ref.read(callPlatformBridgeProvider)
+        .setCallProximityEnabled(false));
     _localRenderer.dispose();
     super.dispose();
   }
@@ -179,7 +221,12 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
         : room.isIncoming
             ? room.video
             : room.localVideo || room.remoteVideo.values.any((enabled) => enabled);
-    return Scaffold(
+    return PopScope(
+      canPop: !_canMinimize,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _canMinimize) _minimizeCall();
+      },
+      child: Scaffold(
       backgroundColor: StellarColors.bgPrimary,
       appBar: AppBar(
         title: Text(showingVideo ? l10n.groupVideoCall : l10n.groupVoiceCall),
@@ -189,6 +236,12 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
           onPressed: _endCall,
         ),
         actions: [
+          if (_canMinimize)
+            IconButton(
+              tooltip: stellarText(context, 'Minimize call'),
+              onPressed: _minimizeCall,
+              icon: const Icon(Icons.keyboard_arrow_down),
+            ),
           if (room != null) Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Center(child: Text(
@@ -289,6 +342,7 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
                     final next = !_speakerOn;
                     await _coordinator?.setSpeakerphone(next);
                     if (mounted) setState(() => _speakerOn = next);
+                    await _syncProximity();
                   },
                   onToggleCamera: _toggleVideo,
                   onFlipCamera: () async {
@@ -306,6 +360,7 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
             ],
           )),
         ],
+      ),
       ),
     );
   }

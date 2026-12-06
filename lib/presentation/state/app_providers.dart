@@ -20,6 +20,7 @@ import '../../core/moderation/moderation_admin_client.dart';
 import '../../core/calls/call_signal_router.dart';
 import '../../core/calls/call_coordinator.dart';
 import '../../core/calls/call_platform_bridge.dart';
+import '../../core/calls/minimized_call.dart';
 import '../../core/calls/call_service.dart';
 import '../../core/calls/group_call_coordinator.dart';
 import '../../data/repositories/chat_repository.dart';
@@ -42,6 +43,10 @@ class AttachmentUploadProgress {
 
 final attachmentUploadProgressProvider =
     StateProvider<Map<String, AttachmentUploadProgress>>((ref) => {});
+
+/// Call UI may be minimized while the shared call coordinator keeps media alive.
+final minimizedCallProvider = StateProvider<MinimizedCall?>((ref) => null);
+final restoredCallSpeakerOnProvider = StateProvider<bool?>((ref) => null);
 
 final platformKeyStoreProvider = Provider<PlatformKeyStore>(
   (ref) => PlatformKeyStore(),

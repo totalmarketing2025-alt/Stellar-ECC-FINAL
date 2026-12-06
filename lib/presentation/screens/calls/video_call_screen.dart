@@ -10,6 +10,7 @@ import '../../../l10n/stellar_translations.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../core/calls/call_coordinator.dart';
 import '../../../domain/models/call_session.dart';
+import '../../../core/calls/minimized_call.dart';
 import '../../state/app_providers.dart';
 import '../../widgets/call_control_dock.dart';
 import 'add_participant_to_call_dialog.dart';
@@ -46,6 +47,8 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
   @override
   void initState() {
     super.initState();
+    _speakerOn = ref.read(restoredCallSpeakerOnProvider) ?? true;
+    ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
     _initCall();
   }
 
@@ -63,9 +66,11 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     _callCoordinator = coordinator;
 
     final active = coordinator.activeSession;
-    if (active != null &&
+    final hasExistingSession = active != null &&
         active.chatId == widget.chatId &&
-        active.kind == CallKind.video) {
+        active.kind == CallKind.video &&
+        active.state != CallState.ended && active.state != CallState.failed;
+    if (hasExistingSession) {
       _session = active;
     }
 
@@ -84,6 +89,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
       setState(() {
         _session = session;
       });
+      _syncProximity();
 
       if (session.state == CallState.ended ||
           session.state == CallState.failed) {
@@ -101,8 +107,9 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
       local: _localRenderer,
       remote: _remoteRenderer,
     );
+    _syncProximity();
 
-    if (widget.incoming) {
+    if (widget.incoming || hasExistingSession) {
       return;
     }
 
@@ -142,6 +149,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     if (_closingCallScreen || !mounted) return;
 
     _closingCallScreen = true;
+    ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -154,6 +162,29 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
         context.go('/chat/${Uri.encodeComponent(widget.chatId)}');
       }
     });
+  }
+
+  bool get _canMinimize => _session?.state == CallState.connected;
+
+  Future<void> _syncProximity() async {
+    await ref.read(callPlatformBridgeProvider).setCallProximityEnabled(
+          _session?.state == CallState.connected && !_speakerOn,
+        );
+  }
+
+  void _minimizeCall() {
+    final session = _callCoordinator?.activeSession ?? _session;
+    if (!_canMinimize || session == null || session.callId.isEmpty) return;
+    ref.read(minimizedCallProvider.notifier).state = MinimizedCall(
+      kind: MinimizedCallKind.video,
+      chatId: session.chatId,
+      callId: session.callId,
+      title: session.remoteNickname ?? widget.chatId,
+      speakerOn: _speakerOn,
+    );
+    unawaited(ref.read(callPlatformBridgeProvider)
+        .setCallProximityEnabled(false));
+    context.go('/chat/${Uri.encodeComponent(session.chatId)}');
   }
 
   Future<void> _toggleVideo() async {
@@ -187,12 +218,20 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
         ref.read(groupCallCoordinatorProvider).isDirectUpgradeInProgress;
     if (coordinator != null &&
         session != null &&
-        !upgradingToGroup &&
         session.chatId == widget.chatId &&
         session.kind == CallKind.video) {
-      unawaited(coordinator.endActiveCall());
+      if (!upgradingToGroup &&
+          ref.read(minimizedCallProvider)?.callId != session.callId) {
+        unawaited(coordinator.endActiveCall());
+      }
+      coordinator.detachRenderers(
+        local: _localRenderer,
+        remote: _remoteRenderer,
+      );
     }
 
+    unawaited(ref.read(callPlatformBridgeProvider)
+        .setCallProximityEnabled(false));
     _localRenderer.dispose();
     _remoteRenderer.dispose();
     super.dispose();
@@ -268,7 +307,12 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    return Scaffold(
+    return PopScope(
+      canPop: !_canMinimize,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _canMinimize) _minimizeCall();
+      },
+      child: Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         children: [
@@ -304,6 +348,14 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
             child: SafeArea(
               child: Row(
                 children: [
+                  if (_canMinimize)
+                    IconButton(
+                      tooltip: stellarText(context, 'Minimize call'),
+                      onPressed: _minimizeCall,
+                      icon: const Icon(Icons.keyboard_arrow_down),
+                      color: Colors.white,
+                      visualDensity: VisualDensity.compact,
+                    ),
                   const Icon(
                     Icons.lock,
                     size: 14,
@@ -381,10 +433,11 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
                       setState(() => _muted = !_muted);
                       _callCoordinator?.toggleMute(_muted);
                     },
-                    onToggleSpeaker: () {
+                    onToggleSpeaker: () async {
                       final next = !_speakerOn;
                       setState(() => _speakerOn = next);
-                      _callCoordinator?.setSpeakerphone(next);
+                      await _callCoordinator?.setSpeakerphone(next);
+                      unawaited(_syncProximity());
                     },
                     onToggleCamera: _toggleVideo,
                     onFlipCamera: () async {
@@ -416,6 +469,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

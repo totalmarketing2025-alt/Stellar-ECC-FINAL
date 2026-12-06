@@ -100,6 +100,13 @@ class CallCoordinator {
     _callService.onRemoteVideoChanged = _handleRemoteVideoChanged;
   }
 
+  void detachRenderers({
+    RTCVideoRenderer? local,
+    RTCVideoRenderer? remote,
+  }) {
+    _callService.detachRenderers(local: local, remote: remote);
+  }
+
   void _handleRemoteVideoChanged(bool enabled) {
     final session = _activeSession;
     if (session == null ||

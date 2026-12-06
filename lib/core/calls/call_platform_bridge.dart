@@ -82,6 +82,25 @@ class CallPlatformBridge {
   }
 
   static const MethodChannel _channel = MethodChannel('ecc.stellar.app/calls');
+  static const MethodChannel _proximityChannel =
+      MethodChannel('ecc.stellar.app/proximity');
+
+  /// Requests Android to blank the display while an active call is at the ear.
+  /// Unsupported platforms/devices safely return false.
+  Future<bool> setCallProximityEnabled(bool enabled) async {
+    try {
+      return await _proximityChannel.invokeMethod<bool>(
+            'setEnabled',
+            <String, dynamic>{'enabled': enabled},
+          ) ??
+          false;
+    } on PlatformException catch (error) {
+      print('CALL_PROXIMITY_UPDATE_FAILED: ${error.code}');
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
 
   late final StreamController<CallPlatformAction> _controller =
       StreamController<CallPlatformAction>.broadcast(

@@ -171,6 +171,20 @@ class CallService {
     }
   }
 
+  void detachRenderers({
+    RTCVideoRenderer? local,
+    RTCVideoRenderer? remote,
+  }) {
+    if (local != null && identical(localRenderer, local)) {
+      local.srcObject = null;
+      localRenderer = null;
+    }
+    if (remote != null && identical(remoteRenderer, remote)) {
+      remote.srcObject = null;
+      remoteRenderer = null;
+    }
+  }
+
   Future<Map<String, dynamic>> _fetchIceServers({
     required String localNickname,
   }) async {
