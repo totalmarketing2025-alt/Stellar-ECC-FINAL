@@ -32,6 +32,8 @@ class PlatformKeyStore {
   static const _pinHashAlias = 'stellar_ecc.app_pin_hash';
   static const _pinSaltAlias = 'stellar_ecc.app_pin_salt';
   static const _pinFailedAttemptsAlias = 'stellar_ecc.pin_failed_attempts';
+  static const accountDeletionWipeMarkerKey =
+      'stellar_ecc.account_deletion_wipe_pending';
 
   // Stores the user's Wanted Mode wipe preference separately from key material.
   static const wantedModeWipeEnabledKey =
@@ -194,6 +196,35 @@ class PlatformKeyStore {
   }
 
   Future<void> wipeAll() => _storage.deleteAll();
+
+  Future<bool> hasPendingAccountDeletionWipe() async =>
+      await _storage.read(key: accountDeletionWipeMarkerKey) == '1';
+
+  Future<void> markAccountDeletionWipePending() =>
+      _storage.write(key: accountDeletionWipeMarkerKey, value: '1');
+
+  Future<void> wipeAllExceptAccountDeletionMarker() async {
+    final entries = await _storage.readAll();
+    for (final key in entries.keys) {
+      if (key != accountDeletionWipeMarkerKey) {
+        await _storage.delete(key: key);
+      }
+    }
+  }
+
+  Future<void> clearAccountDeletionWipeMarker() =>
+      _storage.delete(key: accountDeletionWipeMarkerKey);
+
+  /// Used after local rows and media have been cleared. The deletion marker
+  /// remains available until all other secrets have been removed.
+  Future<void> wipeAllExceptDatabaseKeyAndAccountDeletionMarker() async {
+    final entries = await _storage.readAll();
+    for (final key in entries.keys) {
+      if (key != _dbKeyAlias && key != accountDeletionWipeMarkerKey) {
+        await _storage.delete(key: key);
+      }
+    }
+  }
 
   Uint8List _generateRandomKey(int length) {
     final bytes = Uint8List(length);

@@ -532,6 +532,13 @@ const RELAY_AUTH_TTL_MS = 60 * 1000;
 const MODERATION_AUTH_TTL_MS = 60 * 1000;
 // Admin login sessions last 8 hours; challenges remain short-lived.
 const MODERATION_ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+function accountDeletionSecretValid(env, request) {
+  const secret = env.ACCOUNT_DELETION_SECRET;
+  return typeof secret === "string" && secret.length >= 32 &&
+    secret !== env.RELAY_SHARED_SECRET &&
+    secret !== env.GUARD_MODERATOR_ACTION_SECRET &&
+    request.headers.get("Authorization") === `Bearer ${secret}`;
+}
 
 function createRelayChallenge() {
   const bytes = crypto.getRandomValues(
@@ -1867,6 +1874,40 @@ export class RelayRoom {
 
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path === "/v1/internal/account-delete" && request.method === "POST") {
+      if (!accountDeletionSecretValid(this.env, request)) {
+        return Response.json({ error: "Unauthorized" }, { status: 401 });
+      }
+      let body;
+      try { body = await request.json(); } catch (_) {
+        return Response.json({ error: "Invalid JSON" }, { status: 400 });
+      }
+      const nickname = String(body?.nickname || "").trim().toLowerCase();
+      const requestId = body?.requestId;
+      if (!validRelayPeer(nickname) || typeof requestId !== "string" ||
+          !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(requestId)) {
+        return Response.json({ error: "Invalid account deletion" }, { status: 400 });
+      }
+      this.ctx.storage.sql.exec(
+        `DELETE FROM relay_queue_chunks WHERE delivery_id IN
+         (SELECT id FROM relay_queue WHERE recipient = ? OR sender = ?)`,
+        nickname, nickname,
+      );
+      this.ctx.storage.sql.exec(
+        `DELETE FROM relay_queue WHERE recipient = ? OR sender = ?`,
+        nickname, nickname,
+      );
+      this.ctx.storage.sql.exec(
+        `DELETE FROM relay_send_receipts WHERE recipient = ? OR sender = ?`,
+        nickname, nickname,
+      );
+      for (const ws of this.ctx.getWebSockets()) {
+        if (ws.deserializeAttachment()?.peer === nickname) {
+          try { ws.close(1008, "Account deleted"); } catch (_) {}
+        }
+      }
+      return Response.json({ ok: true, requestId });
+    }
     if (path === "/v1/internal/guard-revoke" && request.method === "POST") {
       const secret = this.env.GUARD_MODERATOR_ACTION_SECRET;
       if (typeof secret !== "string" || secret.length < 32 ||
@@ -3611,8 +3652,81 @@ export class ModerationRoom {
     return Response.json({ ok: true });
   }
 
+  async deleteAccountData(request) {
+    if (!accountDeletionSecretValid(this.env, request)) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    let body;
+    try { body = await request.json(); } catch (_) {
+      return Response.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+    const nickname = String(body?.nickname || "").trim().toLowerCase();
+    const requestId = body?.requestId;
+    if (!validRelayPeer(nickname) || typeof requestId !== "string" ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(requestId)) {
+      return Response.json({ error: "Invalid account deletion" }, { status: 400 });
+    }
+
+    const ownedStories = this.ctx.storage.sql.exec(
+      `SELECT story_id FROM stellar_stories WHERE owner = ?`, nickname,
+    ).toArray();
+    const messages = this.ctx.storage.sql.exec(
+      `SELECT message_id FROM moderation_messages
+       WHERE sender = ? OR recipient = ?`, nickname, nickname,
+    ).toArray();
+    try {
+      for (const row of ownedStories) {
+        if (typeof row.story_id === "string") {
+          await this.env.MODERATION_ATTACHMENTS.delete(`stories/${row.story_id}/media`);
+        }
+      }
+      for (const row of messages) {
+        if (typeof row.message_id === "string") {
+          await this.env.MODERATION_ATTACHMENTS.delete(`messages/${row.message_id}/attachment`);
+        }
+      }
+    } catch (_) {
+      return Response.json({ error: "Account media cleanup is still pending" }, { status: 503 });
+    }
+
+    this.ctx.storage.sql.exec(
+      `DELETE FROM stellar_story_audience WHERE nickname = ?`, nickname,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM stellar_story_reactions WHERE nickname = ?`, nickname,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM stellar_story_audience WHERE story_id IN
+       (SELECT story_id FROM stellar_stories WHERE owner = ?)`, nickname,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM stellar_story_reactions WHERE story_id IN
+       (SELECT story_id FROM stellar_stories WHERE owner = ?)`, nickname,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM stellar_stories WHERE owner = ?`, nickname,
+    );
+    this.ctx.storage.sql.exec(
+      `DELETE FROM moderation_messages WHERE sender = ? OR recipient = ?`,
+      nickname, nickname,
+    );
+    // The submitter's reports are removed. Reports naming this account as
+    // their target are retained for abuse-prevention and safety review.
+    this.ctx.storage.sql.exec(
+      `DELETE FROM moderation_reports WHERE reporter = ?`, nickname,
+    );
+    return Response.json({ ok: true, requestId });
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
+
+    if (url.pathname === "/v1/internal/account-delete") {
+      if (request.method !== "POST") {
+        return new Response("Method Not Allowed", { status: 405, headers: { Allow: "POST" } });
+      }
+      return this.deleteAccountData(request);
+    }
 
     if (url.pathname === "/v1/stories") {
       if (request.method === "POST") return this.createStory(request);
@@ -5642,6 +5756,49 @@ export default {
           FCM_PRIVATE_KEY: Boolean(env.FCM_PRIVATE_KEY),
         },
       });
+    }
+
+    if (url.pathname === "/v1/internal/account-delete") {
+      if (request.method !== "POST") {
+        return Response.json({ error: "Method Not Allowed" }, { status: 405 });
+      }
+      if (!accountDeletionSecretValid(env, request)) {
+        return Response.json({ error: "Unauthorized" }, { status: 401 });
+      }
+      let body;
+      try { body = await request.json(); } catch (_) {
+        return Response.json({ error: "Invalid JSON" }, { status: 400 });
+      }
+      const nickname = String(body?.nickname || "").trim().toLowerCase();
+      const requestId = body?.requestId;
+      if (!validRelayPeer(nickname) || typeof requestId !== "string" ||
+          !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(requestId)) {
+        return Response.json({ error: "Invalid account deletion" }, { status: 400 });
+      }
+      if (!env.RELAY || !env.MODERATION) {
+        return Response.json({ error: "Account cleanup service unavailable" }, { status: 503 });
+      }
+      const headers = {
+        Authorization: request.headers.get("Authorization"),
+        "Content-Type": "application/json",
+      };
+      const relayRoom = env.RELAY.get(env.RELAY.idFromName("global"));
+      const relayResult = await relayRoom.fetch(new Request(
+        "https://relay.internal/v1/internal/account-delete",
+        { method: "POST", headers, body: JSON.stringify({ nickname, requestId }) },
+      ));
+      if (!relayResult.ok) {
+        return Response.json({ error: "Relay cleanup is still pending" }, { status: 503 });
+      }
+      const moderationRoom = env.MODERATION.get(env.MODERATION.idFromName("global"));
+      const moderationResult = await moderationRoom.fetch(new Request(
+        "https://moderation.internal/v1/internal/account-delete",
+        { method: "POST", headers, body: JSON.stringify({ nickname, requestId }) },
+      ));
+      if (!moderationResult.ok) {
+        return Response.json({ error: "Moderation cleanup is still pending" }, { status: 503 });
+      }
+      return Response.json({ ok: true, requestId });
     }
 
     // Authenticated Directory-to-Relay automation. The secret never reaches

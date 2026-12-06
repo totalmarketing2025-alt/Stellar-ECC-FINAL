@@ -34,6 +34,13 @@ const GUARD_AUDIT_GENESIS_HASH = "0".repeat(64);
 const GUARD_AUDIT_MAX_EVENTS = 128;
 const GUARD_REVIEW_MAX_PAGE = 50;
 const GUARD_ACCOUNT_CHALLENGE_TTL_MS = 2 * 60 * 1000;
+const ACCOUNT_DELETE_CHALLENGE_TTL_MS = 2 * 60 * 1000;
+const ACCOUNT_DELETE_CHALLENGE_WINDOW_MS = 5 * 60 * 1000;
+const ACCOUNT_DELETE_CHALLENGE_WINDOW_MAX = 6;
+const ACCOUNT_DELETE_WEB_CODE_TTL_MS = 15 * 60 * 1000;
+const ACCOUNT_DELETE_WEB_CODE_MAX_ATTEMPTS = 5;
+const ACCOUNT_DELETE_REQUEST_ID_PATTERN =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
 function guardAccountAuthMessage(body) {
   return JSON.stringify([
@@ -48,6 +55,66 @@ function guardRevocationKey(nickname) {
 
 function guardAccountChallengeKey(nickname, deviceId, registrationId) {
   return `guard-account-challenge:${nickname}:${deviceId}:${registrationId}`;
+}
+
+function accountDeletionChallengeKey(nickname, action, deviceId, registrationId) {
+  return `account-delete-challenge:${nickname}:${action}:${deviceId}:${registrationId}`;
+}
+
+function accountDeletionChallengeRateKey(nickname, action, deviceId, registrationId) {
+  return `account-delete-challenge-rate:${nickname}:${action}:${deviceId}:${registrationId}`;
+}
+
+function accountDeletionAuthMessage(body) {
+  return JSON.stringify([
+    "stellar-account-deletion-v1", body.action, body.nickname,
+    body.deviceId, body.registrationId, body.challenge,
+    body.requestId, body.value,
+  ]);
+}
+
+function accountDeletionKey(nickname) {
+  return `account-deletion:${nickname}`;
+}
+
+function accountDeletedKey(identityHash) {
+  return `account-deleted-identity:${identityHash}`;
+}
+
+async function sha256Hex(value) {
+  const digest = new Uint8Array(await crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(value),
+  ));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function accountDeletionCodeVerifier(secret, clientHash) {
+  const key = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+  );
+  const digest = new Uint8Array(await crypto.subtle.sign(
+    "HMAC", key, new TextEncoder().encode(clientHash),
+  ));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function constantTimeStringEqual(left, right) {
+  if (typeof left !== "string" || typeof right !== "string" ||
+      left.length !== right.length) return false;
+  let difference = 0;
+  for (let i = 0; i < left.length; i++) {
+    difference |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  }
+  return difference === 0;
+}
+
+function validAccountDeletionSecret(env, request) {
+  const secret = env.ACCOUNT_DELETION_SECRET;
+  return typeof secret === "string" && secret.length >= 32 &&
+    secret !== env.RELAY_SHARED_SECRET &&
+    secret !== env.GUARD_MODERATOR_ACTION_SECRET &&
+    request.headers.get("Authorization") === `Bearer ${secret}`;
 }
 
 function guardModeratorSecretValid(env, request) {
@@ -929,8 +996,384 @@ export class DirectoryStore {
     this.env = env;
   }
 
+  async scheduleAccountDeletionExpiry() {
+    const webRequests = await this.ctx.storage.list({ prefix: "account-delete-web:" });
+    const challenges = await this.ctx.storage.list({ prefix: "account-delete-challenge:" });
+    const challengeLimits = await this.ctx.storage.list({
+      prefix: "account-delete-challenge-rate:",
+    });
+    let nextExpiry = null;
+    for (const [key, value] of [...webRequests, ...challenges, ...challengeLimits]) {
+      if (!Number.isInteger(value?.expiresAt) || value.expiresAt <= Date.now()) {
+        await this.ctx.storage.delete(key);
+      } else if (nextExpiry == null || value.expiresAt < nextExpiry) {
+        nextExpiry = value.expiresAt;
+      }
+    }
+    if (nextExpiry == null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(nextExpiry);
+  }
+
+  async alarm() {
+    await this.scheduleAccountDeletionExpiry();
+  }
+
+  async isAccountDeletionPending(nickname) {
+    const request = await this.ctx.storage.get(accountDeletionKey(nickname));
+    return request?.state === "pending";
+  }
+
+  async completeAccountDeletion({
+    nickname, requestId, identityKey, deviceId, registrationId,
+  }) {
+    const identityHash = await sha256Hex(identityKey);
+    const tombstoneKey = accountDeletedKey(identityHash);
+    const existingTombstone = await this.ctx.storage.get(tombstoneKey);
+    if (existingTombstone?.identityHash === identityHash) {
+      return { status: "completed", requestId };
+    }
+
+    const userKey = `user:${nickname}`;
+    const liveUser = await this.ctx.storage.get(userKey);
+    if (!liveUser?.bundle || liveUser.bundle.identityKey !== identityKey ||
+        liveUser.bundle.deviceId !== deviceId ||
+        Number(liveUser.bundle.registrationId) !== registrationId) {
+      return { error: "Account identity unavailable", status: 409 };
+    }
+
+    const deletionKey = accountDeletionKey(nickname);
+    await this.ctx.storage.transaction(async (txn) => {
+      const current = await txn.get(userKey);
+      if (!current?.bundle || current.bundle.identityKey !== identityKey ||
+          current.bundle.deviceId !== deviceId ||
+          Number(current.bundle.registrationId) !== registrationId) {
+        throw new Error("Account identity changed during deletion");
+      }
+      const previous = await txn.get(deletionKey);
+      if (previous?.state === "completed") return;
+      if (previous?.identityHash && previous.identityHash !== identityHash) {
+        throw new Error("A different identity already has a deletion in progress");
+      }
+      await txn.put(deletionKey, {
+        state: "pending",
+        requestId,
+        nickname,
+        identityKey,
+        identityHash,
+        deviceId,
+        registrationId,
+        requestedAt: previous?.requestedAt || Date.now(),
+      });
+    });
+
+    const secret = this.env.ACCOUNT_DELETION_SECRET;
+    const relay = this.env.ACCOUNT_DELETION_RELAY;
+    if (typeof secret !== "string" || secret.length < 32 || !relay) {
+      return { error: "Account deletion service is not configured", status: 503 };
+    }
+
+    let relayResponse;
+    try {
+      relayResponse = await relay.fetch(new Request(
+        "https://relay.internal/v1/internal/account-delete",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${secret}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ nickname, requestId }),
+        },
+      ));
+    } catch (_) {
+      return { error: "Account data cleanup is still pending", status: 503 };
+    }
+    if (!relayResponse.ok) {
+      return { error: "Account data cleanup is still pending", status: 503 };
+    }
+
+    const now = Date.now();
+    await this.ctx.storage.transaction(async (txn) => {
+      const current = await txn.get(userKey);
+      const pending = await txn.get(deletionKey);
+      if (!current?.bundle || current.bundle.identityKey !== identityKey ||
+          !pending || pending.identityHash !== identityHash) {
+        throw new Error("Account identity changed before deletion completed");
+      }
+      if (typeof current.guardCode === "string") {
+        const indexKey = guardCodeIndexKey(current.guardCode);
+        if (await txn.get(indexKey) === nickname) await txn.delete(indexKey);
+      }
+      await txn.delete(userKey);
+      await txn.delete(profilePhotoStorageKey(nickname));
+      await txn.put(tombstoneKey, {
+        identityHash,
+      });
+      await txn.delete(deletionKey);
+      await txn.delete(`account-delete-web:${requestId}`);
+    });
+    await this.scheduleAccountDeletionExpiry();
+    return { status: "completed", requestId, deletedAt: now };
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
+
+    if (request.method === "POST" &&
+        url.pathname === "/v1/account-deletion/challenge") {
+      let body;
+      try { body = await request.json(); } catch (_) {
+        return json({ error: "Invalid JSON" }, 400);
+      }
+      const nickname = normalizeNickname(body?.nickname);
+      const { action, deviceId, registrationId, identityKey } = body || {};
+      if (!validNickname(nickname) ||
+          !["delete", "web-code", "status"].includes(action) ||
+          !Number.isInteger(deviceId) || deviceId < 1 || deviceId > 0x7fffffff ||
+          !Number.isInteger(registrationId) || registrationId < 1 ||
+          registrationId > 0x7fffffff || !validSignalPublicKey(identityKey)) {
+        return json({ error: "Invalid account-deletion challenge request" }, 400);
+      }
+      if (action !== "status" &&
+          (typeof this.env.ACCOUNT_DELETION_SECRET !== "string" ||
+           this.env.ACCOUNT_DELETION_SECRET.length < 32 ||
+           !this.env.ACCOUNT_DELETION_RELAY)) {
+        return json({ error: "Account deletion is not yet available" }, 503);
+      }
+      const user = await this.ctx.storage.get(`user:${nickname}`);
+      const pending = await this.ctx.storage.get(accountDeletionKey(nickname));
+      const identityHash = await sha256Hex(identityKey);
+      const tombstone = await this.ctx.storage.get(accountDeletedKey(identityHash));
+      const liveMatch = guardDeviceMatches(user, deviceId, registrationId) &&
+        user.bundle.identityKey === identityKey;
+      const pendingMatch = pending?.identityKey === identityKey &&
+        pending.deviceId === deviceId && pending.registrationId === registrationId;
+      const deletedMatch = action === "status" &&
+        identityHash === tombstone?.identityHash;
+      if (!liveMatch && !pendingMatch && !deletedMatch) {
+        return json({ error: "Account identity unavailable" }, 404);
+      }
+      if (action !== "status" && (!user || pending?.state === "completed")) {
+        return json({ error: "Account is no longer active" }, 410);
+      }
+      const challengeKey = accountDeletionChallengeKey(
+        nickname, action, deviceId, registrationId,
+      );
+      const rateKey = accountDeletionChallengeRateKey(
+        nickname, action, deviceId, registrationId,
+      );
+      const issued = await this.ctx.storage.transaction(async (txn) => {
+        const now = Date.now();
+        const current = await txn.get(rateKey);
+        if (current?.expiresAt > now &&
+            current.count >= ACCOUNT_DELETE_CHALLENGE_WINDOW_MAX) {
+          return { limited: true };
+        }
+        const rate = current?.expiresAt > now
+          ? { count: current.count + 1, expiresAt: current.expiresAt }
+          : { count: 1, expiresAt: now + ACCOUNT_DELETE_CHALLENGE_WINDOW_MS };
+        const challenge = createPushChallenge();
+        const expiresAt = now + ACCOUNT_DELETE_CHALLENGE_TTL_MS;
+        const salt = action === "web-code" ? createPushChallenge() : null;
+        await txn.put(rateKey, rate);
+        await txn.put(challengeKey, { challenge, expiresAt, action, identityHash, salt });
+        return { challenge, expiresAt, salt };
+      });
+      if (issued.limited) {
+        return json({ error: "Too many account checks. Try again shortly." }, 429);
+      }
+      await this.scheduleAccountDeletionExpiry();
+      return json({
+        challenge: issued.challenge,
+        expiresAt: issued.expiresAt,
+        ...(issued.salt ? { salt: issued.salt } : {}),
+      });
+    }
+
+    if (request.method === "POST" &&
+        url.pathname === "/v1/account-deletion/proof") {
+      let body;
+      try { body = await request.json(); } catch (_) {
+        return json({ error: "Invalid JSON" }, 400);
+      }
+      const nickname = normalizeNickname(body?.nickname);
+      const { action, deviceId, registrationId, identityKey, challenge,
+        requestId, value, signature } = body || {};
+      if (!validNickname(nickname) ||
+          !["delete", "web-code", "status"].includes(action) ||
+          !Number.isInteger(deviceId) || deviceId < 1 || deviceId > 0x7fffffff ||
+          !Number.isInteger(registrationId) || registrationId < 1 ||
+          registrationId > 0x7fffffff || !validSignalPublicKey(identityKey) ||
+          typeof challenge !== "string" || challenge.length > 128 ||
+          typeof requestId !== "string" || requestId.length > 64 ||
+          typeof value !== "string" || value.length > 128 ||
+          !validSignalSignature(signature)) {
+        return json({ error: "Invalid account-deletion proof" }, 400);
+      }
+      if ((action === "delete" || action === "web-code") &&
+          !ACCOUNT_DELETE_REQUEST_ID_PATTERN.test(requestId)) {
+        return json({ error: "Invalid deletion request ID" }, 400);
+      }
+      if (action === "web-code" && !/^[a-f0-9]{64}$/.test(value)) {
+        return json({ error: "Invalid one-time code proof" }, 400);
+      }
+      if (action !== "web-code" && value !== "") {
+        return json({ error: "Invalid account-deletion proof value" }, 400);
+      }
+      const key = accountDeletionChallengeKey(nickname, action, deviceId, registrationId);
+      const stored = await this.ctx.storage.get(key);
+      if (!stored || stored.challenge !== challenge || stored.action !== action ||
+          stored.expiresAt <= Date.now() ||
+          stored.identityHash !== await sha256Hex(identityKey)) {
+        return json({ error: "Invalid or expired account-deletion proof" }, 401);
+      }
+      const user = await this.ctx.storage.get(`user:${nickname}`);
+      const pending = await this.ctx.storage.get(accountDeletionKey(nickname));
+      const tombstone = await this.ctx.storage.get(accountDeletedKey(stored?.identityHash));
+      const liveMatch = guardDeviceMatches(user, deviceId, registrationId) &&
+        user.bundle.identityKey === identityKey;
+      const pendingMatch = pending?.identityKey === identityKey &&
+        pending.deviceId === deviceId && pending.registrationId === registrationId;
+      const deletedMatch = tombstone?.identityHash === stored.identityHash;
+      const verified = (liveMatch || pendingMatch ||
+        (action === "status" && deletedMatch)) &&
+        await verifySignalIdentitySignature({
+          identityKey,
+          message: accountDeletionAuthMessage({
+            action, nickname, deviceId, registrationId, challenge, requestId, value,
+          }),
+          signature,
+        });
+      if (!verified) return json({ error: "Invalid account-deletion signature" }, 401);
+
+      const challengeConsumed = await this.ctx.storage.transaction(async (txn) => {
+        const current = await txn.get(key);
+        if (!current || current.challenge !== challenge ||
+            current.expiresAt <= Date.now() ||
+            current.identityHash !== stored.identityHash) return false;
+        await txn.delete(key);
+        return true;
+      });
+      if (!challengeConsumed) {
+        return json({ error: "Account-deletion proof was already used" }, 409);
+      }
+
+      if (action === "status") {
+        return json({ status: deletedMatch ? "deleted" : pendingMatch ? "pending" : "active" });
+      }
+      if (action === "web-code") {
+        if (!stored.salt) return json({ error: "Missing one-time code salt" }, 409);
+        const existing = await this.ctx.storage.get(`account-delete-web:${requestId}`);
+        if (existing && existing.expiresAt > Date.now()) {
+          return json({ error: "Request ID already used" }, 409);
+        }
+        const expiresAt = Date.now() + ACCOUNT_DELETE_WEB_CODE_TTL_MS;
+        await this.ctx.storage.put(`account-delete-web:${requestId}`, {
+          nickname,
+          identityKey,
+          identityHash: stored.identityHash,
+          deviceId,
+          registrationId,
+          codeVerifier: await accountDeletionCodeVerifier(
+            this.env.ACCOUNT_DELETION_SECRET, value,
+          ),
+          salt: stored.salt,
+          attempts: 0,
+          createdAt: Date.now(),
+          expiresAt,
+        });
+        await this.scheduleAccountDeletionExpiry();
+        return json({ status: "code-issued", requestId, expiresAt });
+      }
+      const result = await this.completeAccountDeletion({
+        nickname, requestId, identityKey, deviceId, registrationId,
+      });
+      if (result.error) return json({ error: result.error }, result.status);
+      return json(result);
+    }
+
+    if (request.method === "POST" &&
+        url.pathname === "/v1/account-deletion/web-complete") {
+      if (typeof this.env.ACCOUNT_DELETION_SECRET !== "string" ||
+          this.env.ACCOUNT_DELETION_SECRET.length < 32) {
+        return json({ error: "Account deletion is not yet available" }, 503);
+      }
+      let body;
+      try { body = await request.json(); } catch (_) {
+        return json({ error: "Invalid JSON" }, 400);
+      }
+      const requestId = body?.requestId;
+      const code = body?.code;
+      if (typeof requestId !== "string" ||
+          !ACCOUNT_DELETE_REQUEST_ID_PATTERN.test(requestId) ||
+          typeof code !== "string" || !/^[0-9]{8}$/.test(code)) {
+        return json({ error: "Enter the request ID and 8-digit code" }, 400);
+      }
+      const webKey = `account-delete-web:${requestId}`;
+      const attempt = await this.ctx.storage.transaction(async (txn) => {
+        const record = await txn.get(webKey);
+        if (!record || record.expiresAt <= Date.now()) {
+          await txn.delete(webKey);
+          return { expired: true };
+        }
+        if (record.processing) return { processing: true };
+        if (record.attempts >= ACCOUNT_DELETE_WEB_CODE_MAX_ATTEMPTS) {
+          await txn.delete(webKey);
+          return { limited: true };
+        }
+        record.attempts += 1;
+        record.processing = true;
+        await txn.put(webKey, record);
+        return { record };
+      });
+      if (attempt.expired) {
+        return json({ error: "This code has expired or was already used" }, 410);
+      }
+      if (attempt.limited) {
+        return json({ error: "Too many attempts. Generate a new code in Stellar" }, 429);
+      }
+      if (attempt.processing) {
+        return json({ error: "This deletion request is already processing" }, 409);
+      }
+      const webRequest = attempt.record;
+      const clientHash = await sha256Hex(`${webRequest.salt}:${requestId}:${code}`);
+      const suppliedVerifier = await accountDeletionCodeVerifier(
+        this.env.ACCOUNT_DELETION_SECRET, clientHash,
+      );
+      if (!constantTimeStringEqual(suppliedVerifier, webRequest.codeVerifier)) {
+        await this.ctx.storage.transaction(async (txn) => {
+          const record = await txn.get(webKey);
+          if (record) {
+            record.processing = false;
+            await txn.put(webKey, record);
+          }
+        });
+        return json({ error: "The request ID or code is incorrect" }, 401);
+      }
+      let result;
+      try {
+        result = await this.completeAccountDeletion({
+          nickname: webRequest.nickname,
+          requestId,
+          identityKey: webRequest.identityKey,
+          deviceId: webRequest.deviceId,
+          registrationId: webRequest.registrationId,
+        });
+      } catch (_) {
+        result = { error: "Account data cleanup is still pending", status: 503 };
+      }
+      if (result.error) {
+        await this.ctx.storage.transaction(async (txn) => {
+          const record = await txn.get(webKey);
+          if (record) {
+            record.processing = false;
+            await txn.put(webKey, record);
+          }
+        });
+        return json({ error: result.error }, result.status);
+      }
+      return json({ status: "completed", requestId, deletedAt: result.deletedAt });
+    }
 
     // A revoked identity can still prove ownership with its former Signal
     // key. A missing user record alone is never a reason to wipe a device.
@@ -1819,6 +2262,10 @@ export class DirectoryStore {
         }, 404);
       }
 
+      if (await this.isAccountDeletionPending(nickname)) {
+        return json({ error: "Account deletion is processing" }, 423);
+      }
+
       const bundle = user.bundle;
 
       if (
@@ -1921,6 +2368,10 @@ export class DirectoryStore {
         }, 404);
       }
 
+      if (await this.isAccountDeletionPending(nickname)) {
+        return json({ error: "Account deletion is processing" }, 423);
+      }
+
       const bundle = user.bundle;
 
       if (
@@ -1985,6 +2436,10 @@ export class DirectoryStore {
 
       if (!existing) {
         return json({ error: "User not found" }, 404);
+      }
+
+      if (await this.isAccountDeletionPending(nickname)) {
+        return json({ error: "Account deletion is processing" }, 423);
       }
 
       const existingBundle = existing.bundle;
@@ -2175,6 +2630,10 @@ export class DirectoryStore {
         return json({ error: "User not found" }, 404);
       }
 
+      if (await this.isAccountDeletionPending(nickname)) {
+        return json({ error: "Account deletion is processing" }, 423);
+      }
+
       const existingBundle = existing.bundle;
 
       if (!existingBundle ||
@@ -2313,6 +2772,10 @@ export class DirectoryStore {
         return json({ error: "User not found" }, 404);
       }
 
+      if (await this.isAccountDeletionPending(nickname)) {
+        return json({ error: "Account deletion is processing" }, 423);
+      }
+
       const existingBundle = existing.bundle;
 
       if (!existingBundle ||
@@ -2368,6 +2831,10 @@ export class DirectoryStore {
 
       const result = await this.ctx.storage.transaction(async (txn) => {
         const currentUser = await txn.get(key);
+
+        if ((await txn.get(accountDeletionKey(nickname)))?.state === "pending") {
+          return { error: "Account deletion is processing", status: 423 };
+        }
 
         if (!currentUser) {
           return {
@@ -2526,6 +2993,9 @@ export class DirectoryStore {
       }
 
       const user = await this.ctx.storage.get(`user:${nickname}`);
+      if (await this.isAccountDeletionPending(nickname)) {
+        return json({ error: "Account deletion is processing" }, 423);
+      }
       const bundle = user?.bundle;
 
       if (!bundle ||
@@ -2652,6 +3122,9 @@ export class DirectoryStore {
 
       const userKey = `user:${nickname}`;
       const existingUser = await this.ctx.storage.get(userKey);
+      if (await this.isAccountDeletionPending(nickname)) {
+        return json({ error: "Account deletion is processing" }, 423);
+      }
       const existingBundle = existingUser?.bundle;
 
       if (!existingBundle ||
@@ -2698,6 +3171,9 @@ export class DirectoryStore {
       }
 
       const result = await this.ctx.storage.transaction(async (txn) => {
+        if ((await txn.get(accountDeletionKey(nickname)))?.state === "pending") {
+          return { error: "Account deletion is processing", status: 423 };
+        }
         const currentUser = await txn.get(userKey);
         const currentBundle = currentUser?.bundle;
 
@@ -2794,6 +3270,18 @@ export class DirectoryStore {
           return { registered: false };
         }
 
+        const deletion = await txn.get(accountDeletionKey(nickname));
+        if (deletion?.state === "pending") {
+          return { registered: false, deletionPending: true };
+        }
+
+        const deletedIdentityHash = await sha256Hex(body.bundle.identityKey);
+        const deletedIdentityKey = accountDeletedKey(deletedIdentityHash);
+        const deletedIdentity = await txn.get(deletedIdentityKey);
+        if (deletedIdentity?.identityHash === deletedIdentityHash) {
+          return { registered: false, accountDeleted: true };
+        }
+
         // Never resurrect a moderator-revoked identity by startup retry.
         if (await txn.get(guardRevocationKey(nickname))) {
           return { registered: false, revoked: true };
@@ -2808,8 +3296,12 @@ export class DirectoryStore {
 
       if (!result.registered) {
         return json({
-          error: result.revoked ? "Account revoked" : "Nickname already registered",
-        }, result.revoked ? 410 : 409);
+          error: result.revoked ? "Account revoked" : result.accountDeleted
+            ? "This identity was deleted; create a new Stellar identity"
+            : result.deletionPending
+              ? "Account deletion is still processing"
+              : "Nickname already registered",
+        }, result.revoked || result.accountDeleted ? 410 : result.deletionPending ? 423 : 409);
       }
 
       // GUARD codes are deliberately absent from registration responses.
@@ -2936,6 +3428,25 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+    const webDeletionPath = "/v1/account-deletion/web-complete";
+    const origin = request.headers.get("Origin") || "";
+    const allowedDeletionOrigin = new Set([
+      "https://stellarecc.com", "https://www.stellarecc.com",
+    ]).has(origin);
+    if (url.pathname === webDeletionPath && request.method === "OPTIONS") {
+      if (!allowedDeletionOrigin) return new Response(null, { status: 403 });
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "Access-Control-Allow-Origin": origin,
+          "Access-Control-Allow-Methods": "POST, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type",
+          "Access-Control-Max-Age": "600",
+          "Vary": "Origin",
+        },
+      });
+    }
+
     if (url.pathname === "/health") {
       return json({
         ok: true,
@@ -2953,7 +3464,19 @@ export default {
 
     const id = env.DIRECTORY.idFromName("global");
     const stub = env.DIRECTORY.get(id);
-
-    return stub.fetch(request);
+    const response = await stub.fetch(request);
+    if (url.pathname !== webDeletionPath || !allowedDeletionOrigin) {
+      return response;
+    }
+    const headers = new Headers(response.headers);
+    headers.set("Access-Control-Allow-Origin", origin);
+    headers.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+    headers.set("Access-Control-Allow-Headers", "Content-Type");
+    headers.set("Vary", "Origin");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
   },
 };

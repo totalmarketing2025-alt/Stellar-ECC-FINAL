@@ -21,6 +21,7 @@ function setup() {
   }));
   const receiver = {
     env: { GUARD_MODERATOR_ACTION_SECRET: 'm'.repeat(40),
+      ACCOUNT_DELETION_SECRET: 'd'.repeat(40),
       RELAY_SHARED_SECRET: 'r'.repeat(40) },
     ctx: {
       storage: {
@@ -60,4 +61,29 @@ test('relay revocation is internal-only and leaves other clients connected', asy
     /Recipient account revoked/,
   );
   assert.equal((await send('m'.repeat(40))).status, 200);
+});
+
+test('account deletion cleanup is separately authenticated and removes only that peer’s queue', async () => {
+  const { receiver, sockets, queries } = setup();
+  const send = (secret, nickname = 'bob') => Room.prototype.fetch.call(receiver,
+    new Request('https://relay.internal/v1/internal/account-delete', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ nickname, requestId: 'e1f34a62-98de-4e2e-8560-3c687db2f534' }),
+    }));
+
+  assert.equal((await send('m'.repeat(40)).then((response) => response.status)), 401);
+  assert.equal(queries.length, 0);
+  assert.equal((await send('d'.repeat(40), 'not valid')).status, 400);
+  assert.equal(queries.length, 0);
+  const response = await send('d'.repeat(40));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ok, true);
+  assert.equal(sockets[0].entry.closed, true);
+  assert.equal(sockets[1].entry.closed, false);
+  assert.equal(queries.length, 3);
+  for (const query of queries) {
+    assert.match(query[0], /^DELETE FROM relay_/);
+    assert.deepEqual(query.slice(1), ['bob', 'bob']);
+  }
 });

@@ -10,6 +10,10 @@ on:
       - main
   workflow_dispatch:
 
+concurrency:
+  group: stellar-ecc-final-cloudflare-deploy
+  cancel-in-progress: false
+
 jobs:
   directory-test:
     runs-on: ubuntu-latest
