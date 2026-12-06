@@ -56,7 +56,12 @@ jobs:
             $iscc = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup 6\ISCC.exe'
           }
           if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found at $iscc" }
-          $versionLine = Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*(.+)
+          $versionLine = Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*(.+)$' | Select-Object -First 1
+          if (-not $versionLine) { throw 'Could not read app version from pubspec.yaml.' }
+          $fullVersion = $versionLine.Matches[0].Groups[1].Value.Trim()
+          $appVersion = $fullVersion.Split('+')[0]
+          $buildDir = Join-Path $PWD 'build\windows\x64\runner\Release'
+          & $iscc "/DAppVersion=$appVersion" "/DBuildDir=$buildDir" "/DVCRedistPath=$env:VCRedistPath" 'windows\installer\StellarECC.iss'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Publish installer to GitHub Release
@@ -78,29 +83,6 @@ jobs:
           } else {
             gh release create "$tag" $installer --title "Stellar ECC $fullVersion" --notes "Windows installer for Stellar ECC $fullVersion."
           }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Upload Windows release bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: stellar-ecc-windows-x64-release
-          path: build/windows/x64/runner/Release/
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Windows installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: stellar-ecc-windows-x64-installer
-          path: dist/StellarECCSetup-*-x64.exe
-          if-no-files-found: error
-          retention-days: 30
- | Select-Object -First 1
-          if (-not $versionLine) { throw 'Could not read app version from pubspec.yaml.' }
-          $fullVersion = $versionLine.Matches[0].Groups[1].Value.Trim()
-          $appVersion = $fullVersion.Split('+')[0]
-          $buildDir = Join-Path $PWD 'build\windows\x64\runner\Release'
-          & $iscc "/DAppVersion=$appVersion" "/DBuildDir=$buildDir" "/DVCRedistPath=$env:VCRedistPath" 'windows\installer\StellarECC.iss'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows release bundle
