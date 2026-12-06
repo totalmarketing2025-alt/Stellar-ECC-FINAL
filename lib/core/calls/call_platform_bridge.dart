@@ -83,8 +83,6 @@ class CallPlatformBridge {
   }
 
   static const MethodChannel _channel = MethodChannel('ecc.stellar.app/calls');
-  static const MethodChannel _notificationChannel =
-      MethodChannel('ecc.stellar.app/push_foreground');
   static const MethodChannel _proximityChannel =
       MethodChannel('ecc.stellar.app/proximity');
 
