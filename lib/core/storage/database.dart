@@ -203,6 +203,10 @@ class StellarDatabase {
     ''');
     db.execute('CREATE INDEX IF NOT EXISTS idx_message_expiry ON message(expires_at);');
     db.execute('CREATE INDEX IF NOT EXISTS idx_message_chat ON message(chat_id);');
+    db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_message_chat_history '
+      'ON message(chat_id, sent_at DESC, message_id DESC);',
+    );
 
     _ensureMessageDeliveryTokenColumn(db);
     _ensureMessageEnhancementColumns(db);
@@ -946,6 +950,90 @@ class MessageDao {
     );
   }
 
+  Future<List<Map<String, Object?>>> recentForChat(
+    String chatId, {
+    int limit = 60,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final rows = _db.select(
+      '''
+      SELECT m.*,
+             (SELECT blob_id FROM media_blob mb
+               WHERE mb.message_id = m.message_id LIMIT 1) AS media_blob_id,
+             (SELECT mime_type FROM media_blob mb
+               WHERE mb.message_id = m.message_id LIMIT 1) AS media_mime_type,
+             EXISTS(SELECT 1 FROM pinned_message pm
+               WHERE pm.chat_id = m.chat_id AND pm.message_id = m.message_id) AS is_pinned
+      FROM message m
+      WHERE m.chat_id = ? AND m.expires_at > ?
+      ORDER BY m.sent_at DESC, m.message_id DESC
+      LIMIT ?
+      ''',
+      [chatId, now, limit.clamp(1, 200)],
+    );
+    return rows.reversed.toList(growable: false);
+  }
+
+  Future<List<Map<String, Object?>>> olderForChat(
+    String chatId, {
+    required int beforeSentAt,
+    required String beforeMessageId,
+    int limit = 60,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final rows = _db.select(
+      '''
+      SELECT m.*,
+             (SELECT blob_id FROM media_blob mb
+               WHERE mb.message_id = m.message_id LIMIT 1) AS media_blob_id,
+             (SELECT mime_type FROM media_blob mb
+               WHERE mb.message_id = m.message_id LIMIT 1) AS media_mime_type,
+             EXISTS(SELECT 1 FROM pinned_message pm
+               WHERE pm.chat_id = m.chat_id AND pm.message_id = m.message_id) AS is_pinned
+      FROM message m
+      WHERE m.chat_id = ? AND m.expires_at > ?
+        AND (m.sent_at < ? OR (m.sent_at = ? AND m.message_id < ?))
+      ORDER BY m.sent_at DESC, m.message_id DESC
+      LIMIT ?
+      ''',
+      [
+        chatId,
+        now,
+        beforeSentAt,
+        beforeSentAt,
+        beforeMessageId,
+        limit.clamp(1, 200),
+      ],
+    );
+    return rows.reversed.toList(growable: false);
+  }
+
+  Future<List<Map<String, Object?>>> searchChat(
+    String chatId,
+    String query, {
+    int limit = 200,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final rows = _db.select(
+      '''
+      SELECT m.*,
+             (SELECT blob_id FROM media_blob mb
+               WHERE mb.message_id = m.message_id LIMIT 1) AS media_blob_id,
+             (SELECT mime_type FROM media_blob mb
+               WHERE mb.message_id = m.message_id LIMIT 1) AS media_mime_type,
+             EXISTS(SELECT 1 FROM pinned_message pm
+               WHERE pm.chat_id = m.chat_id AND pm.message_id = m.message_id) AS is_pinned
+      FROM message m
+      WHERE m.chat_id = ? AND m.expires_at > ? AND m.is_deleted = 0
+        AND instr(lower(coalesce(m.body_plaintext, '')), lower(?)) > 0
+      ORDER BY m.sent_at DESC, m.message_id DESC
+      LIMIT ?
+      ''',
+      [chatId, now, query, limit.clamp(1, 500)],
+    );
+    return rows.reversed.toList(growable: false);
+  }
+
   Future<List<Map<String, Object?>>> expired() async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     return _db.select('SELECT message_id FROM message WHERE expires_at <= ?', [now]);
@@ -1350,6 +1438,24 @@ class ReactionDao {
 
   Future<List<Map<String, Object?>>> forMessage(String messageId) async {
     return _db.select('SELECT * FROM reaction WHERE message_id = ?', [messageId]);
+  }
+
+  Future<Map<String, List<Map<String, Object?>>>> forMessages(
+    Iterable<String> messageIds,
+  ) async {
+    final ids = messageIds.toList(growable: false);
+    if (ids.isEmpty) return const {};
+    final placeholders = List.filled(ids.length, '?').join(',');
+    final rows = _db.select(
+      'SELECT * FROM reaction WHERE message_id IN ($placeholders)',
+      ids,
+    );
+    final grouped = <String, List<Map<String, Object?>>>{};
+    for (final row in rows) {
+      final messageId = row['message_id'] as String;
+      grouped.putIfAbsent(messageId, () => <Map<String, Object?>>[]).add(row);
+    }
+    return grouped;
   }
 }
 

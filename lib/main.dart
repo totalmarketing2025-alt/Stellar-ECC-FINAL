@@ -180,29 +180,6 @@ Future<void> _initializeOptionalStartupServices(
       }
     }
 
-    if (Platform.isAndroid && !await _hasPendingNativeWipe()) {
-      try {
-        await _wantedWipeChannel.invokeMethod('requestStartupPermissions');
-      } catch (error, stackTrace) {
-        developer.log(
-          'Startup permission request failed; continuing without blocking app.',
-          name: 'stellar_ecc.startup',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      }
-
-      try {
-        await _wantedWipeChannel.invokeMethod('requestFullScreenCallAccess');
-      } catch (error, stackTrace) {
-        developer.log(
-          'Full-screen call access request failed; continuing.',
-          name: 'stellar_ecc.startup',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      }
-    }
   } catch (error, stackTrace) {
     developer.log(
       'Optional startup services failed; app remains available.',

@@ -62,11 +62,17 @@ class MediaAttachmentService {
       // Mark the path as rollback-owned before the async write.
       // This also cleans up a partial file if writeAsBytes throws.
       fileCreated = true;
-      await file.writeAsBytes([
-        ...nonce,
-        ...secretBox.cipherText,
-        ...secretBox.mac.bytes,
-      ]);
+      final cipherText = secretBox.cipherText;
+      final macBytes = secretBox.mac.bytes;
+      final sink = file.openWrite();
+      try {
+        sink.add(nonce);
+        sink.add(cipherText);
+        sink.add(macBytes);
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
 
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       await db.mediaBlobDao.insert(
@@ -120,9 +126,9 @@ class MediaAttachmentService {
 
       final secretKey = crypto.SecretKey(keyBytes);
 
-      final nonce = fileBytes.sublist(0, 12);
-      final mac = fileBytes.sublist(fileBytes.length - 16);
-      final cipherText = fileBytes.sublist(12, fileBytes.length - 16);
+      final nonce = Uint8List.sublistView(fileBytes, 0, 12);
+      final mac = Uint8List.sublistView(fileBytes, fileBytes.length - 16);
+      final cipherText = Uint8List.sublistView(fileBytes, 12, fileBytes.length - 16);
 
       final secretBox = crypto.SecretBox(
         cipherText,

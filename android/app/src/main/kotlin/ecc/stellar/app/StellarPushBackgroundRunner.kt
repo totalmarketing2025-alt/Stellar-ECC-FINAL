@@ -21,25 +21,6 @@ object StellarPushBackgroundRunner {
 
     private val engineLock = Any()
 
-    private fun showMessageNotification(context: Context, messageKey: String): Boolean {
-        try {
-            val shown = StellarMessageNotifications.show(context, messageKey)
-            Log.d(
-                "StellarFCM",
-                if (shown) "Background local message notification shown"
-                else "Background local message notification blocked"
-            )
-            return shown
-        } catch (error: Throwable) {
-            Log.e(
-                "StellarFCM",
-                "Background local message notification failed",
-                error
-            )
-            return false
-        }
-    }
-
     fun run(context: Context): Boolean {
         // WorkManager треба да заврши успешно без да отвора база/Flutter
         // кога е побарано локално бришење.
@@ -78,20 +59,7 @@ object StellarPushBackgroundRunner {
                     )
 
                     channel.setMethodCallHandler { call, result ->
-                        if (call.method == "showMessageNotification") {
-                            val messageKey = call.arguments as? String
-                            if (messageKey.isNullOrBlank()) {
-                                result.error(
-                                    "INVALID_MESSAGE_KEY",
-                                    "Missing message key",
-                                    null,
-                                )
-                            } else {
-                                result.success(
-                                    showMessageNotification(context, messageKey)
-                                )
-                            }
-                        } else if (call.method == "registerVerifiedGroupInvitation") {
+                        if (call.method == "registerVerifiedGroupInvitation") {
                             val arguments = call.arguments as? Map<*, *>
                             val roomId = arguments?.get("roomId") as? String
                             if (roomId.isNullOrBlank() ||

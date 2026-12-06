@@ -120,6 +120,44 @@ test("missing FCM configuration makes no network requests", async () => {
   assert.equal(requests, 0);
 });
 
+test("message wakes remain distinct while the Android device is offline", async () => {
+  const fcmMessages = [];
+  const room = configuredRoom(async (url, options = {}) => {
+    const parsedUrl = new URL(url);
+    if (parsedUrl.hostname === "directory.test") {
+      return jsonResponse({
+        pushRegistrations: [
+          { token: "android-offline-token", platform: "android" },
+        ],
+      });
+    }
+    if (parsedUrl.hostname === "oauth2.googleapis.com") {
+      return jsonResponse({ access_token: "mock-access-token" });
+    }
+    if (parsedUrl.hostname === "fcm.googleapis.com") {
+      fcmMessages.push(JSON.parse(options.body).message);
+      return jsonResponse({ name: `mock-message-${fcmMessages.length}` });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+
+  await room.sendPushWake("alice");
+  await room.sendPushWake("alice");
+
+  assert.equal(fcmMessages.length, 2);
+  assert.notEqual(fcmMessages[0].data.wakeId, fcmMessages[1].data.wakeId);
+  for (const message of fcmMessages) {
+    assert.equal(message.android.priority, "high");
+    assert.equal("collapse_key" in message.android, false);
+    assert.equal(
+      message.android.notification.body_loc_key,
+      "notification_new_message",
+    );
+    assert.equal(message.android.notification.tag, message.data.wakeId);
+    assert.equal(message.data.wake, "1");
+  }
+});
+
 test("incoming call sends the expected high-priority FCM payload", async () => {
   const requests = [];
   const registrations = [
@@ -396,7 +434,7 @@ test("persistent transient FCM failure stops after three attempts", async () => 
   assert.equal(fcmAttempts, 3);
 });
 
-test("ordinary Android wake uses high priority and an immediate private notification", async () => {
+test("ordinary Android wake uses localized notification resources", async () => {
   const fcmMessages = [];
 
   const room = configuredRoom(async (url, options = {}) => {
@@ -429,13 +467,12 @@ test("ordinary Android wake uses high priority and an immediate private notifica
   assert.match(fcmMessages[0].data.wakeId, /^[0-9a-f-]{36}$/i);
   assert.deepEqual(Object.keys(fcmMessages[0].data).sort(), ["wake", "wakeId"]);
   assert.equal(fcmMessages[0].android.priority, "high");
-  assert.deepEqual(fcmMessages[0].android.notification, {
-    title: "Stellar ECC",
-    body: "You have a new secure message",
-    tag: fcmMessages[0].data.wakeId,
-    channel_id: "stellar_messages",
-    visibility: "PRIVATE",
-  });
+  assert.equal(fcmMessages[0].android.notification.title_loc_key, "app_name");
+  assert.equal(
+    fcmMessages[0].android.notification.body_loc_key,
+    "notification_new_message",
+  );
+  assert.equal("collapse_key" in fcmMessages[0].android, false);
 });
 
 test("separate message wakes receive different notification deduplication IDs", async () => {

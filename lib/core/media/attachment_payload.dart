@@ -31,16 +31,14 @@ class AttachmentPayload {
       throw ArgumentError('Unsupported attachment view mode');
     }
 
-    final mimeBytes = Uint8List.fromList(utf8.encode(mimeType));
+    final mimeBytes = utf8.encode(mimeType);
 
     if (mimeBytes.length > 0xFFFF) {
       throw ArgumentError('MIME type is too long');
     }
 
-    final builder = BytesBuilder();
-    builder.add(Uint8List.fromList(
-      utf8.encode(viewMode == 'normal' ? _magic : _ephemeralMagic),
-    ));
+    final builder = BytesBuilder(copy: false);
+    builder.add(utf8.encode(viewMode == 'normal' ? _magic : _ephemeralMagic));
     builder.add(_u16(mimeBytes.length));
     builder.add(mimeBytes);
     if (viewMode != 'normal') {
@@ -115,9 +113,7 @@ class AttachmentPayload {
 
     return AttachmentPayloadData(
       mimeType: mimeType,
-      bytes: Uint8List.fromList(
-        bytes.sublist(offset, offset + dataLength),
-      ),
+      bytes: Uint8List.sublistView(bytes, offset, offset + dataLength),
       viewMode: viewMode,
       viewSeconds: viewSeconds,
     );

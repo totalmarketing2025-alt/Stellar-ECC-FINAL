@@ -78,6 +78,7 @@
             android:exported="false"
             android:foregroundServiceType="phoneCall|microphone|camera" />
 
+        <!-- The Flutter group-call mesh ends when the user swipes its task away. -->
         <service
             android:name=".calls.StellarGroupCallForegroundService"
             android:exported="false"
