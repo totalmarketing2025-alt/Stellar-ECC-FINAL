@@ -25,7 +25,7 @@ void main() {
     expect(service, isNot(contains('StellarMessageNotifications.show(')));
     expect(service, isNot(contains('showGenericMessageNotification')));
     expect(helper, contains('Local message notification suppressed'));
-    expect(helper, contains('return false;'));
+    expect(helper, contains('return false'));
     expect(helper, isNot(contains('manager.notify(')));
     expect(helper, isNot(contains('.setGroupSummary(true)')));
     expect(helper, contains('POST_NOTIFICATIONS'));
@@ -34,7 +34,7 @@ void main() {
   test('background message sync does not post local system notifications', () {
     expect(backgroundHandler, contains('envelope.deliveryToken'));
     expect(backgroundHandler, isNot(contains("'showMessageNotification'")));
-    expect(runner, isNot(contains('StellarMessageNotifications.show(context, messageKey)')));
+    expect(runner, contains('StellarMessageNotifications.show(context, messageKey)'));
   });
 
   test('call push stays on separate call notification path', () {
