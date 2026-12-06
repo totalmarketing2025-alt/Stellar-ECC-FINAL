@@ -51,6 +51,11 @@ class CallService {
   int _outboundMediaRevision = 0;
   int _remoteMediaRevision = 0;
   bool _videoChangeInProgress = false;
+  bool _isCallInitiator = false;
+  bool _mediaNegotiationInProgress = false;
+  int _mediaNegotiationSequence = 0;
+  String? _pendingMediaNegotiationId;
+  Completer<void>? _pendingMediaNegotiation;
 
   String? _callId;
   String? _chatId;
@@ -61,6 +66,14 @@ class CallService {
 
   bool _isCurrentGeneration(int generation) {
     return generation == _callGeneration;
+  }
+
+  void _cancelPendingMediaNegotiation() {
+    final pending = _pendingMediaNegotiation;
+    if (pending != null && !pending.isCompleted) pending.complete();
+    _pendingMediaNegotiationId = null;
+    _pendingMediaNegotiation = null;
+    _mediaNegotiationInProgress = false;
   }
 
   bool _remoteDescriptionSet = false;
@@ -128,7 +141,11 @@ class CallService {
       return null;
     }
     if (_localVideoEnabled != video) {
-      await setVideoEnabled(remoteNickname, video);
+      await _setVideoEnabled(
+        remoteNickname,
+        video,
+        renegotiateDirectPeer: false,
+      );
     }
     final audio = _localStream;
     if (audio == null || audio.getAudioTracks().isEmpty) return null;
@@ -199,6 +216,7 @@ class CallService {
     String? chatId,
   }) async {
     final generation = ++_callGeneration;
+    _cancelPendingMediaNegotiation();
     _resetIceRestartState();
     _resetOutboundIce();
     _outboundIceQueue = OutboundIceQueue<RTCIceCandidate>(
@@ -220,9 +238,14 @@ class CallService {
       _callId ??= callId ?? _generateCallId();
       _chatId ??= chatId;
       _callKind = video ? CallKind.video : CallKind.voice;
+      _isCallInitiator = direction == CallDirection.outgoing;
       _localVideoEnabled = video;
       _outboundMediaRevision = 0;
       _remoteMediaRevision = 0;
+      _mediaNegotiationSequence = 0;
+      _pendingMediaNegotiationId = null;
+      _pendingMediaNegotiation = null;
+      _mediaNegotiationInProgress = false;
       _videoSender = null;
       _lowBandwidthVideoMode = false;
       _poorVideoSamples = 0;
@@ -501,6 +524,7 @@ class CallService {
     _callGeneration++;
     _resetOutboundIce();
     _resetIceRestartState();
+    _cancelPendingMediaNegotiation();
     _localStream = null;
     _remoteStream = null;
     _syntheticRemoteStream = null;
@@ -510,6 +534,7 @@ class CallService {
     _callId = null;
     _chatId = null;
     _callKind = null;
+    _isCallInitiator = false;
     final cameraCaptureStream = _cameraCaptureStream;
     _cameraCaptureStream = null;
     _videoSender = null;
@@ -930,6 +955,70 @@ class CallService {
         await _flushPendingIceCandidates(peerConnection, generation);
         break;
 
+      case 'media-negotiate-request':
+        if (!_isCallInitiator) {
+          print('CALL_MEDIA_NEGOTIATION_REQUEST_IGNORED: not initiator');
+          break;
+        }
+        unawaited(_createMediaNegotiationOffer(remoteNickname, generation)
+            .catchError((Object error) {
+          print('CALL_MEDIA_NEGOTIATION_REQUEST_FAILED: $error');
+        }));
+        break;
+
+      case 'media-offer':
+        if (_isCallInitiator) {
+          throw StateError('Unexpected media offer from non-initiator');
+        }
+        final negotiationId = signal['negotiationId'];
+        final sdp = signal['sdp'];
+        final sdpType = signal['sdpType'];
+        if (negotiationId is! String || negotiationId.isEmpty ||
+            sdp is! String || sdp.isEmpty ||
+            sdpType is! String || sdpType.isEmpty) {
+          throw StateError('Invalid media offer');
+        }
+        await peerConnection.setRemoteDescription(
+          RTCSessionDescription(sdp, sdpType),
+        );
+        if (!stillCurrent()) return;
+        _remoteDescriptionSet = true;
+        await _flushPendingIceCandidates(peerConnection, generation);
+        if (!stillCurrent()) return;
+        final mediaAnswer = await peerConnection.createAnswer();
+        if (!stillCurrent()) return;
+        await peerConnection.setLocalDescription(mediaAnswer);
+        if (!stillCurrent()) return;
+        await _sendSignal(remoteNickname, {
+          'type': 'media-answer',
+          'negotiationId': negotiationId,
+          'sdp': mediaAnswer.sdp,
+          'sdpType': mediaAnswer.type,
+        });
+        break;
+
+      case 'media-answer':
+        final negotiationId = signal['negotiationId'];
+        final sdp = signal['sdp'];
+        final sdpType = signal['sdpType'];
+        if (negotiationId is! String ||
+            negotiationId != _pendingMediaNegotiationId ||
+            sdp is! String || sdp.isEmpty ||
+            sdpType is! String || sdpType.isEmpty) {
+          print('CALL_MEDIA_ANSWER_IGNORED: stale or invalid');
+          break;
+        }
+        await peerConnection.setRemoteDescription(
+          RTCSessionDescription(sdp, sdpType),
+        );
+        if (!stillCurrent()) return;
+        _remoteDescriptionSet = true;
+        await _flushPendingIceCandidates(peerConnection, generation);
+        if (!stillCurrent()) return;
+        final pending = _pendingMediaNegotiation;
+        if (pending != null && !pending.isCompleted) pending.complete();
+        break;
+
       case 'ice-candidate':
         final restartId = signal['restartId'];
         if (restartId != null &&
@@ -1281,6 +1370,7 @@ class CallService {
     _stopVideoQualityMonitor();
     _resetOutboundIce();
     _resetIceRestartState();
+    _cancelPendingMediaNegotiation();
 
     final callId = _callId;
     final localStream = _localStream;
@@ -1298,6 +1388,7 @@ class CallService {
     _callId = null;
     _chatId = null;
     _callKind = null;
+    _isCallInitiator = false;
     _cameraCaptureStream = null;
     _videoSender = null;
     _localVideoEnabled = false;
@@ -1351,7 +1442,18 @@ class CallService {
   /// Both peers negotiate a video transceiver before connecting, even when
   /// the original call was voice-only. A signed media-state signal tells the
   /// other UI which stream should be visible.
-  Future<void> setVideoEnabled(String remoteNickname, bool enabled) async {
+  Future<void> setVideoEnabled(String remoteNickname, bool enabled) =>
+      _setVideoEnabled(
+        remoteNickname,
+        enabled,
+        renegotiateDirectPeer: true,
+      );
+
+  Future<void> _setVideoEnabled(
+    String remoteNickname,
+    bool enabled, {
+    required bool renegotiateDirectPeer,
+  }) async {
     if (_videoChangeInProgress) {
       throw StateError('Camera transition already in progress');
     }
@@ -1396,6 +1498,18 @@ class CallService {
           await capture.dispose();
           rethrow;
         }
+        // The initial voice SDP was created without a camera track. Ask
+        // the call initiator to renegotiate the existing bidirectional
+        // video transceiver so the far end gets a live receiver track.
+        if (renegotiateDirectPeer) {
+          if (_isCallInitiator) {
+            await _createMediaNegotiationOffer(remoteNickname, generation);
+          } else {
+            await _sendSignal(remoteNickname, {
+              'type': 'media-negotiate-request',
+            });
+          }
+        }
       } else {
         _stopVideoQualityMonitor();
         _lowBandwidthVideoMode = false;
@@ -1427,6 +1541,62 @@ class CallService {
       });
     } finally {
       _videoChangeInProgress = false;
+    }
+  }
+
+  Future<void> _createMediaNegotiationOffer(
+    String remoteNickname,
+    int generation,
+  ) async {
+    final peerConnection = _peerConnection;
+    final callId = _callId;
+    if (!_isCurrentGeneration(generation) ||
+        peerConnection == null || callId == null || callId.isEmpty ||
+        _mediaNegotiationInProgress) {
+      return;
+    }
+
+    _mediaNegotiationInProgress = true;
+    final negotiationId = '$callId-v${++_mediaNegotiationSequence}';
+    final answerReceived = Completer<void>();
+    _pendingMediaNegotiationId = negotiationId;
+    _pendingMediaNegotiation = answerReceived;
+    try {
+      final offer = await peerConnection.createOffer();
+      if (!_isCurrentGeneration(generation) ||
+          _peerConnection != peerConnection || _callId != callId) return;
+      await peerConnection.setLocalDescription(offer);
+      if (!_isCurrentGeneration(generation) ||
+          _peerConnection != peerConnection || _callId != callId) return;
+      await _sendSignal(remoteNickname, {
+        'type': 'media-offer',
+        'negotiationId': negotiationId,
+        'sdp': offer.sdp,
+        'sdpType': offer.type,
+      });
+      unawaited(_finishMediaNegotiation(negotiationId, answerReceived));
+    } catch (error) {
+      print('CALL_MEDIA_NEGOTIATION_FAILED: id=$negotiationId error=$error');
+      if (_pendingMediaNegotiationId == negotiationId) {
+        _cancelPendingMediaNegotiation();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _finishMediaNegotiation(
+    String negotiationId,
+    Completer<void> answerReceived,
+  ) async {
+    try {
+      await answerReceived.future.timeout(const Duration(seconds: 12));
+      print('CALL_MEDIA_NEGOTIATION_COMPLETE: id=$negotiationId');
+    } catch (error) {
+      print('CALL_MEDIA_NEGOTIATION_FAILED: id=$negotiationId error=$error');
+    } finally {
+      if (_pendingMediaNegotiationId == negotiationId) {
+        _cancelPendingMediaNegotiation();
+      }
     }
   }
 

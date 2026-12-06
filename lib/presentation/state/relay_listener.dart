@@ -375,6 +375,9 @@ class RelayListener {
         'end',
         'busy',
         'media-state',
+        'media-negotiate-request',
+        'media-offer',
+        'media-answer',
         'group-upgrade-complete',
       };
 

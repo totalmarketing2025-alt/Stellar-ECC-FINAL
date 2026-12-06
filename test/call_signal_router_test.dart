@@ -44,6 +44,50 @@ void main() {
     expect(signal.payload['roomId'], roomId);
   });
 
+  test('routes authenticated 1:1 media renegotiation signals', () async {
+    final router = CallSignalRouter();
+    addTearDown(router.dispose);
+    const directSession = CallSession(
+      callId: roomId,
+      chatId: 'direct_alice',
+      kind: CallKind.voice,
+      state: CallState.connected,
+      remoteNickname: 'alice',
+    );
+    final signals = <Map<String, dynamic>>[
+      {'type': 'media-negotiate-request'},
+      {
+        'type': 'media-offer',
+        'negotiationId': '$roomId-v1',
+        'sdp': 'offer-sdp',
+        'sdpType': 'offer',
+      },
+      {
+        'type': 'media-answer',
+        'negotiationId': '$roomId-v1',
+        'sdp': 'answer-sdp',
+        'sdpType': 'answer',
+      },
+    ];
+
+    for (final signal in signals) {
+      final received = router.incoming.first;
+      router.dispatchPlaintext(
+        session: directSession,
+        plaintextBytes: frame({
+          ...signal,
+          'callId': roomId,
+          'chatId': 'direct_alice',
+          'kind': 'voice',
+          'sentAt': DateTime.now().millisecondsSinceEpoch,
+          'recipient': 'bob',
+          'signature': 'verified-signature',
+        }),
+      );
+      expect((await received).type, signal['type']);
+    }
+  });
+
   test('rejects malformed group envelopes and unsupported prefixes', () async {
     final router = CallSignalRouter();
     addTearDown(router.dispose);
