@@ -39,6 +39,10 @@ class Win32Window {
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
 
+  // Switch between the normal resizable window and monitor-sized fullscreen.
+  bool SetFullScreen(bool enabled);
+  bool IsFullScreen() const;
+
   // Release OS resources associated with window.
   void Destroy();
 
@@ -91,6 +95,10 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+  bool is_full_screen_ = false;
+  bool has_windowed_rect_ = false;
+  LONG_PTR windowed_style_ = 0;
+  RECT windowed_rect_{};
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

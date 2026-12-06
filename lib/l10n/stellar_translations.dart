@@ -2,6 +2,9 @@ import 'package:flutter/widgets.dart';
 
 const Map<String, Map<String, String>> _stellarTranslations = {
   "en": {
+    "Enter full screen": "Enter full screen",
+    "Exit full screen": "Exit full screen",
+    "Start a chat": "Start a chat",
     "Delete account": "Delete account",
     "Requesting account deletion...": "Requesting account deletion...",
     "Open deletion page": "Open deletion page",
@@ -25,6 +28,8 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Server deletion finished, but local cleanup did not complete. Restart Stellar and contact support if data remains.": "Server deletion finished, but local cleanup did not complete. Restart Stellar and contact support if data remains.",
   },
   "mk": {
+    "Enter full screen": "Вклучи цел екран",
+    "Exit full screen": "Излези од цел екран",
     "Delete account": "Избриши сметка",
     "Requesting account deletion...": "Се испраќа барање за бришење...",
     "Open deletion page": "Отвори ја страницата за бришење",
@@ -441,6 +446,8 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Theft reports are reviewed by a moderator. A matching code identifies the account but does not verify that theft occurred.": "Пријавите за кражба ги проверува модератор. Совпаѓањето на кодот ја идентификува сметката, но не потврдува дека се случила кражба.",
   },
   "sq": {
+    "Enter full screen": "Hap ekranin e plotë",
+    "Exit full screen": "Dil nga ekrani i plotë",
     "Delete account": "Fshi llogarinë",
     "Requesting account deletion...": "Po dërgohet kërkesa për fshirje...",
     "Open deletion page": "Hap faqen e fshirjes",
@@ -841,6 +848,8 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Theft reports are reviewed by a moderator. A matching code identifies the account but does not verify that theft occurred.": "Raportet për vjedhje shqyrtohen nga një moderator. Përputhja e kodit identifikon llogarinë, por nuk vërteton se ka ndodhur vjedhje.",
   },
   "ru": {
+    "Enter full screen": "Включить полный экран",
+    "Exit full screen": "Выйти из полноэкранного режима",
     "Delete account": "Удалить аккаунт",
     "Requesting account deletion...": "Отправка запроса на удаление...",
     "Open deletion page": "Открыть страницу удаления",

@@ -18,6 +18,7 @@ import '../presentation/widgets/active_call_mini_overlay.dart';
 import '../presentation/state/security_providers.dart';
 import '../core/calls/call_coordinator.dart';
 import '../core/calls/group_call_coordinator.dart';
+import '../core/windows/windows_window_controller.dart';
 import '../core/calls/call_platform_bridge.dart';
 import '../domain/models/call_session.dart';
 import '../domain/models/group_call_room.dart';
@@ -56,6 +57,9 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (Platform.isWindows) {
+      unawaited(WindowsWindowController.instance.refresh());
+    }
     _sharedContentSubscription =
         ShareIntentBridge.instance.sharedContent.listen(_onSharedContent);
     unawaited(ShareIntentBridge.instance.initialize());
@@ -449,7 +453,7 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
         // Keep the router subtree and overlay child order stable while the
         // Wanted Mode switch updates. Conditional Stack children were being
         // inserted/removed while its PIN dialog was open.
-        return Stack(
+        Widget appSurface = Stack(
           fit: StackFit.expand,
           children: [
             child ?? const SizedBox.shrink(),
@@ -458,6 +462,18 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
             const _StellarIncomingEdgeGlow(),
           ],
         );
+        if (Platform.isWindows) {
+          appSurface = CallbackShortcuts(
+            bindings: <ShortcutActivator, VoidCallback>{
+              SingleActivator(LogicalKeyboardKey.f11): () =>
+                  unawaited(
+                    WindowsWindowController.instance.toggleFullScreen(),
+                  ),
+            },
+            child: Focus(autofocus: true, child: appSurface),
+          );
+        }
+        return appSurface;
       },
     );
   }
