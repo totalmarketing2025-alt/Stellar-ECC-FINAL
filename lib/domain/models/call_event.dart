@@ -12,6 +12,7 @@ class CallEventPayload {
     this.outcome,
     this.durationSeconds,
     this.remoteNickname,
+    this.groupCall = false,
   });
 
   static const String prefix = 'STELLAR_CALL_EVENT_V1:';
@@ -32,6 +33,7 @@ class CallEventPayload {
   final String? outcome;
   final int? durationSeconds;
   final String? remoteNickname;
+  final bool groupCall;
 
   CallEventPayload copyWith({String? chatId}) => CallEventPayload(
         callId: callId,
@@ -41,6 +43,7 @@ class CallEventPayload {
         outcome: outcome,
         durationSeconds: durationSeconds,
         remoteNickname: remoteNickname,
+        groupCall: groupCall,
       );
 
   String encode() {
@@ -53,6 +56,7 @@ class CallEventPayload {
       if (outcome != null) 'outcome': outcome,
       if (durationSeconds != null) 'durationSeconds': durationSeconds,
       if (remoteNickname != null) 'remoteNickname': remoteNickname,
+      if (groupCall) 'groupCall': true,
     };
     return '$prefix${jsonEncode(value)}';
   }
@@ -73,6 +77,7 @@ class CallEventPayload {
       final outcome = decoded['outcome'];
       final duration = decoded['durationSeconds'];
       final remoteNickname = decoded['remoteNickname'];
+      final groupCall = decoded['groupCall'];
 
       if (callId is! String ||
           !RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(callId)) {
@@ -102,6 +107,7 @@ class CallEventPayload {
           (remoteNickname is! String || remoteNickname.trim().isEmpty)) {
         return null;
       }
+      if (groupCall != null && groupCall is! bool) return null;
 
       return CallEventPayload(
         callId: callId,
@@ -111,6 +117,7 @@ class CallEventPayload {
         outcome: outcome as String?,
         durationSeconds: duration as int?,
         remoteNickname: remoteNickname as String?,
+        groupCall: groupCall == true,
       );
     } catch (_) {
       return null;

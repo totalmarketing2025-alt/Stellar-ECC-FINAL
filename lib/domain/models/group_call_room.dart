@@ -1,5 +1,5 @@
 enum GroupCallPhase { ringing, connecting, connected, ended, failed }
-enum GroupMemberCallState { invited, joining, connected, left, failed }
+enum GroupMemberCallState { invited, joining, connected, declined, left, failed }
 
 class GroupCallRoom {
   const GroupCallRoom({

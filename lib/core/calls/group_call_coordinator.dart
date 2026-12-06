@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 
+import '../../domain/models/call_event.dart';
 import '../../domain/models/group_call_room.dart';
 import '../crypto/session_manager.dart';
 import '../network/directory_client.dart';
@@ -31,6 +32,7 @@ class GroupCallCoordinator {
     required this.activeDirectPeer,
     required this.prepareDirectMedia,
     required this.onDirectUpgradeComplete,
+    required this.onGroupCallHistoryEvent,
   });
 
   final StellarDatabase db;
@@ -43,6 +45,7 @@ class GroupCallCoordinator {
   final String? Function() activeDirectPeer;
   final Future<CallGroupMedia?> Function({required bool video}) prepareDirectMedia;
   final Future<bool> Function(String roomId) onDirectUpgradeComplete;
+  final Future<void> Function(CallEventPayload event) onGroupCallHistoryEvent;
 
   final _roomController = StreamController<GroupCallRoom?>.broadcast();
   Stream<GroupCallRoom?> get roomStream => _roomController.stream;
@@ -87,6 +90,7 @@ class GroupCallCoordinator {
   StreamSubscription<CallSignal>? _subscription;
   Future<void> _incomingQueue = Future<void>.value();
   final Map<String, int> _seenGroupSignals = {};
+  final Map<String, _CancelledGroupRoom> _cancelledGroupRooms = {};
   static const _maxSeenGroupSignals = 8192;
   int _queuedSignals = 0;
   static const _maxQueuedSignals = 256;
@@ -100,6 +104,65 @@ class GroupCallCoordinator {
   bool _disposed = false;
   int _generation = 0;
   int _mediaRevision = 0;
+  final Set<String> _historyEvents = <String>{};
+  final Map<String, Timer> _historyRetryTimers = <String, Timer>{};
+  final Map<String, int> _historyRetryAttempts = <String, int>{};
+  bool _historyTerminalRecorded = false;
+
+  void _recordHistoryEvent(
+    GroupCallRoom room, {
+    required String phase,
+    String? outcome,
+    String? remoteNickname,
+  }) {
+    if (phase == 'ended' && remoteNickname == null) {
+      if (_historyTerminalRecorded) return;
+      _historyTerminalRecorded = true;
+    }
+    final eventKey =
+        '${room.roomId}:$phase:${outcome ?? ''}:${remoteNickname ?? ''}';
+    if (!_historyEvents.add(eventKey)) return;
+    final event = CallEventPayload(
+      callId: room.roomId,
+      chatId: room.chatId,
+      phase: phase,
+      kind: room.video ? 'video' : 'voice',
+      groupCall: true,
+      outcome: outcome,
+      remoteNickname: remoteNickname,
+    );
+    unawaited(_deliverHistoryEvent(event, eventKey));
+  }
+
+  Future<void> _deliverHistoryEvent(
+      CallEventPayload event, String eventKey) async {
+    try {
+      await onGroupCallHistoryEvent(event);
+      _historyRetryTimers.remove(eventKey)?.cancel();
+      _historyRetryAttempts.remove(eventKey);
+    } catch (_) {
+      final attempt = _historyRetryAttempts[eventKey] ?? 0;
+      if (_disposed || attempt >= 4) {
+        print('GROUP_CALL_HISTORY_EVENT_FAILED: ${event.phase}');
+        return;
+      }
+      final delay = Duration(seconds: 1 << attempt);
+      _historyRetryAttempts[eventKey] = attempt + 1;
+      _historyRetryTimers[eventKey] = Timer(delay, () {
+        _historyRetryTimers.remove(eventKey);
+        unawaited(_deliverHistoryEvent(event, eventKey));
+      });
+    }
+  }
+
+  bool _allInviteesFinished(GroupCallRoom room) => room.members
+      .where((member) => member != _local)
+      .every((member) {
+        final state = room.connectionStates[member];
+        return state == GroupMemberCallState.declined ||
+            state == GroupMemberCallState.failed ||
+            state == GroupMemberCallState.left;
+      });
 
   String get _local => GroupCallProtocol.normalize(localNickname);
   bool get isActive => _room != null &&
@@ -309,6 +372,8 @@ class GroupCallCoordinator {
       joinedAt: DateTime.now(),
     );
     _room = room;
+    _historyEvents.clear();
+    _historyTerminalRecorded = false;
     _directUpgradeRoomId = directPeer.isNotEmpty ? roomId : null;
     final generation = ++_generation;
     _emit();
@@ -321,13 +386,23 @@ class GroupCallCoordinator {
         return;
       }
       _startPresence(roomId);
+      _recordHistoryEvent(room, phase: 'started');
       for (final member in members) {
         if (member == _local) continue;
         try {
           await _send(member, 'group-invite');
-          if (!_isCurrent(generation, roomId)) return;
-          // Push is a wake hint only; the signed relay invitation remains
-          // the authority for membership and accepting the call.
+        } catch (_) {
+          print('GROUP_CALL_INVITE_FAILED');
+          final states = {..._room!.connectionStates};
+          states[member] = GroupMemberCallState.failed;
+          _room = _room!.copyWith(connectionStates: states);
+          _emit();
+          continue;
+        }
+        if (!_isCurrent(generation, roomId)) return;
+        // Push is a wake hint only; the signed relay invitation remains
+        // the authority for membership and accepting the call.
+        try {
           await relay.sendCallWake(
             recipient: member,
             callId: roomId,
@@ -335,7 +410,7 @@ class GroupCallCoordinator {
             group: true,
           );
         } catch (_) {
-          print('GROUP_CALL_INVITE_FAILED');
+          print('GROUP_CALL_WAKE_FAILED');
         }
       }
       _invitationTimeout = Timer(const Duration(seconds: 60), () {
@@ -344,10 +419,37 @@ class GroupCallCoordinator {
             (current.connectedPeers == 0 ||
                 (_directUpgradeRoomId == roomId &&
                     !_allMembersConnected(current)))) {
+          if (current.connectedPeers == 0 && current.inviter == _local) {
+            _recordHistoryEvent(
+              current,
+              phase: 'ended',
+              outcome: _allInviteesFinished(current) &&
+                      current.connectionStates.values
+                          .any((state) => state == GroupMemberCallState.declined)
+                  ? 'declined'
+                  : 'no_answer',
+            );
+          }
           unawaited(leaveRoom());
         }
       });
+      final current = _room;
+      if (current != null && current.connectedPeers == 0 &&
+          _allInviteesFinished(current)) {
+        final declined = current.connectionStates.values
+            .any((state) => state == GroupMemberCallState.declined);
+        _recordHistoryEvent(
+          current,
+          phase: 'ended',
+          outcome: declined ? 'declined' : 'failed',
+        );
+        await _closeRoom(roomId);
+      }
     } catch (_) {
+      final current = _room;
+      if (current != null && current.roomId == roomId) {
+        _recordHistoryEvent(current, phase: 'ended', outcome: 'failed');
+      }
       await _closeRoom(roomId);
       rethrow;
     }
@@ -384,6 +486,7 @@ class GroupCallCoordinator {
       joinedAt: DateTime.now(),
     );
     _emit();
+    _recordHistoryEvent(room, phase: 'answered', remoteNickname: _local);
     try {
       await _prepareMedia(room.video);
       if (!_isCurrent(generation, room.roomId)) return;
@@ -397,6 +500,18 @@ class GroupCallCoordinator {
       await _announceJoin();
       await _connectJoinedPeers();
     } catch (_) {
+      if (_isCurrent(generation, room.roomId)) {
+        _recordHistoryEvent(
+          room,
+          phase: 'ended',
+          outcome: 'failed',
+          remoteNickname: _local,
+        );
+        try {
+          await _send(room.inviter, 'group-fail')
+              .timeout(const Duration(seconds: 3));
+        } catch (_) { /* Local failure is still recorded. */ }
+      }
       await _closeRoom(room.roomId);
       rethrow;
     }
@@ -408,6 +523,8 @@ class GroupCallCoordinator {
     final generation = _generation;
     if (_decliningGeneration == generation) return;
     _decliningGeneration = generation;
+    _recordHistoryEvent(room, phase: 'ended', outcome: 'declined',
+        remoteNickname: _local);
     try {
       await _send(room.inviter, 'group-reject')
           .timeout(const Duration(seconds: 3));
@@ -534,6 +651,16 @@ class GroupCallCoordinator {
       if (!members.contains(remote) ||
           GroupCallProtocol.membershipDigest(members) !=
               signal.payload['membersDigest']) return;
+      _cancelledGroupRooms.removeWhere(
+        (_, cancelled) => cancelled.expiresAt.isBefore(DateTime.now()),
+      );
+      final cancelled = _cancelledGroupRooms.remove(roomId);
+      if (cancelled != null &&
+          cancelled.inviter == remote &&
+          cancelled.chatId == signal.session.chatId &&
+          cancelled.membersDigest == signal.payload['membersDigest']) {
+        return;
+      }
 
       final room = GroupCallRoom(
         roomId: roomId,
@@ -574,6 +701,31 @@ class GroupCallCoordinator {
       return;
     }
 
+    if (signal.type == 'group-cancel') {
+      final chatId = signal.session.chatId;
+      final digest = signal.payload['membersDigest'] as String;
+      _cancelledGroupRooms.removeWhere(
+        (_, cancelled) => cancelled.expiresAt.isBefore(DateTime.now()),
+      );
+      if (_cancelledGroupRooms.length < 256) {
+        _cancelledGroupRooms[roomId] = _CancelledGroupRoom(
+          inviter: remote,
+          chatId: chatId,
+          membersDigest: digest,
+          expiresAt: DateTime.now().add(const Duration(minutes: 10)),
+        );
+      }
+      final active = _room;
+      if (active != null &&
+          active.roomId == roomId &&
+          active.chatId == chatId &&
+          active.inviter == remote &&
+          active.membersDigest == digest) {
+        await _closeRoom(roomId);
+      }
+      return;
+    }
+
     final room = _room;
     if (room == null || room.roomId != roomId ||
         room.chatId != signal.session.chatId ||
@@ -610,11 +762,45 @@ class GroupCallCoordinator {
         }
         break;
       case 'group-reject':
-      case 'group-leave':
+      case 'group-fail':
         if (_directUpgradeRoomId == roomId) {
           // A failed upgrade must leave the original 1:1 call intact and
           // tell every other invitee to leave the temporary mesh.
+          _recordHistoryEvent(
+            _room!,
+            phase: 'ended',
+            outcome: signal.type == 'group-reject' ? 'declined' : 'failed',
+          );
           await leaveRoom();
+          return;
+        }
+        final joined = {..._room!.joined}..remove(remote);
+        final states = {..._room!.connectionStates};
+        states[remote] = signal.type == 'group-reject'
+            ? GroupMemberCallState.declined
+            : GroupMemberCallState.failed;
+        _room = _room!.copyWith(joined: joined, connectionStates: states);
+        _emit();
+        await _removePeer(remote);
+        if (_room?.inviter == _local &&
+            _room?.connectedPeers == 0 &&
+            _allInviteesFinished(_room!)) {
+          final finishedRoom = _room!;
+          _recordHistoryEvent(
+            finishedRoom,
+            phase: 'ended',
+            outcome: finishedRoom.connectionStates.values
+                    .any((state) => state == GroupMemberCallState.declined)
+                ? 'declined'
+                : 'failed',
+          );
+          await _closeRoom(roomId);
+        }
+        break;
+      case 'group-leave':
+        if (remote == _room!.inviter) {
+          // Compatibility with older clients that ended a room with leave.
+          await _closeRoom(roomId);
           return;
         }
         final joined = {..._room!.joined}..remove(remote);
@@ -623,6 +809,27 @@ class GroupCallCoordinator {
         _room = _room!.copyWith(joined: joined, connectionStates: states);
         _emit();
         await _removePeer(remote);
+        if (_room?.inviter == _local &&
+            _room?.connectedPeers == 0 &&
+            _allInviteesFinished(_room!)) {
+          final finishedRoom = _room!;
+          final hasAnswered = _historyEvents.any(
+            (event) => event.startsWith('answered:'),
+          );
+          final hasDeclined = finishedRoom.connectionStates.values.any(
+            (state) => state == GroupMemberCallState.declined,
+          );
+          _recordHistoryEvent(
+            finishedRoom,
+            phase: 'ended',
+            outcome: hasAnswered
+                ? 'completed'
+                : hasDeclined
+                    ? 'declined'
+                    : 'no_answer',
+          );
+          await _closeRoom(roomId);
+        }
         break;
       case 'group-offer':
         if (!isActive || !_room!.joined.contains(remote)) return;
@@ -1233,12 +1440,20 @@ class GroupCallCoordinator {
       await declineInvitation();
       return;
     }
+    final isInviter = room.inviter == _local;
+    if (isInviter) {
+      _recordHistoryEvent(
+        room,
+        phase: 'ended',
+        outcome: room.connectedPeers > 0 ? 'completed' : 'cancelled',
+      );
+    }
     if (room.phase != GroupCallPhase.ringing) {
       for (final remote in room.members) {
         if (!_isCurrent(generation, room.roomId)) return;
         if (remote == _local) continue;
         try {
-          await _send(remote, 'group-leave')
+          await _send(remote, isInviter ? 'group-cancel' : 'group-leave')
               .timeout(const Duration(seconds: 2));
         } catch (_) { /* Local teardown is unconditional. */ }
       }
@@ -1264,6 +1479,8 @@ class GroupCallCoordinator {
     _earlyIce.clear();
     _remoteMediaRevisions.clear();
     _mediaRevision = 0;
+    _historyEvents.clear();
+    _historyTerminalRecorded = false;
     final peers = _peers.values.toList();
     _peers.clear();
     _creatingPeers.clear();
@@ -1287,6 +1504,11 @@ class GroupCallCoordinator {
 
   Future<void> dispose() async {
     _disposed = true;
+    _cancelledGroupRooms.clear();
+    for (final timer in _historyRetryTimers.values) {
+      timer.cancel();
+    }
+    _historyRetryTimers.clear();
     _nativeGroupCalls.setMethodCallHandler(null);
     await _subscription?.cancel();
     final room = _room;
@@ -1313,4 +1535,18 @@ class _MeshPeer {
   int remoteNegotiation = 0;
   bool offered = false;
   bool remoteDescriptionSet = false;
+}
+
+class _CancelledGroupRoom {
+  const _CancelledGroupRoom({
+    required this.inviter,
+    required this.chatId,
+    required this.membersDigest,
+    required this.expiresAt,
+  });
+
+  final String inviter;
+  final String chatId;
+  final String membersDigest;
+  final DateTime expiresAt;
 }

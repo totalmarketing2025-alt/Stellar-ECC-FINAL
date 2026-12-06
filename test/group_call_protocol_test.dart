@@ -40,6 +40,8 @@ void main() {
       expect(GroupCallProtocol.isValidGroupSignal({...base, 'callId': 'different'}), false);
       expect(GroupCallProtocol.isValidGroupSignal({...base, 'membersDigest': 'x'}), false);
       expect(GroupCallProtocol.isValidGroupSignal({...base, 'type': 'group-delete'}), false);
+      expect(GroupCallProtocol.isValidGroupSignal({...base, 'type': 'group-cancel'}), true);
+      expect(GroupCallProtocol.isValidGroupSignal({...base, 'type': 'group-fail'}), true);
       expect(GroupCallProtocol.isValidGroupSignal({
         ...base, 'type': 'group-media', 'videoEnabled': true, 'mediaRevision': 1,
       }), true);

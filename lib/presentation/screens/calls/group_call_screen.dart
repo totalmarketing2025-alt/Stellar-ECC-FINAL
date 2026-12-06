@@ -314,6 +314,7 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
     switch (state) {
       case GroupMemberCallState.connected: return l10n.memberConnected;
       case GroupMemberCallState.joining: return l10n.connecting;
+      case GroupMemberCallState.declined: return l10n.declined;
       case GroupMemberCallState.left: return l10n.memberLeft;
       case GroupMemberCallState.failed: return l10n.connectionLost;
       case GroupMemberCallState.invited:

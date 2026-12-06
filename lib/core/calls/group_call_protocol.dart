@@ -7,7 +7,8 @@ import 'package:crypto/crypto.dart';
 class GroupCallProtocol {
   static const maxParticipants = 4;
   static const types = <String>{
-    'group-invite', 'group-join', 'group-reject', 'group-leave',
+    'group-invite', 'group-join', 'group-reject', 'group-fail',
+    'group-leave', 'group-cancel',
     'group-offer', 'group-answer', 'group-ice', 'group-media',
   };
 

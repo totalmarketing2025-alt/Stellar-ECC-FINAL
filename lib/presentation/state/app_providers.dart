@@ -263,6 +263,39 @@ final Provider<GroupCallCoordinator> groupCallCoordinatorProvider = Provider<Gro
             .prepareMediaForGroupUpgrade(video: video),
     onDirectUpgradeComplete: (roomId) =>
         ref.read(callCoordinatorProvider).completeGroupUpgrade(roomId),
+    onGroupCallHistoryEvent: (event) async {
+      final repo = ref.read(chatRepositoryProvider);
+      final chatRow = await repo.db.chatDao.byId(event.chatId);
+      if (chatRow == null || chatRow['chat_type'] != 'group') {
+        throw StateError('Cannot resolve group call history chat');
+      }
+      final encodedEvent = event.encode();
+      final rows = await repo.db.messageDao.forChat(event.chatId);
+      for (final row in rows) {
+        if (row['sender_id'] != repo.localNickname ||
+            row['body_plaintext'] != encodedEvent) continue;
+        final messageId = row['message_id'] as String?;
+        if (messageId == null) continue;
+        final status = row['status'] as String?;
+        final transports =
+            await repo.db.transportOutboxDao.forMessageId(messageId);
+        if (transports.isNotEmpty ||
+            status == 'sent' || status == 'delivered' || status == 'read') {
+          ref.invalidate(chatMessagesProvider(event.chatId));
+          ref.invalidate(chatListProvider);
+          return;
+        }
+      }
+      final ttlValue = chatRow['default_ttl_sec'];
+      final ttl = ttlValue is int && ttlValue > 0 ? ttlValue : 3600;
+      await repo.sendDirectMessage(
+        chatId: event.chatId,
+        plaintext: encodedEvent,
+        ttlSeconds: ttl,
+      );
+      ref.invalidate(chatMessagesProvider(event.chatId));
+      ref.invalidate(chatListProvider);
+    },
   );
   coordinator.start();
   ref.onDispose(coordinator.dispose);

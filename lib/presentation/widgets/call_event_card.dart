@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/stellar_theme.dart';
 import '../../l10n/stellar_translations.dart';
+import '../../l10n/app_localizations.dart';
 import '../../domain/models/call_event.dart';
 import '../../domain/models/message.dart';
 
@@ -55,10 +56,18 @@ class CallEventCard extends StatelessWidget {
     Message? answeredMessage;
     CallEventPayload? answered;
     CallEventPayload? terminal;
+    Message? fallbackMessage;
+    CallEventPayload? fallbackEvent;
+    final declinedParticipants = <String>{};
+    final failedParticipants = <String>{};
 
     for (final message in events) {
       final event = CallEventPayload.tryParse(message.bodyPlaintext);
       if (event == null) continue;
+      if (event.groupCall && fallbackEvent == null) {
+        fallbackEvent = event;
+        fallbackMessage = message;
+      }
 
       if (event.phase == 'started') {
         if (startedMessage == null ||
@@ -72,6 +81,16 @@ class CallEventCard extends StatelessWidget {
           answeredMessage = message;
           answered = event;
         }
+      } else if (event.groupCall &&
+          event.phase == 'ended' &&
+          event.outcome == 'declined' &&
+          event.remoteNickname != null) {
+        declinedParticipants.add(event.remoteNickname!);
+      } else if (event.groupCall &&
+          event.phase == 'ended' &&
+          event.outcome == 'failed' &&
+          event.remoteNickname != null) {
+        failedParticipants.add(event.remoteNickname!);
       } else if (terminal == null ||
           _outcomeRank(event.outcome) > _outcomeRank(terminal.outcome) ||
           (_outcomeRank(event.outcome) == _outcomeRank(terminal.outcome) &&
@@ -81,19 +100,29 @@ class CallEventCard extends StatelessWidget {
       }
     }
 
-    final event = started ?? answered ?? terminal;
+    final event = started ?? answered ?? terminal ?? fallbackEvent;
     if (event == null) return const SizedBox.shrink();
 
-    final directionMessage = startedMessage ?? answeredMessage;
+    final directionMessage =
+        startedMessage ?? answeredMessage ?? fallbackMessage;
     final outgoing = directionMessage != null &&
         directionMessage.senderId.toLowerCase() ==
             localNickname.toLowerCase();
 
     final video = event.kind == 'video';
-    final title = stellarText(
-      context,
-      '${outgoing ? 'Outgoing' : 'Incoming'} ${video ? 'video' : 'voice'} call',
-    );
+    final l10n = AppLocalizations.of(context);
+    final title = event.groupCall
+        ? (outgoing
+            ? (video
+                ? l10n.groupOutgoingVideoCall
+                : l10n.groupOutgoingVoiceCall)
+            : (video
+                ? l10n.groupIncomingVideoCall
+                : l10n.groupIncomingVoiceCall))
+        : stellarText(
+            context,
+            '${outgoing ? 'Outgoing' : 'Incoming'} ${video ? 'video' : 'voice'} call',
+          );
 
     String subtitle;
     switch (terminal?.outcome) {
@@ -119,9 +148,17 @@ class CallEventCard extends StatelessWidget {
         subtitle = stellarText(context, 'Failed');
         break;
       default:
-        subtitle = answered != null
-            ? stellarText(context, 'Answered')
-            : stellarText(context, outgoing ? 'Calling…' : 'Incoming call');
+        if (declinedParticipants.isNotEmpty) {
+          subtitle = '${stellarText(context, 'Declined')}: '
+              '${declinedParticipants.join(', ')}';
+        } else if (failedParticipants.isNotEmpty) {
+          subtitle = '${stellarText(context, 'Failed')}: '
+              '${failedParticipants.join(', ')}';
+        } else {
+          subtitle = answered != null
+              ? stellarText(context, 'Answered')
+              : stellarText(context, outgoing ? 'Calling…' : 'Incoming call');
+        }
     }
 
     final timestamp = startedMessage?.sentAt ?? answeredMessage?.sentAt ??

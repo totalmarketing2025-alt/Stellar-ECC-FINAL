@@ -75,4 +75,28 @@ void main() {
     expect(CallEventPayload.tryParse(local.encode())?.chatId,
         'receiver-local-chat');
   });
+
+  test('group call history preserves the group marker across encoding', () {
+    const event = CallEventPayload(
+      callId: callId,
+      chatId: 'group-chat-id',
+      phase: 'ended',
+      kind: 'video',
+      outcome: 'declined',
+      remoteNickname: 'member-one',
+      groupCall: true,
+    );
+    final parsed = CallEventPayload.tryParse(event.encode());
+    expect(parsed?.groupCall, isTrue);
+    expect(parsed?.kind, 'video');
+    expect(parsed?.remoteNickname, 'member-one');
+    expect(parsed?.outcome, 'declined');
+  });
+
+  test('legacy call history defaults to direct call scope', () {
+    const legacy = 'STELLAR_CALL_EVENT_V1:'
+        '{"v":1,"callId":"0123456789abcdef0123456789abcdef",'
+        '"chatId":"old-local-id","phase":"started","kind":"voice"}';
+    expect(CallEventPayload.tryParse(legacy)?.groupCall, isFalse);
+  });
 }
