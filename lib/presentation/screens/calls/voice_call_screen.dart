@@ -10,6 +10,7 @@ import '../../../l10n/stellar_translations.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../core/calls/call_coordinator.dart';
 import '../../../domain/models/call_session.dart';
+import '../../../core/calls/minimized_call.dart';
 import '../../state/app_providers.dart';
 import '../../widgets/stellar_avatar.dart';
 import '../../widgets/incoming_call_actions.dart';
@@ -45,6 +46,8 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
   @override
   void initState() {
     super.initState();
+    _speakerOn = ref.read(restoredCallSpeakerOnProvider) ?? false;
+    ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
     _initCall();
   }
 
@@ -85,6 +88,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
       setState(() {
         _session = session;
       });
+      _syncProximity();
 
       if (session.state == CallState.ended ||
           session.state == CallState.failed) {
@@ -95,7 +99,10 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
     _sessionSubscription = coordinator.sessionStream.listen(handleSession);
 
     final active = coordinator.activeSession;
-    if (active != null && active.chatId == widget.chatId) {
+    final hasExistingSession = active != null &&
+        active.chatId == widget.chatId && active.kind == CallKind.voice &&
+        active.state != CallState.ended && active.state != CallState.failed;
+    if (hasExistingSession && active != null) {
       handleSession(active);
     }
 
@@ -106,7 +113,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
       setState(() {});
     });
 
-    if (widget.incoming) {
+    if (widget.incoming || hasExistingSession) {
       return;
     }
 
@@ -144,6 +151,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
     if (_closingCallScreen || !mounted) return;
 
     _closingCallScreen = true;
+    ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -156,6 +164,33 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
         context.go('/chat/${Uri.encodeComponent(widget.chatId)}');
       }
     });
+  }
+
+  bool get _canMinimize => _session?.state == CallState.connected;
+
+  Future<void> _syncProximity() async {
+    final session = _session;
+    await ref.read(callPlatformBridgeProvider).setCallProximityEnabled(
+          session?.state == CallState.connected &&
+              !_speakerOn &&
+              session?.localVideoEnabled != true &&
+              session?.remoteVideoEnabled != true,
+        );
+  }
+
+  void _minimizeCall() {
+    final session = _callCoordinator?.activeSession ?? _session;
+    if (!_canMinimize || session == null || session.callId.isEmpty) return;
+    ref.read(minimizedCallProvider.notifier).state = MinimizedCall(
+      kind: MinimizedCallKind.voice,
+      chatId: session.chatId,
+      callId: session.callId,
+      title: session.remoteNickname ?? widget.chatId,
+      speakerOn: _speakerOn,
+    );
+    unawaited(ref.read(callPlatformBridgeProvider)
+        .setCallProximityEnabled(false));
+    context.go('/chat/${Uri.encodeComponent(session.chatId)}');
   }
 
   Future<void> _toggleVideo() async {
@@ -189,12 +224,20 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
         ref.read(groupCallCoordinatorProvider).isDirectUpgradeInProgress;
     if (coordinator != null &&
         session != null &&
-        !upgradingToGroup &&
         session.chatId == widget.chatId &&
         session.kind == CallKind.voice) {
-      unawaited(coordinator.endActiveCall());
+      if (!upgradingToGroup &&
+          ref.read(minimizedCallProvider)?.callId != session.callId) {
+        unawaited(coordinator.endActiveCall());
+      }
+      coordinator.detachRenderers(
+        local: _localRenderer,
+        remote: _remoteRenderer,
+      );
     }
 
+    unawaited(ref.read(callPlatformBridgeProvider)
+        .setCallProximityEnabled(false));
     _localRenderer.dispose();
     _remoteRenderer.dispose();
     super.dispose();
@@ -209,7 +252,12 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
         : widget.chatId;
     final stateLabel = _stateLabel(session, l10n);
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_canMinimize,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _canMinimize) _minimizeCall();
+      },
+      child: Scaffold(
       backgroundColor: StellarColors.bgPrimary,
       body: Stack(
         children: [
@@ -251,7 +299,19 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
           SafeArea(
             child: Column(
           children: [
-            const SizedBox(height: 48),
+            Row(
+              children: [
+                if (_canMinimize)
+                  IconButton(
+                    tooltip: stellarText(context, 'Minimize call'),
+                    onPressed: _minimizeCall,
+                    icon: const Icon(Icons.keyboard_arrow_down),
+                    color: Colors.white,
+                  ),
+                const Spacer(),
+              ],
+            ),
+            const SizedBox(height: 8),
             if (session?.remoteVideoEnabled != true)
               StellarAvatar(seed: identity, label: identity, size: 120),
             const SizedBox(height: 24),
@@ -309,10 +369,11 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
                 setState(() => _muted = !_muted);
                 _callCoordinator?.toggleMute(_muted);
               },
-              onToggleSpeaker: () {
+              onToggleSpeaker: () async {
                 final next = !_speakerOn;
                 setState(() => _speakerOn = next);
-                _callCoordinator?.setSpeakerphone(next);
+                await _callCoordinator?.setSpeakerphone(next);
+                unawaited(_syncProximity());
               },
               onAddParticipant: session?.state == CallState.connected
                   ? () => unawaited(addParticipantToActiveCall(
@@ -331,6 +392,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
           ),
         ),
         ],
+      ),
       ),
     );
   }

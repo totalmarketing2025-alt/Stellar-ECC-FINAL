@@ -12,6 +12,7 @@ import 'router.dart';
 import '../presentation/state/relay_listener.dart';
 import '../presentation/state/incoming_message_pulse.dart';
 import '../presentation/state/app_providers.dart';
+import '../presentation/widgets/active_call_mini_overlay.dart';
 import '../presentation/state/security_providers.dart';
 import '../core/calls/call_coordinator.dart';
 import '../core/calls/group_call_coordinator.dart';
@@ -414,6 +415,7 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
           fit: StackFit.expand,
           children: [
             child ?? const SizedBox.shrink(),
+            ActiveCallMiniOverlay(router: router),
             const _WantedModeGlowHost(),
             const _StellarIncomingEdgeGlow(),
           ],

@@ -61,6 +61,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var shareChannel: MethodChannel? = null
     private lateinit var wantedModeEventMonitor: WantedModeEventMonitor
     private lateinit var wantedModeChallengeStore: WantedModeChallengeStore
+    private lateinit var callProximityController: ecc.stellar.app.calls.StellarCallProximityController
     private var callActionHandlerReady = false
     private var pendingStartupPermissionResult: MethodChannel.Result? = null
 
@@ -125,6 +126,8 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        callProximityController =
+            ecc.stellar.app.calls.StellarCallProximityController(applicationContext)
 
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
@@ -134,6 +137,27 @@ class MainActivity : FlutterFragmentActivity() {
         // Notification action PendingIntents can cold-start the activity
         // after Android has recreated the app process.
         deliverIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::callProximityController.isInitialized) {
+            callProximityController.onActivityResumed()
+        }
+    }
+
+    override fun onPause() {
+        if (::callProximityController.isInitialized) {
+            callProximityController.onActivityPaused()
+        }
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        if (::callProximityController.isInitialized) {
+            callProximityController.release()
+        }
+        super.onDestroy()
     }
 
     override fun configureFlutterEngine(
@@ -155,6 +179,17 @@ class MainActivity : FlutterFragmentActivity() {
                         StellarMessageNotifications.show(applicationContext, messageKey)
                     )
                 }
+            }
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "ecc.stellar.app/proximity"
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "setEnabled") {
+                result.notImplemented()
+            } else {
+                val enabled = call.argument<Boolean>("enabled") == true
+                result.success(callProximityController.setEnabled(enabled))
             }
         }
         MethodChannel(

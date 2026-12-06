@@ -6,11 +6,14 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   const channel = MethodChannel('ecc.stellar.app/calls');
+  const proximityChannel = MethodChannel('ecc.stellar.app/proximity');
   final invocations = <MethodCall>[];
+  final proximityInvocations = <MethodCall>[];
   var externalActive = false;
 
   setUp(() {
     invocations.clear();
+    proximityInvocations.clear();
     externalActive = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
@@ -20,11 +23,18 @@ void main() {
       if (call.method == 'isExternalCallActive') return externalActive;
       return null;
     });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(proximityChannel, (call) async {
+      proximityInvocations.add(call);
+      return true;
+    });
   });
 
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(proximityChannel, null);
   });
 
   test('queries Android for an active external call', () async {
@@ -35,6 +45,28 @@ void main() {
       invocations.any((call) => call.method == 'isExternalCallActive'),
       isTrue,
     );
+    await bridge.dispose();
+  });
+
+  test('enables Android proximity screen-off for earpiece call audio', () async {
+    final bridge = CallPlatformBridge();
+
+    expect(await bridge.setCallProximityEnabled(true), isTrue);
+    expect(proximityInvocations.single.method, 'setEnabled');
+    expect(proximityInvocations.single.arguments, {'enabled': true});
+
+    await bridge.setCallProximityEnabled(false);
+    expect(proximityInvocations.last.arguments, {'enabled': false});
+    await bridge.dispose();
+  });
+
+  test('proximity bridge safely handles platforms without Android support',
+      () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(proximityChannel, null);
+    final bridge = CallPlatformBridge();
+
+    expect(await bridge.setCallProximityEnabled(true), isFalse);
     await bridge.dispose();
   });
 
