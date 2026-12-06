@@ -56,7 +56,7 @@ jobs:
             $iscc = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Inno Setup 6\ISCC.exe'
           }
           if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found at $iscc" }
-          & $iscc /DAppVersion=0.1.1 /DBuildDir="$PWD\build\windows\x64\runner\Release" /DVCRedistPath="$env:VCRedistPath" windows\installer\StellarECC.iss
+          $versionLine = Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*(.+)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Publish installer to GitHub Release
@@ -65,7 +65,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $versionLine = Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*(.+)        uses: actions/upload-artifact@v4
+          $versionLine = Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*(.+)$' | Select-Object -First 1
+          if (-not $versionLine) { throw 'Could not read app version from pubspec.yaml.' }
+          $fullVersion = $versionLine.Matches[0].Groups[1].Value.Trim()
+          $appVersion = $fullVersion.Split('+')[0]
+          $tag = "v$fullVersion"
+          $installer = Join-Path $PWD "dist/StellarECCSetup-$appVersion-x64.exe"
+          if (-not (Test-Path $installer)) { throw "Windows installer not found: $installer" }
+          gh release view "$tag" --json tagName *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "$tag" $installer --clobber
+          } else {
+            gh release create "$tag" $installer --title "Stellar ECC $fullVersion" --notes "Windows installer for Stellar ECC $fullVersion."
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows release bundle
+        uses: actions/upload-artifact@v4
         with:
           name: stellar-ecc-windows-x64-release
           path: build/windows/x64/runner/Release/
@@ -83,15 +99,8 @@ jobs:
           if (-not $versionLine) { throw 'Could not read app version from pubspec.yaml.' }
           $fullVersion = $versionLine.Matches[0].Groups[1].Value.Trim()
           $appVersion = $fullVersion.Split('+')[0]
-          $tag = "v$fullVersion"
-          $installer = Get-ChildItem 'dist/StellarECCSetup-*-x64.exe' | Select-Object -First 1
-          if (-not $installer) { throw 'Windows installer was not produced.' }
-          gh release view "$tag" --json tagName *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload "$tag" $installer.FullName --clobber
-          } else {
-            gh release create "$tag" $installer.FullName --title "Stellar ECC $fullVersion" --notes "Windows installer for Stellar ECC $fullVersion."
-          }
+          $buildDir = Join-Path $PWD 'build\windows\x64\runner\Release'
+          & $iscc "/DAppVersion=$appVersion" "/DBuildDir=$buildDir" "/DVCRedistPath=$env:VCRedistPath" 'windows\installer\StellarECC.iss'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows release bundle
