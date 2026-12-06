@@ -33,13 +33,12 @@ void main() {
     expect(notification, contains('PendingIntent.FLAG_IMMUTABLE'));
 
     final incomingStart = activity.indexOf('ACTION_INCOMING -> {');
-    final answerStart = activity.indexOf('ACTION_ANSWER -> {');
-    final incomingEnd = activity.indexOf('ACTION_ANSWER -> {', incomingStart);
+    final incomingEnd = activity.indexOf('else -> finish()', incomingStart);
     expect(incomingStart, greaterThanOrEqualTo(0));
-    expect(answerStart, greaterThan(incomingStart));
     expect(incomingEnd, greaterThan(incomingStart));
-    expect(activity.substring(incomingStart, incomingEnd),
-        contains('showIncomingCall(callId, remote, kind, chatId)'));
+    final incomingBranch = activity.substring(incomingStart, incomingEnd);
+    expect(incomingBranch, contains('showIncomingCall(callId, remote, kind, chatId)'));
+    expect(incomingBranch, isNot(contains('forwardAction(')));
   });
 
   test('Android CallStyle owns the two buttons on API 31+', () {
