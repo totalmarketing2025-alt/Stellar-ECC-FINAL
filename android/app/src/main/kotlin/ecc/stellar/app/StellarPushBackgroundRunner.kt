@@ -60,8 +60,8 @@ object StellarPushBackgroundRunner {
 
                     channel.setMethodCallHandler { call, result ->
                         if (call.method == "showMessageNotification") {
-                            val messageKey = call.arguments as? String
-                            val shown = !messageKey.isNullOrBlank() &&
+                            val messageKey = call.arguments as? String ?: ""
+                            val shown = messageKey.isNotBlank() &&
                                 StellarMessageNotifications.show(context, messageKey)
                             Log.i(
                                 "StellarFCM",
