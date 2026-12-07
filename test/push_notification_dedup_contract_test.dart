@@ -40,7 +40,10 @@ void main() {
     expect(backgroundHandler, contains("'showMessageNotification'"));
     expect(backgroundHandler, contains('envelope.deliveryToken'));
     expect(backgroundRunner, contains('"showMessageNotification"'));
-    expect(backgroundRunner, contains('StellarMessageNotifications.show(context, messageKey)'));
+    expect(
+      backgroundRunner,
+      contains('StellarMessageNotifications.show(context, messageKey)'),
+    );
   });
 
   test('foreground notifications follow persisted, decrypted messages', () {
