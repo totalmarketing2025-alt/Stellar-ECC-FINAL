@@ -59,7 +59,17 @@ object StellarPushBackgroundRunner {
                     )
 
                     channel.setMethodCallHandler { call, result ->
-                        if (call.method == "registerVerifiedGroupInvitation") {
+                        if (call.method == "showMessageNotification") {
+                            val messageKey = call.arguments as? String
+                            val shown = !messageKey.isNullOrBlank() &&
+                                StellarMessageNotifications.show(context, messageKey)
+                            Log.i(
+                                "StellarFCM",
+                                if (shown) "Verified background message notification shown"
+                                else "Background message notification blocked"
+                            )
+                            result.success(shown)
+                        } else if (call.method == "registerVerifiedGroupInvitation") {
                             val arguments = call.arguments as? Map<*, *>
                             val roomId = arguments?.get("roomId") as? String
                             if (roomId.isNullOrBlank() ||
