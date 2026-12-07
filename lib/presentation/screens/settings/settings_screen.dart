@@ -437,6 +437,63 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       appBar: AppBar(title: Text(l10n.settingsTitle)),
       body: ListView(
         children: [
+          _SectionHeader(stellarText(context, "General")),
+          ListTile(
+            leading: const Icon(Icons.language, color: StellarColors.accentBlue),
+            title: Text(l10n.language),
+            subtitle: Text(
+              '${l10n.followsDeviceLanguage}: ${_languageName(
+                Localizations.localeOf(context).languageCode,
+                l10n,
+              )}',
+            ),
+          ),
+          _SectionHeader(l10n.accountSection),
+          ListTile(
+            leading: const Icon(Icons.alternate_email, color: StellarColors.accentBlue),
+            title: Text(stellarText(context, "Nickname")),
+            subtitle: Text(nickname),
+          ),
+          ListTile(
+            leading: const Icon(Icons.account_circle_outlined, color: StellarColors.accentBlue),
+            title: Text(stellarText(context, "My Profile")),
+            subtitle: Text(stellarText(context, "View or change your profile photo")),
+            trailing: const Icon(Icons.chevron_right, color: StellarColors.textSecondary),
+            onTap: () {
+              if (nickname == '—' || nickname.trim().isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Your profile is not ready yet.')),
+                );
+                return;
+              }
+              context.push('/profile/${Uri.encodeComponent(nickname.trim())}');
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.qr_code, color: StellarColors.accentBlue),
+            title: Text(stellarText(context, "Safety number / QR")),
+            onTap: () => context.push('/security'),
+          ),
+          ListTile(
+            leading: _accountDeletionInProgress
+                ? const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.delete_forever_outlined, color: StellarColors.danger),
+            title: Text(
+              stellarText(context, _accountDeletionInProgress
+                  ? "Requesting account deletion..."
+                  : "Delete account"),
+              style: const TextStyle(color: StellarColors.danger),
+            ),
+            subtitle: Text(stellarText(context, "Permanently delete your Stellar account and associated server data")),
+            onTap: _accountDeletionInProgress || nickname == '—' || nickname.trim().isEmpty
+                ? null
+                : () => _confirmDeleteAccount(context, nickname.trim()),
+          ),
+
           _SectionHeader(stellarText(context, "Security")),
           ListTile(
             leading: const Icon(Icons.shield_outlined, color: StellarColors.accentBlue),
@@ -500,63 +557,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             trailing: const Icon(Icons.chevron_right, color: StellarColors.textSecondary),
             onTap: () => context.push('/settings/recovery'),
           ),
-          _SectionHeader(stellarText(context, "General")),
-          ListTile(
-            leading: const Icon(Icons.language, color: StellarColors.accentBlue),
-            title: Text(l10n.language),
-            subtitle: Text(
-              '${l10n.followsDeviceLanguage}: ${_languageName(
-                Localizations.localeOf(context).languageCode,
-                l10n,
-              )}',
-            ),
-          ),
-          _SectionHeader(l10n.accountSection),
-          ListTile(
-            leading: const Icon(Icons.alternate_email, color: StellarColors.accentBlue),
-            title: Text(stellarText(context, "Nickname")),
-            subtitle: Text(nickname),
-          ),
-          ListTile(
-            leading: const Icon(Icons.account_circle_outlined, color: StellarColors.accentBlue),
-            title: Text(stellarText(context, "My Profile")),
-            subtitle: Text(stellarText(context, "View or change your profile photo")),
-            trailing: const Icon(Icons.chevron_right, color: StellarColors.textSecondary),
-            onTap: () {
-              if (nickname == '—' || nickname.trim().isEmpty) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Your profile is not ready yet.')),
-                );
-                return;
-              }
-              context.push('/profile/${Uri.encodeComponent(nickname.trim())}');
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.qr_code, color: StellarColors.accentBlue),
-            title: Text(stellarText(context, "Safety number / QR")),
-            onTap: () => context.push('/security'),
-          ),
-          ListTile(
-            leading: _accountDeletionInProgress
-                ? const SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.delete_forever_outlined, color: StellarColors.danger),
-            title: Text(
-              stellarText(context, _accountDeletionInProgress
-                  ? "Requesting account deletion..."
-                  : "Delete account"),
-              style: const TextStyle(color: StellarColors.danger),
-            ),
-            subtitle: Text(stellarText(context, "Permanently delete your Stellar account and associated server data")),
-            onTap: _accountDeletionInProgress || nickname == '—' || nickname.trim().isEmpty
-                ? null
-                : () => _confirmDeleteAccount(context, nickname.trim()),
-          ),
-
           _SectionHeader(l10n.privacySection),
           ListTile(
             leading: const Icon(Icons.policy_outlined, color: StellarColors.accentBlue),
