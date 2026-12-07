@@ -15,6 +15,10 @@ void main() {
   final backgroundHandler = File(
     'lib/core/network/push_background_handler.dart',
   ).readAsStringSync();
+  final backgroundRunner = File(
+    'android/app/src/main/kotlin/ecc/stellar/app/'
+    'StellarPushBackgroundRunner.kt',
+  ).readAsStringSync();
   final relayListener = File(
     'lib/presentation/state/relay_listener.dart',
   ).readAsStringSync();
@@ -30,10 +34,13 @@ void main() {
     expect(helper, contains('stableId(messageKey)'));
   });
 
-  test('background relay sync does not duplicate the FCM system notification', () {
+  test('background relay sync posts one decrypted local notification', () {
     expect(backgroundHandler, contains('receiveDecryptedEnvelope'));
     expect(backgroundHandler, contains('markEnvelopeProcessed'));
-    expect(backgroundHandler, isNot(contains("'showMessageNotification'")));
+    expect(backgroundHandler, contains("'showMessageNotification'"));
+    expect(backgroundHandler, contains('envelope.deliveryToken'));
+    expect(backgroundRunner, contains('"showMessageNotification"'));
+    expect(backgroundRunner, contains('StellarMessageNotifications.show(context, messageKey)'));
   });
 
   test('foreground notifications follow persisted, decrypted messages', () {
