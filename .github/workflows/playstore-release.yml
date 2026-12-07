@@ -132,16 +132,19 @@ jobs:
       - name: Publish signed APK to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ vars.STELLAR_RELEASE_VERSION }}
         shell: bash
         run: |
           set -euo pipefail
-          version="${VERSION:-$(sed -n 's/^version: //p' pubspec.yaml | cut -d+ -f1)+$(sed -n 's/^version: //p' pubspec.yaml | cut -d+ -f2)}"
+          version="$(sed -n 's/^version: //p' pubspec.yaml)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]]; then
+            echo "::error::pubspec.yaml has an invalid release version."
+            exit 1
+          fi
           tag="v${version}"
           apk="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$apk"
           release_title="Stellar ECC $version — Android & Windows"
-          release_notes="Signed Android release for Stellar ECC $version. Reorganizes app settings into General, Account, Security, Privacy, Chats, App Lock, and Notifications, with translated section labels."
+          release_notes="Signed Android release for Stellar ECC $version. Fixes duplicate message notifications by using data-only FCM wakes and posting one local notification after authenticated message processing, including in background sync."
 
           if gh release view "$tag" --json tagName >/dev/null 2>&1; then
             gh release upload "$tag" "$apk#Stellar ECC $version APK" --clobber
