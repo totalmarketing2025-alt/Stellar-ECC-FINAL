@@ -11,6 +11,7 @@ import '../../../l10n/app_localizations.dart';
 import '../../../core/calls/call_coordinator.dart';
 import '../../../domain/models/call_session.dart';
 import '../../../core/calls/minimized_call.dart';
+import '../../../core/calls/call_system_ui.dart';
 import '../../state/app_providers.dart';
 import '../../widgets/stellar_avatar.dart';
 import '../../widgets/incoming_call_actions.dart';
@@ -46,6 +47,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
   @override
   void initState() {
     super.initState();
+    CallSystemUi.enter();
     _speakerOn = ref.read(restoredCallSpeakerOnProvider) ?? false;
     ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
     _initCall();
@@ -240,6 +242,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
         .setCallProximityEnabled(false));
     _localRenderer.dispose();
     _remoteRenderer.dispose();
+    CallSystemUi.leave();
     super.dispose();
   }
 
