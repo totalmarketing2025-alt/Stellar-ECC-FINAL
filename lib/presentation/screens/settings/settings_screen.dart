@@ -437,35 +437,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       appBar: AppBar(title: Text(l10n.settingsTitle)),
       body: ListView(
         children: [
-          ListTile(
-            leading: const Icon(Icons.shield_outlined, color: StellarColors.accentBlue),
-            title: Text(stellarText(context, "Security Center")),
-            subtitle: Text('Score: ${ref.watch(securityScoreProvider)}/100'),
-            trailing: const Icon(Icons.chevron_right, color: StellarColors.textSecondary),
-            onTap: () => context.push('/security'),
-          ),
-          const Divider(color: StellarColors.bgElevated),
-          ListTile(
-            leading: const Icon(
-              Icons.shield_moon_outlined,
-              color: StellarColors.accentBlue,
-            ),
-            title: Text(stellarText(context, "Stellar Security")),
-            subtitle: Text(stellarText(context, "Learn how Stellar protects you")),
-            trailing: const Icon(
-              Icons.chevron_right,
-              color: StellarColors.textSecondary,
-            ),
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const StellarSecurityScreen(),
-                ),
-              );
-            },
-          ),
-          const Divider(color: StellarColors.bgElevated),
-
+          _SectionHeader(stellarText(context, "General")),
           ListTile(
             leading: const Icon(Icons.language, color: StellarColors.accentBlue),
             title: Text(l10n.language),
@@ -503,12 +475,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             onTap: () => context.push('/security'),
           ),
           ListTile(
-            leading: const Icon(Icons.warning_amber_rounded, color: StellarColors.danger),
-            title: Text(stellarText(context, "Reset Identity"), style: TextStyle(color: StellarColors.danger)),
-            subtitle: Text(stellarText(context, "Invalidates all sessions — contacts must re-verify you")),
-            onTap: () => _confirmResetIdentity(context),
-          ),
-          ListTile(
             leading: _accountDeletionInProgress
                 ? const SizedBox(
                     width: 24,
@@ -527,6 +493,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                 ? null
                 : () => _confirmDeleteAccount(context, nickname.trim()),
           ),
+
+          _SectionHeader(stellarText(context, "Security")),
+          ListTile(
+            leading: const Icon(Icons.shield_outlined, color: StellarColors.accentBlue),
+            title: Text(stellarText(context, "Security Center")),
+            subtitle: Text('Score: ${ref.watch(securityScoreProvider)}/100'),
+            trailing: const Icon(Icons.chevron_right, color: StellarColors.textSecondary),
+            onTap: () => context.push('/security'),
+          ),
+          const Divider(color: StellarColors.bgElevated),
+          ListTile(
+            leading: const Icon(
+              Icons.shield_moon_outlined,
+              color: StellarColors.accentBlue,
+            ),
+            title: Text(stellarText(context, "Stellar Security")),
+            subtitle: Text(stellarText(context, "Learn how Stellar protects you")),
+            trailing: const Icon(
+              Icons.chevron_right,
+              color: StellarColors.textSecondary,
+            ),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const StellarSecurityScreen(),
+                ),
+              );
+            },
+          ),
+          const Divider(color: StellarColors.bgElevated),
 
           ListTile(
             leading: const Icon(
@@ -548,6 +544,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             },
           ),
 
+          ListTile(
+            leading: const Icon(Icons.warning_amber_rounded, color: StellarColors.danger),
+            title: Text(stellarText(context, "Reset Identity"), style: TextStyle(color: StellarColors.danger)),
+            subtitle: Text(stellarText(context, "Invalidates all sessions — contacts must re-verify you")),
+            onTap: () => _confirmResetIdentity(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.key_outlined, color: StellarColors.accentPurple),
+            title: Text(stellarText(context, 'Account and Story recovery')),
+            subtitle: Text(stellarText(context, 'Create or replace an encrypted recovery file')),
+            trailing: const Icon(Icons.chevron_right, color: StellarColors.textSecondary),
+            onTap: () => context.push('/settings/recovery'),
+          ),
           _SectionHeader(l10n.privacySection),
           ListTile(
             leading: const Icon(Icons.policy_outlined, color: StellarColors.accentBlue),
@@ -575,13 +584,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             title: Text(stellarText(context, "Cloud backups")),
             subtitle: Text(stellarText(context, "Off — app data is excluded from device backups by design")),
           ),
-          ListTile(
-            leading: const Icon(Icons.key_outlined, color: StellarColors.accentPurple),
-            title: Text(stellarText(context, 'Account and Story recovery')),
-            subtitle: Text(stellarText(context, 'Create or replace an encrypted recovery file')),
-            trailing: const Icon(Icons.chevron_right, color: StellarColors.textSecondary),
-            onTap: () => context.push('/settings/recovery'),
-          ),
+
 
           _SectionHeader(l10n.chatsSection),
           ListTile(
@@ -692,12 +695,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             onTap: () => _showPreviewLevelPicker(context),
           ),
 
-          _SectionHeader(l10n.aboutSection),
-          ListTile(
-            leading: const Icon(Icons.security, color: StellarColors.textSecondary),
-            title: Text(stellarText(context, "Security audit checklist")),
-            onTap: () {},
-          ),
+
         ],
       ),
     );
