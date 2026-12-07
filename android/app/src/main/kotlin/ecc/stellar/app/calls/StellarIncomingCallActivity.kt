@@ -1,8 +1,10 @@
 package ecc.stellar.app.calls
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -14,6 +16,37 @@ import android.widget.TextView
 import ecc.stellar.app.R
 
 class StellarIncomingCallActivity : Activity() {
+
+    private var displayedIncomingCallId: String? = null
+    private var callEndedReceiverRegistered = false
+
+    private val callEndedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != ACTION_CALL_ENDED) return
+            val endedCallId = intent.getStringExtra(StellarCallManager.EXTRA_CALL_ID)
+            if (endedCallId == displayedIncomingCallId) finish()
+        }
+    }
+
+    private fun observeIncomingCallEnd(callId: String) {
+        displayedIncomingCallId = callId
+        val filter = IntentFilter(ACTION_CALL_ENDED)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(callEndedReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(callEndedReceiver, filter)
+        }
+        callEndedReceiverRegistered = true
+    }
+
+    override fun onDestroy() {
+        if (callEndedReceiverRegistered) {
+            unregisterReceiver(callEndedReceiver)
+            callEndedReceiverRegistered = false
+        }
+        super.onDestroy()
+    }
 
     /** Keep the lock-screen incoming-call UI edge-to-edge and immersive. */
     private fun applyImmersiveMode() {
@@ -54,6 +87,7 @@ class StellarIncomingCallActivity : Activity() {
         const val ACTION_ANSWER = "ecc.stellar.app.calls.ANSWER"
         const val ACTION_REJECT = "ecc.stellar.app.calls.REJECT"
         const val ACTION_END = "ecc.stellar.app.calls.END"
+        const val ACTION_CALL_ENDED = "ecc.stellar.app.calls.CALL_ENDED"
 
         fun launchAction(
             context: Context,
@@ -165,6 +199,7 @@ class StellarIncomingCallActivity : Activity() {
         kind: String,
         chatId: String?,
     ) {
+        observeIncomingCallEnd(callId)
         val blue = Color.rgb(74, 124, 255)
         val purple = Color.rgb(139, 92, 246)
         val success = Color.rgb(52, 211, 153)
