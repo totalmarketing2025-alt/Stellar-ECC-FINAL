@@ -144,7 +144,7 @@ jobs:
           apk="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$apk"
           release_title="Stellar ECC $version — Android & Windows"
-          release_notes="Signed Android release for Stellar ECC $version. Fixes duplicate message notifications by using data-only FCM wakes and posting one local notification after authenticated message processing, including in background sync."
+          release_notes="Signed Android release for Stellar ECC $version. Adds immersive full-screen incoming, voice, video, and group call screens, plus more reliable dismissal when an incoming call ends."
 
           if gh release view "$tag" --json tagName >/dev/null 2>&1; then
             gh release upload "$tag" "$apk#Stellar ECC $version APK" --clobber

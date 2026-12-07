@@ -11,6 +11,7 @@ import '../../../l10n/app_localizations.dart';
 import '../../../core/calls/call_coordinator.dart';
 import '../../../domain/models/call_session.dart';
 import '../../../core/calls/minimized_call.dart';
+import '../../../core/calls/call_system_ui.dart';
 import '../../state/app_providers.dart';
 import '../../widgets/call_control_dock.dart';
 import 'add_participant_to_call_dialog.dart';
@@ -47,6 +48,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
   @override
   void initState() {
     super.initState();
+    CallSystemUi.enter();
     _speakerOn = ref.read(restoredCallSpeakerOnProvider) ?? true;
     ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
     _initCall();
@@ -234,6 +236,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
         .setCallProximityEnabled(false));
     _localRenderer.dispose();
     _remoteRenderer.dispose();
+    CallSystemUi.leave();
     super.dispose();
   }
 

@@ -74,6 +74,41 @@ void main() {
     expect(router, contains("state.uri.queryParameters['incoming'] == '1'"));
   });
 
+  test('incoming-call Activity hides system bars and reapplies immersive mode', () {
+    expect(activity, contains('WindowInsets.Type.statusBars()'));
+    expect(activity, contains('WindowInsets.Type.navigationBars()'));
+    expect(activity, contains('BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE'));
+    expect(activity, contains('SYSTEM_UI_FLAG_IMMERSIVE_STICKY'));
+    expect(activity, contains('override fun onResume()'));
+    expect(activity, contains('override fun onWindowFocusChanged(hasFocus: Boolean)'));
+  });
+
+  test('all Android call routes hide bars and restore them on exit', () {
+    final helper = File('lib/core/calls/call_system_ui.dart').readAsStringSync();
+    expect(helper, contains('SystemUiMode.immersiveSticky'));
+    expect(helper, contains('SystemUiMode.manual'));
+    expect(helper, contains('SystemUiOverlay.values'));
+    for (final path in [
+      'lib/presentation/screens/calls/voice_call_screen.dart',
+      'lib/presentation/screens/calls/video_call_screen.dart',
+      'lib/presentation/screens/calls/group_call_screen.dart',
+    ]) {
+      final screen = File(path).readAsStringSync();
+      expect(screen, contains('CallSystemUi.enter()'));
+      expect(screen, contains('CallSystemUi.leave()'));
+    }
+  });
+
+  test('remote call end closes only the matching incoming Activity', () {
+    final manager = File(
+      'android/app/src/main/kotlin/ecc/stellar/app/calls/StellarCallManager.kt',
+    ).readAsStringSync();
+    expect(activity, contains('ACTION_CALL_ENDED'));
+    expect(activity, contains('endedCallId == displayedIncomingCallId'));
+    expect(manager, contains('setPackage(context.packageName)'));
+    expect(manager, contains('putExtra(EXTRA_CALL_ID, callId)'));
+  });
+
   test('Answer and reject buttons forward their explicit call actions', () {
     expect(activity, contains('forwardAction("answer", callId, remote, kind, chatId)'));
     expect(activity, contains('forwardAction("reject", callId, remote, kind, chatId)'));
