@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -384,12 +385,35 @@ Future<void> stellarPushBackgroundMain() async {
                 rawEnvelope: bytes,
               );
 
-              await chatRepository.receiveDecryptedEnvelope(
+              final message =
+                  await chatRepository.receiveDecryptedEnvelope(
                 decrypted: decrypted,
               );
 
+              // Match the foreground notification path: notify only after
+              // successful decrypt + persistence, using the envelope token
+              // so foreground/background races replace the same OS entry.
+              if (Platform.isAndroid && message != null) {
+                final messageKey = envelope.deliveryToken
+                    .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+                    .join();
+                try {
+                  await backgroundChannel.invokeMethod<bool>(
+                    'showMessageNotification',
+                    messageKey,
+                  );
+                } catch (error, stackTrace) {
+                  developer.log(
+                    'Background message notification could not be posted.',
+                    name: 'stellar_ecc.push.background',
+                    error: error,
+                    stackTrace: stackTrace,
+                  );
+                }
+              }
+
               developer.log(
-                'Background envelope application processing completed.',
+                'Background envelope application completed.',
                 name: 'stellar_ecc.push.background',
               );
 
