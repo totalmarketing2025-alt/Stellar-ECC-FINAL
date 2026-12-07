@@ -12,6 +12,7 @@ import '../../../l10n/stellar_translations.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../domain/models/group_call_room.dart';
 import '../../../core/calls/minimized_call.dart';
+import '../../../core/calls/call_system_ui.dart';
 import '../../state/app_providers.dart';
 import '../../widgets/call_control_dock.dart';
 import '../../widgets/stellar_avatar.dart';
@@ -47,6 +48,7 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
   @override
   void initState() {
     super.initState();
+    CallSystemUi.enter();
     _speakerOn = ref.read(restoredCallSpeakerOnProvider) ?? true;
     ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
     unawaited(_init());
@@ -206,6 +208,7 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
     unawaited(ref.read(callPlatformBridgeProvider)
         .setCallProximityEnabled(false));
     _localRenderer.dispose();
+    CallSystemUi.leave();
     super.dispose();
   }
 
