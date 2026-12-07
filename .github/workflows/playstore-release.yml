@@ -140,10 +140,23 @@ jobs:
           tag="v${version}"
           apk="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$apk"
-          gh release create "$tag" "$apk#Stellar ECC $version APK" \
-            --title "Stellar ECC $version — Android" \
-            --notes "Signed Android release for Stellar ECC $version. Reorganizes app settings into General, Account, Security, Privacy, Chats, App Lock, and Notifications, with translated section labels." \
-            --target "$GITHUB_SHA"
+          release_title="Stellar ECC $version — Android & Windows"
+          release_notes="Signed Android release for Stellar ECC $version. Reorganizes app settings into General, Account, Security, Privacy, Chats, App Lock, and Notifications, with translated section labels."
+
+          if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk#Stellar ECC $version APK" --clobber
+          else
+            if ! gh release create "$tag" "$apk#Stellar ECC $version APK" \
+              --title "$release_title" \
+              --notes "$release_notes" \
+              --target "$GITHUB_SHA"; then
+              # Windows and Android builds can create the same release concurrently.
+              gh release view "$tag" --json tagName >/dev/null
+              gh release upload "$tag" "$apk#Stellar ECC $version APK" --clobber
+            fi
+          fi
+
+          gh release edit "$tag" --title "$release_title" --notes "$release_notes"
 
       - name: Upload signed Play Store release
         uses: actions/upload-artifact@v4
