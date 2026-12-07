@@ -65,6 +65,12 @@ object StellarCallManager {
         // removed the connection or WebRTC reports the end more than once.
         StellarCallForegroundService.stopForCall(context, callId)
         StellarIncomingCallNotification.cancel(context, callId)
+        context.sendBroadcast(
+            Intent(StellarIncomingCallActivity.ACTION_CALL_ENDED).apply {
+                setPackage(context.packageName)
+                putExtra(EXTRA_CALL_ID, callId)
+            }
+        )
 
         val connection = activeConnections.remove(callId) ?: return false
         connection.finishFromFlutter()
