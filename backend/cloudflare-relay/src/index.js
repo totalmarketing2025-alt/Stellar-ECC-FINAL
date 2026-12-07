@@ -288,17 +288,9 @@ async function sendFcmMessage({
                 priority: "high",
                 ttl,
                 ...(collapseKey ? { collapse_key: collapseKey } : {}),
-                ...(platform === "android" && eventKind === "message"
-                  ? {
-                      notification: {
-                        title_loc_key: "app_name",
-                        body_loc_key: "notification_new_message",
-                        tag: data?.wakeId || "stellar-message",
-                        channel_id: "stellar_messages",
-                        visibility: "PRIVATE",
-                      },
-                    }
-                  : {}),
+                // Keep ordinary message wakes data-only. Android must not
+                // auto-display a system notification before the authenticated
+                // relay decrypt path posts the single local notification.
               },
             },
           }),
