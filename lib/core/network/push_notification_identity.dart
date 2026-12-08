@@ -1,5 +1,3 @@
-import 'dart:collection';
-
 import 'package:crypto/crypto.dart';
 
 /// Stable, opaque identity shared by the FCM system alert and the local
@@ -14,7 +12,7 @@ class OpenedMessageNotificationWakes {
 
   static const _retention = Duration(minutes: 2);
   static const _maxEntries = 128;
-  static final LinkedHashMap<String, DateTime> _opened = LinkedHashMap();
+  static final Map<String, DateTime> _opened = <String, DateTime>{};
 
   static void markOpened(String? wakeId) {
     if (wakeId == null || !RegExp(r'^[a-f0-9]{64}$').hasMatch(wakeId)) {
