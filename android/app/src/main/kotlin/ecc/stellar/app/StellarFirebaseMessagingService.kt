@@ -70,9 +70,8 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         if (data["wake"] == "1") {
-            // Keep authenticated relay sync for foreground delivery and to
-            // populate the encrypted inbox. Background Android already has the
-            // generic FCM alert, which the local path updates by envelope hash.
+            // FCM owns the background alert. Sync the encrypted inbox without
+            // posting a second local notification for the same envelope.
             scheduleBackgroundMessageSync()
             return
         }
@@ -85,8 +84,8 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
     override fun onDeletedMessages() {
         super.onDeletedMessages()
         // FCM may discard pending non-collapsible wakes after its per-device
-        // queue limit. The relay is durable, so drain it and post one local
-        // notification for every verified message in the queue.
+        // queue limit. The durable relay remains authoritative; show one
+        // recovery summary and drain it without reposting every message.
         Log.w("StellarFCM", "Pending FCM wakes were discarded; requesting full relay sync")
         StellarMessageNotifications.showRecoverySummary(applicationContext)
         scheduleBackgroundMessageSync()

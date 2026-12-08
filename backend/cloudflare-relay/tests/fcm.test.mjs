@@ -508,6 +508,65 @@ test("separate message wakes receive different notification deduplication IDs", 
 });
 
 
+test("receipt-backed message always sends one stable visible wake even when socket looks online", async () => {
+  const room = configuredRoom(async () => {
+    throw new Error("sendPushWake should be captured before network access");
+  });
+  const pending = [];
+  let wake;
+  room.ctx = {
+    getWebSockets: () => [{
+      deserializeAttachment: () => ({
+        authenticated: true,
+        authState: "authenticated",
+        peer: "alice",
+      }),
+    }],
+    waitUntil: (promise) => pending.push(promise),
+  };
+  room.flushQueue = async () => true;
+  room.queueEnvelopeWithReceipt = async () => ({
+    deliveryId: 19,
+    duplicate: false,
+  });
+  room.sendPushWake = async (_recipient, _callMeta, options) => {
+    wake = options;
+  };
+
+  const route = new TextEncoder().encode("alice");
+  const envelope = new Uint8Array(10 + route.length + 4);
+  envelope.set([0, 1, 0, 0, 0, 0, 0, 0], 0);
+  envelope[8] = 0;
+  envelope[9] = route.length;
+  envelope.set(route, 10);
+  const ciphertextLengthOffset = 10 + route.length;
+  envelope.set([0, 0, 0, 0], ciphertextLengthOffset);
+
+  const senderSocket = {
+    deserializeAttachment: () => ({
+      authenticated: true,
+      authState: "authenticated",
+      peer: "bob",
+    }),
+    send() {},
+  };
+
+  await room.handleSendWithReceipt(senderSocket, "receipt-19", envelope);
+  await Promise.all(pending);
+
+  const digest = new Uint8Array(
+    await webcrypto.subtle.digest("SHA-256", envelope),
+  );
+  const expectedWakeId = [...digest]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+
+  assert.deepEqual(wake, {
+    wakeKind: "message",
+    wakeId: expectedWakeId,
+  });
+});
+
 test("receipt-sync wake uses high FCM priority", async () => {
   const fcmMessages = [];
 

@@ -22,6 +22,9 @@ void main() {
   final relayListener = File(
     'lib/presentation/state/relay_listener.dart',
   ).readAsStringSync();
+  final pushHandler = File(
+    'lib/core/network/push_handler.dart',
+  ).readAsStringSync();
 
   test('FCM wakes sync and recovers when its offline wake queue overflows', () {
     expect(service, contains('scheduleBackgroundMessageSync()'));
@@ -42,15 +45,16 @@ void main() {
     expect(helper, isNot(contains('updateSummary(')));
   });
 
-  test('background sync updates the FCM alert with the envelope digest', () {
+  test('background FCM is the sole visible message alert renderer', () {
+    expect(service, contains('FCM owns the background alert'));
     expect(backgroundHandler, contains('receiveDecryptedEnvelope'));
     expect(backgroundHandler, contains('markEnvelopeProcessed'));
-    expect(backgroundHandler, contains("'showMessageNotification'"));
-    expect(backgroundHandler, contains('messageNotificationKey(bytes)'));
-    expect(backgroundRunner, contains('"showMessageNotification"'));
+    expect(backgroundHandler, isNot(contains("'showMessageNotification'")));
+    expect(backgroundHandler, isNot(contains('messageNotificationKey(bytes)')));
+    expect(backgroundRunner, isNot(contains('"showMessageNotification"')));
     expect(
       backgroundRunner,
-      contains('StellarMessageNotifications.show(context, messageKey)'),
+      isNot(contains('StellarMessageNotifications.show(context, messageKey)')),
     );
   });
 
@@ -59,6 +63,11 @@ void main() {
     expect(relayListener, contains('messageNotificationKey(envelopeBytes)'));
     expect(relayListener, contains('OpenedMessageNotificationWakes.consume'));
     expect(relayListener, contains("'showMessageNotification'"));
+    expect(relayListener, contains('AppLifecycleState.resumed'));
+    expect(
+      pushHandler,
+      contains("OpenedMessageNotificationWakes.markOpened(message.data['wakeId'])"),
+    );
     expect(
       relayListener.indexOf('receiveDecryptedEnvelope'),
       lessThan(relayListener.lastIndexOf('_notifyAndroidIncomingMessage(')),

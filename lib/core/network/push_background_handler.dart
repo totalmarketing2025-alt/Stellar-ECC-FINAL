@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
-import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -16,7 +15,6 @@ import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import 'envelope.dart';
 import 'relay_client.dart';
 import 'push_handler.dart';
-import 'push_notification_identity.dart';
 import '../storage/database.dart';
 import '../storage/providers.dart';
 import '../../presentation/state/app_providers.dart';
@@ -386,30 +384,9 @@ Future<void> stellarPushBackgroundMain() async {
                 rawEnvelope: bytes,
               );
 
-              final message =
-                  await chatRepository.receiveDecryptedEnvelope(
+              await chatRepository.receiveDecryptedEnvelope(
                 decrypted: decrypted,
               );
-
-              // Update the immediate FCM alert in place after successful
-              // decrypt + persistence. This key is a ciphertext digest and
-              // never exposes the envelope delivery token to FCM.
-              if (Platform.isAndroid && message != null) {
-                final messageKey = messageNotificationKey(bytes);
-                try {
-                  await backgroundChannel.invokeMethod<bool>(
-                    'showMessageNotification',
-                    messageKey,
-                  );
-                } catch (error, stackTrace) {
-                  developer.log(
-                    'Background message notification could not be posted.',
-                    name: 'stellar_ecc.push.background',
-                    error: error,
-                    stackTrace: stackTrace,
-                  );
-                }
-              }
 
               developer.log(
                 'Background envelope application completed.',

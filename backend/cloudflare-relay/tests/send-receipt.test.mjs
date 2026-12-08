@@ -598,7 +598,7 @@ test("offline receipt recipient receives an FCM wake-up", async () => {
   assert.equal(h.senderSocket.sent.length, 1);
 });
 
-test("online receipt delivery does not send an unnecessary FCM wake-up", async () => {
+test("online receipt delivery still sends an FCM wake for suspended Android", async () => {
   const h = createReceiptWakeHarness({ online: true });
 
   await h.room.handleSendWithReceipt(
@@ -610,7 +610,7 @@ test("online receipt delivery does not send an unnecessary FCM wake-up", async (
   await Promise.all(h.pending);
 
   assert.equal(h.queue.length, 1);
-  assert.equal(h.wakes.length, 0);
+  assert.deepEqual(h.wakes, ["recipient-a"]);
   assert.equal(h.recipientSocket.sent.length, 3);
 });
 

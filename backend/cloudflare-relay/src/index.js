@@ -1053,15 +1053,19 @@ export class RelayRoom {
       }
     }
 
-    // Wake offline recipients and recipients whose online socket failed.
-    // The durable queue remains authoritative; FCM is only a wake-up hint.
-    if (!deliveredOnline) {
-      this.ctx.waitUntil(
-        this.sendPushWake(recipient, null, { wakeKind: "receipt" }).catch(() => {
-          console.error("FCM_RECEIPT_WAKE_FAILED");
-        }),
-      );
-    }
+    // The durable queue is authoritative, but its online socket status can
+    // outlive a suspended Android process. Send every accepted envelope through
+    // FCM as a visible message wake. A stable digest makes relay retries replace
+    // the same Android notification instead of producing another one.
+    const wakeId = await sha256Hex(bytes);
+    this.ctx.waitUntil(
+      this.sendPushWake(recipient, null, {
+        wakeKind: "message",
+        wakeId,
+      }).catch(() => {
+        console.error("FCM_MESSAGE_WAKE_FAILED");
+      }),
+    );
 
     console.log(
       "RELAY_SEND_RECEIPT_ACCEPTED",
@@ -1071,6 +1075,7 @@ export class RelayRoom {
         receiptId,
         deliveryId: result.deliveryId,
         duplicate: result.duplicate,
+        deliveredOnline,
       }),
     );
   }

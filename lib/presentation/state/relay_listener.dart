@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/media/attachment_payload.dart';
@@ -57,7 +58,10 @@ class RelayListener {
   Future<void> _notifyAndroidIncomingMessage(
     List<int> envelopeBytes,
   ) async {
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
 
     final messageKey = messageNotificationKey(envelopeBytes);
     if (OpenedMessageNotificationWakes.consume(messageKey)) {
