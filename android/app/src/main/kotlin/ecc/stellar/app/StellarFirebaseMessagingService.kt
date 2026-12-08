@@ -16,8 +16,8 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
     override fun onCreate() {
         super.onCreate()
         try {
-            // FCM displays a generic private Android alert in the background.
-            // The app-owned channel is used to update/group it after decrypt.
+            // Background relay sync uses this app-owned channel to post the
+            // single private alert after an encrypted envelope is verified.
             StellarMessageNotifications.ensureChannel(applicationContext)
         } catch (error: Throwable) {
             Log.e("StellarFCM", "Failed to prepare FCM message channel", error)
@@ -70,9 +70,8 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         if (data["wake"] == "1") {
-            // Keep authenticated relay sync for foreground delivery and to
-            // populate the encrypted inbox. Background Android already has the
-            // generic FCM alert, which the local path updates by envelope hash.
+            // Android message wakes are data-only. Authenticated relay sync
+            // verifies the envelope before the app posts its single local alert.
             scheduleBackgroundMessageSync()
             return
         }
