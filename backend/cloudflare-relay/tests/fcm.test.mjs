@@ -149,7 +149,9 @@ test("message wakes remain distinct while the Android device is offline", async 
   for (const message of fcmMessages) {
     assert.equal(message.android.priority, "high");
     assert.equal("collapse_key" in message.android, false);
-    assert.equal(message.android.notification, undefined);
+    assert.equal(message.android.notification.title_loc_key, "app_name");
+    assert.equal(message.android.notification.body_loc_key, "notification_new_message");
+    assert.equal(message.android.notification.tag, message.data.wakeId);
     assert.equal(message.data.wake, "1");
   }
 });
@@ -430,7 +432,7 @@ test("persistent transient FCM failure stops after three attempts", async () => 
   assert.equal(fcmAttempts, 3);
 });
 
-test("ordinary Android wake is data-only", async () => {
+test("ordinary Android wake includes a generic background notification", async () => {
   const fcmMessages = [];
 
   const room = configuredRoom(async (url, options = {}) => {
@@ -463,7 +465,13 @@ test("ordinary Android wake is data-only", async () => {
   assert.match(fcmMessages[0].data.wakeId, /^[0-9a-f-]{36}$/i);
   assert.deepEqual(Object.keys(fcmMessages[0].data).sort(), ["wake", "wakeId"]);
   assert.equal(fcmMessages[0].android.priority, "high");
-  assert.equal(fcmMessages[0].android.notification, undefined);
+  assert.deepEqual(fcmMessages[0].android.notification, {
+    title_loc_key: "app_name",
+    body_loc_key: "notification_new_message",
+    tag: fcmMessages[0].data.wakeId,
+    channel_id: "stellar_messages",
+    visibility: "PRIVATE",
+  });
   assert.equal("collapse_key" in fcmMessages[0].android, false);
 });
 
