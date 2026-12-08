@@ -9,6 +9,7 @@ import '../../core/media/attachment_payload.dart';
 import '../../core/network/relay_client.dart';
 import '../../core/storage/providers.dart';
 import '../../core/network/envelope.dart';
+import '../../core/network/push_notification_identity.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../domain/models/call_session.dart';
 import '../../core/calls/call_signal_authenticator.dart';
@@ -54,13 +55,15 @@ class RelayListener {
       MethodChannel('ecc.stellar.app/push_foreground');
 
   Future<void> _notifyAndroidIncomingMessage(
-    Iterable<int> deliveryToken,
+    List<int> envelopeBytes,
   ) async {
     if (!Platform.isAndroid) return;
 
-    final messageKey = deliveryToken
-        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-        .join();
+    final messageKey = messageNotificationKey(envelopeBytes);
+    if (OpenedMessageNotificationWakes.consume(messageKey)) {
+      print('ANDROID_MESSAGE_NOTIFICATION_ALREADY_OPENED');
+      return;
+    }
     try {
       final shown = await _foregroundPushChannel.invokeMethod<bool>(
         'showMessageNotification',
@@ -184,7 +187,7 @@ class RelayListener {
               ref.invalidate(chatListProvider);
               ref.invalidate(chatMessagesProvider(message.chatId));
               notifyStellarIncomingMessage();
-              await _notifyAndroidIncomingMessage(envelope.deliveryToken);
+              await _notifyAndroidIncomingMessage(bytes);
             }
           } else {
             // Signal-decrypted envelopes are normal chat messages.
@@ -199,7 +202,7 @@ class RelayListener {
               ref.invalidate(chatListProvider);
               ref.invalidate(chatMessagesProvider(message.chatId));
               notifyStellarIncomingMessage();
-              await _notifyAndroidIncomingMessage(envelope.deliveryToken);
+              await _notifyAndroidIncomingMessage(bytes);
             }
           }
 
