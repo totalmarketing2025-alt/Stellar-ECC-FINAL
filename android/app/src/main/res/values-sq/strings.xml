@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Stellar ECC</string>
+    <string name="app_name">Stellar🔒</string>
     <string name="notification_new_message">Ke një mesazh të ri</string>
     <string name="notification_new_messages">Ke mesazhe të reja</string>
     <string name="notification_channel_messages">Mesazhet</string>
