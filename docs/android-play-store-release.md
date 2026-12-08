@@ -48,7 +48,7 @@ checks tests, builds the signed `.aab` and `.apk`, verifies both signatures,
 and publishes them as the `stellar-playstore-release` workflow artifact.
 
 The current Android package id is `ecc.stellar.app`, target API is 36, and
-the app version is `0.1.4+32` (version code `32`, from `pubspec.yaml`). Increase
+the app version is `0.1.6+39` (version code `39`, from `pubspec.yaml`). Increase
 the version code before each subsequent Play Store submission. The first
 release should enroll in Play App Signing and use this keystore as the upload
 key.
