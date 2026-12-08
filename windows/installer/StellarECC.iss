@@ -1,3 +1,5 @@
+#pragma code_page(65001)
+
 #ifndef AppVersion
   #define AppVersion "0.1.1"
 #endif
@@ -10,11 +12,11 @@
 
 [Setup]
 AppId={{A2218824-27B4-4F54-A72B-F199E7D4F028}
-AppName=Stellar ECC
+AppName=Stellar🔒
 AppVersion={#AppVersion}
-AppPublisher=Stellar ECC
+AppPublisher=I-WORKS
 DefaultDirName={autopf}\Stellar ECC
-DefaultGroupName=Stellar ECC
+DefaultGroupName=Stellar🔒
 UninstallDisplayIcon={app}\stellar_ecc.exe
 OutputDir=..\..\dist
 OutputBaseFilename=StellarECCSetup-{#AppVersion}-x64
@@ -32,15 +34,15 @@ Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 Source: "{#VCRedistPath}"; DestDir: "{tmp}"; DestName: "vc_redist.x64.exe"; Flags: deleteafterinstall
 
 [Icons]
-Name: "{group}\Stellar ECC"; Filename: "{app}\stellar_ecc.exe"
-Name: "{autodesktop}\Stellar ECC"; Filename: "{app}\stellar_ecc.exe"; Tasks: desktopicon
+Name: "{group}\Stellar🔒"; Filename: "{app}\stellar_ecc.exe"
+Name: "{autodesktop}\Stellar🔒"; Filename: "{app}\stellar_ecc.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"
 
 [Run]
 Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing Microsoft Visual C++ runtime..."; Flags: runhidden waituntilterminated
-Filename: "{app}\stellar_ecc.exe"; Description: "Launch Stellar ECC"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\stellar_ecc.exe"; Description: "Launch Stellar🔒"; Flags: postinstall nowait skipifsilent
 
 [Code]
 var
@@ -54,7 +56,7 @@ begin
   DeleteStellarUserData := False;
   if DirExists(StellarDataDir) then
     DeleteStellarUserData := MsgBox(
-      'Do you also want to permanently erase Stellar ECC local data, including encrypted messages, attachments, and device keys? This cannot be undone.',
+      'Do you also want to permanently erase Stellar🔒 local data, including encrypted messages, attachments, and device keys? This cannot be undone.',
       mbConfirmation,
       MB_YESNO or MB_DEFBUTTON2) = IDYES;
   Result := True;
