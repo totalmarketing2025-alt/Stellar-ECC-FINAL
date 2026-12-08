@@ -2486,9 +2486,10 @@ export class RelayRoom {
     }
 
     let recipient;
+    let data;
 
     try {
-      const data =
+      data =
         typeof message === "string"
           ? new TextEncoder().encode(message)
           : message instanceof ArrayBuffer
