@@ -14,6 +14,8 @@ import androidx.core.app.NotificationCompat
 object StellarMessageNotifications {
 
     private const val CHANNEL_ID = "stellar_messages"
+    private const val LEGACY_SUMMARY_TAG = "stellar.messages.summary"
+    private const val LEGACY_SUMMARY_ID = 42010
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -65,6 +67,11 @@ object StellarMessageNotifications {
             manager.getNotificationChannel(CHANNEL_ID)?.importance ==
                 NotificationManager.IMPORTANCE_NONE
         ) return false
+
+        // Clear the old app-generated group summary when an upgraded install
+        // receives its next message. Older versions could leave that second
+        // card visible after the app update.
+        manager.cancel(LEGACY_SUMMARY_TAG, LEGACY_SUMMARY_ID)
 
         val launchIntent = appContext.packageManager
             .getLaunchIntentForPackage(appContext.packageName)
