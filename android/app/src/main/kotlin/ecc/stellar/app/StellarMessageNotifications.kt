@@ -10,13 +10,12 @@ import android.graphics.Color
 import android.os.Build
 import androidx.core.app.NotificationCompat
 
-/** Posts private, grouped message notifications keyed by envelope digest. */
+/** Posts one private message notification per verified envelope. */
 object StellarMessageNotifications {
 
     private const val CHANNEL_ID = "stellar_messages"
-    private const val GROUP_KEY = "ecc.stellar.app.MESSAGE_NOTIFICATIONS"
-    private const val SUMMARY_TAG = "stellar.messages.summary"
-    private const val SUMMARY_ID = 42010
+    private const val LEGACY_SUMMARY_TAG = "stellar.messages.summary"
+    private const val LEGACY_SUMMARY_ID = 42010
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -69,6 +68,11 @@ object StellarMessageNotifications {
                 NotificationManager.IMPORTANCE_NONE
         ) return false
 
+        // Clear the old app-generated group summary when an upgraded install
+        // receives its next message. Older versions could leave that second
+        // card visible after the app update.
+        manager.cancel(LEGACY_SUMMARY_TAG, LEGACY_SUMMARY_ID)
+
         val launchIntent = appContext.packageManager
             .getLaunchIntentForPackage(appContext.packageName)
             ?.apply {
@@ -107,55 +111,14 @@ object StellarMessageNotifications {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
-            .setGroup(GROUP_KEY)
-            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
             .also { if (contentIntent != null) it.setContentIntent(contentIntent) }
             .build()
 
-        // Stable envelope-digest keys update the FCM alert in place, while
-        // separate messages remain separate notifications in the group.
+        // The FCM alert and the verified local alert share this exact key.
+        // Posting only the message item avoids a second Android group-summary
+        // card for the same message.
         manager.notify(tag, 0, notification)
-        updateSummary(appContext, manager)
         return true
-    }
-
-    private fun updateSummary(context: Context, manager: NotificationManager) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
-        val count = manager.activeNotifications.count {
-            it.notification.group == GROUP_KEY && it.tag != SUMMARY_TAG
-        }
-        if (count == 0) {
-            manager.cancel(SUMMARY_TAG, SUMMARY_ID)
-            return
-        }
-
-        val launchIntent = context.packageManager
-            .getLaunchIntentForPackage(context.packageName)
-            ?.apply {
-                flags = android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-            }
-        val contentIntent = launchIntent?.let {
-            PendingIntent.getActivity(
-                context,
-                SUMMARY_ID,
-                it,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-        }
-        val summary = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_stellar)
-            .setContentTitle(context.getString(R.string.notification_new_messages))
-            .setContentText(context.getString(R.string.notification_new_messages))
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setGroup(GROUP_KEY)
-            .setGroupSummary(true)
-            .setNumber(count)
-            .setOnlyAlertOnce(true)
-            .also { if (contentIntent != null) it.setContentIntent(contentIntent) }
-            .build()
-        manager.notify(SUMMARY_TAG, SUMMARY_ID, summary)
     }
 
     private fun notificationTag(messageKey: String): String {
