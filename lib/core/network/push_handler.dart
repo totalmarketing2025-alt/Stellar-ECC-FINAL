@@ -8,6 +8,7 @@ import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import '../crypto/session_manager.dart';
 import '../network/directory_client.dart';
 import '../network/relay_client.dart';
+import 'push_notification_identity.dart';
 
 /// FCM is used only as a generic wake signal.
 /// No sender, chat, message text, ciphertext, or delivery token is sent
@@ -71,12 +72,18 @@ class PushHandler {
     FirebaseMessaging.onMessage.listen(
       (_) => unawaited(_handleWakeSafely()),
     );
-    FirebaseMessaging.onMessageOpenedApp.listen(
-      (_) => unawaited(_handleWakeSafely()),
-    );
+    FirebaseMessaging.onMessageOpenedApp.listen((message) {
+      OpenedMessageNotificationWakes.markOpened(
+        message.data['wakeId'],
+      );
+      unawaited(_handleWakeSafely());
+    });
 
     final initialMessage = await messaging.getInitialMessage();
     if (initialMessage != null) {
+      OpenedMessageNotificationWakes.markOpened(
+        initialMessage.data['wakeId'],
+      );
       await _handleWakeSafely();
     }
   }
