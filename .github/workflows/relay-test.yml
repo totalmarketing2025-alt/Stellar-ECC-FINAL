@@ -2,6 +2,12 @@ name: Relay Test
 # trigger after relay deploy
 
 on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'backend/cloudflare-relay/**'
+      - '.github/workflows/relay-test.yml'
   push:
     branches:
       - main
@@ -26,10 +32,12 @@ jobs:
         run: npm test
 
       - name: Check Cloudflare Relay health
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           curl -fsS https://stellar-ecc-final.totalmarketing2025.workers.dev/health
 
       - name: Test Relay authentication challenge
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           mkdir -p /tmp/relay-test
           cd /tmp/relay-test
