@@ -9,9 +9,9 @@ import '../crypto/session_manager.dart';
 import '../network/directory_client.dart';
 import '../network/relay_client.dart';
 
-/// FCM is used only as a generic wake signal.
-/// No sender, chat, message text, ciphertext, or delivery token is sent
-/// through FCM.
+/// FCM carries a generic wake and an opaque SHA-256 envelope digest used
+/// only to deduplicate the Android notification. Sender, chat, message text,
+/// ciphertext, and the delivery token are never sent through FCM.
 class PushHandler {
   PushHandler({
     required this.relayClient,

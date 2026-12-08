@@ -106,6 +106,11 @@ function stringToBase64Url(value) {
   return base64UrlEncode(new TextEncoder().encode(value));
 }
 
+async function sha256Hex(value) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", value));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function readJsonWithLimit(request, maxBytes) {
   const reader = request.body?.getReader();
   if (!reader) throw new Error("INVALID_JSON");
@@ -290,14 +295,14 @@ async function sendFcmMessage({
                 ...(collapseKey ? { collapse_key: collapseKey } : {}),
                 ...(platform === "android" && eventKind === "message"
                   ? {
-                      // Background Android displays this generic FCM alert
-                      // directly, so it does not depend on WorkManager or a
-                      // headless Flutter engine being started in time. The
-                      // delivery token is not exposed in the notification.
+                      // Match the local notification's tag so relay sync can
+                      // update this alert in place after decrypting the
+                      // envelope. The ID is a digest of ciphertext, not the
+                      // message content or routing token.
                       notification: {
                         title_loc_key: "app_name",
                         body_loc_key: "notification_new_message",
-                        tag: data?.wakeId || "stellar-message",
+                        tag: `stellar.message.${data?.wakeId || "unknown"}`,
                         channel_id: "stellar_messages",
                         visibility: "PRIVATE",
                       },
@@ -1570,7 +1575,9 @@ export class RelayRoom {
 
     if (!deliveredOnline) {
       this.ctx.waitUntil(
-        this.sendPushWake(recipient).catch(() => {
+        // Upload completion is only a follow-up sync hint; the original
+      // envelope already produced the user's message notification.
+      this.sendPushWake(recipient, null, { wakeKind: "receipt" }).catch(() => {
           console.error("FCM_UPLOAD_WAKE_FAILED");
         }),
       );
@@ -1690,7 +1697,11 @@ export class RelayRoom {
     return true;
   }
 
-  async sendPushWake(recipient, callMeta = null, { wakeKind = "message" } = {}) {
+  async sendPushWake(
+    recipient,
+    callMeta = null,
+    { wakeKind = "message", wakeId: stableWakeId = null } = {},
+  ) {
     const directoryUrl = this.env.DIRECTORY_URL;
     const sharedSecret = this.env.RELAY_SHARED_SECRET;
     const projectId = this.env.FCM_PROJECT_ID;
@@ -1789,9 +1800,13 @@ export class RelayRoom {
 
     console.log("FCM_VALID_REGISTRATIONS", validRegistrations.length);
 
-    // One opaque event ID is shared across this wake's device registrations.
-    // Android drains the durable relay queue; the ID is diagnostic only.
-    const wakeId = crypto.randomUUID();
+    // A stable ciphertext digest is shared across device registrations
+    // for this envelope. Other sync wakes receive an opaque random ID.
+    const wakeId =
+      typeof stableWakeId === "string" &&
+      /^[a-f0-9]{64}$/.test(stableWakeId)
+        ? stableWakeId
+        : crypto.randomUUID();
 
     let accessToken;
 
@@ -2538,10 +2553,12 @@ export class RelayRoom {
     }
 
     // Always send a content-free wake. Android may suspend an app while
-    // its authenticated relay socket still appears online; FCM is needed to
-    // drain the durable queue and display notifications in that state.
+    // its authenticated relay socket still appears online. The digest is
+    // stable for this exact encrypted envelope, allowing retries to update
+    // one notification without exposing the delivery token.
+    const wakeId = await sha256Hex(data);
     this.ctx.waitUntil(
-      this.sendPushWake(recipient).catch(() => {
+      this.sendPushWake(recipient, null, { wakeId }).catch(() => {
         console.error("FCM_PUSH_WAKE_FAILED");
       }),
     );

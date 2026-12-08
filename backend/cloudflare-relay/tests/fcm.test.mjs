@@ -151,7 +151,10 @@ test("message wakes remain distinct while the Android device is offline", async 
     assert.equal("collapse_key" in message.android, false);
     assert.equal(message.android.notification.title_loc_key, "app_name");
     assert.equal(message.android.notification.body_loc_key, "notification_new_message");
-    assert.equal(message.android.notification.tag, message.data.wakeId);
+    assert.equal(
+      message.android.notification.tag,
+      `stellar.message.${message.data.wakeId}`,
+    );
     assert.equal(message.data.wake, "1");
   }
 });
@@ -458,17 +461,18 @@ test("ordinary Android wake includes a generic background notification", async (
     throw new Error(`Unexpected request: ${url}`);
   });
 
-  await room.sendPushWake("alice");
+  const stableEnvelopeId = "a".repeat(64);
+  await room.sendPushWake("alice", null, { wakeId: stableEnvelopeId });
 
   assert.equal(fcmMessages.length, 1);
   assert.equal(fcmMessages[0].data.wake, "1");
-  assert.match(fcmMessages[0].data.wakeId, /^[0-9a-f-]{36}$/i);
+  assert.equal(fcmMessages[0].data.wakeId, stableEnvelopeId);
   assert.deepEqual(Object.keys(fcmMessages[0].data).sort(), ["wake", "wakeId"]);
   assert.equal(fcmMessages[0].android.priority, "high");
   assert.deepEqual(fcmMessages[0].android.notification, {
     title_loc_key: "app_name",
     body_loc_key: "notification_new_message",
-    tag: fcmMessages[0].data.wakeId,
+    tag: `stellar.message.${stableEnvelopeId}`,
     channel_id: "stellar_messages",
     visibility: "PRIVATE",
   });
@@ -537,4 +541,5 @@ test("receipt-sync wake uses high FCM priority", async () => {
   assert.deepEqual(Object.keys(fcmMessages[0].data).sort(), ["wake", "wakeId"]);
   assert.equal(fcmMessages[0].android.priority, "high");
   assert.equal(fcmMessages[0].android.notification, undefined);
+  assert.equal(fcmMessages[0].android.collapse_key, "stellar-receipt");
 });

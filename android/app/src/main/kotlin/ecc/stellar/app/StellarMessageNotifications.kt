@@ -10,7 +10,7 @@ import android.graphics.Color
 import android.os.Build
 import androidx.core.app.NotificationCompat
 
-/** Posts private, per-message notifications only after the envelope decrypts. */
+/** Posts private, grouped message notifications keyed by envelope digest. */
 object StellarMessageNotifications {
 
     private const val CHANNEL_ID = "stellar_messages"
@@ -112,8 +112,8 @@ object StellarMessageNotifications {
             .also { if (contentIntent != null) it.setContentIntent(contentIntent) }
             .build()
 
-        // Stable token keys collapse retries of the same envelope while
-        // keeping separate messages as separate notifications.
+        // Stable envelope-digest keys update the FCM alert in place, while
+        // separate messages remain separate notifications in the group.
         manager.notify(tag, 0, notification)
         updateSummary(appContext, manager)
         return true

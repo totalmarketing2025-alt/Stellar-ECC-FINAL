@@ -34,11 +34,11 @@ void main() {
     expect(helper, contains('stableId(messageKey)'));
   });
 
-  test('background relay sync posts one decrypted local notification', () {
+  test('background sync updates the FCM alert with the envelope digest', () {
     expect(backgroundHandler, contains('receiveDecryptedEnvelope'));
     expect(backgroundHandler, contains('markEnvelopeProcessed'));
     expect(backgroundHandler, contains("'showMessageNotification'"));
-    expect(backgroundHandler, contains('envelope.deliveryToken'));
+    expect(backgroundHandler, contains('messageNotificationKey(bytes)'));
     expect(backgroundRunner, contains('"showMessageNotification"'));
     expect(
       backgroundRunner,
@@ -46,8 +46,10 @@ void main() {
     );
   });
 
-  test('foreground notifications follow persisted, decrypted messages', () {
-    expect(relayListener, contains('_notifyAndroidIncomingMessage('));
+  test('foreground notifications use the same envelope digest after decrypt', () {
+    expect(relayListener, contains('_notifyAndroidIncomingMessage(bytes)'));
+    expect(relayListener, contains('messageNotificationKey(envelopeBytes)'));
+    expect(relayListener, contains('OpenedMessageNotificationWakes.consume'));
     expect(relayListener, contains("'showMessageNotification'"));
     expect(
       relayListener.indexOf('receiveDecryptedEnvelope'),
