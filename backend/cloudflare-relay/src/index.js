@@ -288,9 +288,21 @@ async function sendFcmMessage({
                 priority: "high",
                 ttl,
                 ...(collapseKey ? { collapse_key: collapseKey } : {}),
-                // Keep ordinary message wakes data-only. Android must not
-                // auto-display a system notification before the authenticated
-                // relay decrypt path posts the single local notification.
+                ...(platform === "android" && eventKind === "message"
+                  ? {
+                      // Background Android displays this generic FCM alert
+                      // directly, so it does not depend on WorkManager or a
+                      // headless Flutter engine being started in time. The
+                      // delivery token is not exposed in the notification.
+                      notification: {
+                        title_loc_key: "app_name",
+                        body_loc_key: "notification_new_message",
+                        tag: data?.wakeId || "stellar-message",
+                        channel_id: "stellar_messages",
+                        visibility: "PRIVATE",
+                      },
+                    }
+                  : {}),
               },
             },
           }),
