@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "I-WORKS" "\0"
-            VALUE "FileDescription", "Stellar ECC" "\0"
+            VALUE "FileDescription", "Stellar🔒" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "Stellar ECC" "\0"
+            VALUE "InternalName", "Stellar🔒" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 I-WORKS. All rights reserved." "\0"
             VALUE "OriginalFilename", "stellar_ecc.exe" "\0"
-            VALUE "ProductName", "Stellar ECC" "\0"
+            VALUE "ProductName", "Stellar🔒" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
