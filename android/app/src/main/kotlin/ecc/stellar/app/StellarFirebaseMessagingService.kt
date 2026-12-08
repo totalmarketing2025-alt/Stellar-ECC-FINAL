@@ -16,8 +16,8 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
     override fun onCreate() {
         super.onCreate()
         try {
-            // Message wakes are data-only. Prepare the app-owned channel
-            // used after an authenticated relay envelope is decrypted.
+            // FCM displays a generic private Android alert in the background.
+            // The app-owned channel is used to update/group it after decrypt.
             StellarMessageNotifications.ensureChannel(applicationContext)
         } catch (error: Throwable) {
             Log.e("StellarFCM", "Failed to prepare FCM message channel", error)
@@ -70,15 +70,15 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         if (data["wake"] == "1") {
-            // The data-only wake only starts authenticated sync. Both the
-            // foreground listener and headless sync post the local message
-            // notification after decryption, using the envelope delivery token.
+            // Keep authenticated relay sync for foreground delivery and to
+            // populate the encrypted inbox. Background Android already has the
+            // generic FCM alert, which the local path updates by envelope hash.
             scheduleBackgroundMessageSync()
             return
         }
 
-        // Older data-only wake payloads also need authenticated sync. Avoid a
-        // generic notification here because we cannot identify its message.
+        // Older data-only wake payloads still need authenticated sync. Never
+        // display unverified push data as notification text.
         scheduleBackgroundMessageSync()
     }
 
