@@ -36,6 +36,7 @@ void main() {
   test('message notification is a single item without a duplicate group card', () {
     expect(helper, contains('one private message notification per verified envelope'));
     expect(helper, contains('manager.notify(tag, 0, notification)'));
+    expect(helper, contains('manager.cancel(LEGACY_SUMMARY_TAG, LEGACY_SUMMARY_ID)'));
     expect(helper, isNot(contains('.setGroup(')));
     expect(helper, isNot(contains('.setGroupSummary(true)')));
     expect(helper, isNot(contains('updateSummary(')));
