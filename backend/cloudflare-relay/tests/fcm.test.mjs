@@ -541,4 +541,5 @@ test("receipt-sync wake uses high FCM priority", async () => {
   assert.deepEqual(Object.keys(fcmMessages[0].data).sort(), ["wake", "wakeId"]);
   assert.equal(fcmMessages[0].android.priority, "high");
   assert.equal(fcmMessages[0].android.notification, undefined);
+  assert.equal(fcmMessages[0].android.collapse_key, "stellar-receipt");
 });
