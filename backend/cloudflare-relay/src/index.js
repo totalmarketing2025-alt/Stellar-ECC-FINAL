@@ -293,21 +293,6 @@ async function sendFcmMessage({
                 priority: "high",
                 ttl,
                 ...(collapseKey ? { collapse_key: collapseKey } : {}),
-                ...(platform === "android" && eventKind === "message"
-                  ? {
-                      // Match the local notification's tag so relay sync can
-                      // update this alert in place after decrypting the
-                      // envelope. The ID is a digest of ciphertext, not the
-                      // message content or routing token.
-                      notification: {
-                        title_loc_key: "app_name",
-                        body_loc_key: "notification_new_message",
-                        tag: `stellar.message.${data?.wakeId || "unknown"}`,
-                        channel_id: "stellar_messages",
-                        visibility: "PRIVATE",
-                      },
-                    }
-                  : {}),
               },
             },
           }),
