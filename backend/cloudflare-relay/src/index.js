@@ -1800,8 +1800,8 @@ export class RelayRoom {
 
     console.log("FCM_VALID_REGISTRATIONS", validRegistrations.length);
 
-    // One opaque event ID is shared across this wake's device registrations.
-    // Android drains the durable relay queue; the ID is diagnostic only.
+    // A stable ciphertext digest is shared across device registrations
+    // for this envelope. Other sync wakes receive an opaque random ID.
     const wakeId =
       typeof stableWakeId === "string" &&
       /^[a-f0-9]{64}$/.test(stableWakeId)
