@@ -1115,10 +1115,18 @@ class RelayClient {
     required String receiptId,
     required Uint8List envelopeBytes,
     void Function(int receivedBytes, int totalBytes)? onUploadProgress,
+    String wakeKind = 'message',
   }) async {
     final id = receiptId.trim();
     if (id.isEmpty) {
       throw ArgumentError.value(receiptId, 'receiptId', 'Must not be empty');
+    }
+    if (wakeKind != 'message' && wakeKind != 'receipt') {
+      throw ArgumentError.value(
+        wakeKind,
+        'wakeKind',
+        'Must be message or receipt',
+      );
     }
 
     final channel = _channel;
@@ -1139,7 +1147,11 @@ class RelayClient {
     _sendReceiptWaiters[id] = waiter;
 
     try {
-      channel.sink.add('$_sendReceiptPrefix$id');
+      // Preserve compatibility with older relays for normal messages.
+      // Receipt ACKs opt into the relay's silent sync-wake path.
+      final wakeMetadata =
+          wakeKind == 'receipt' ? '|receipt' : '';
+      channel.sink.add('$_sendReceiptPrefix$id$wakeMetadata');
       channel.sink.add(envelopeBytes);
 
       await waiter.future.timeout(
