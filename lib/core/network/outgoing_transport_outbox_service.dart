@@ -100,7 +100,7 @@ class OutgoingTransportOutboxService {
           transportType == 'group_distribution') {
         // These encrypted sidecar envelopes only need to wake the recipient
         // so the app can sync. They must never create a user-visible message
-        // notification; only transportType == 'message' does that.
+        // notification; only the actual chat-message path below does that.
         await relayClient.sendWithReceipt(
           receiptId: transportId,
           envelopeBytes: envelopeBytes,
