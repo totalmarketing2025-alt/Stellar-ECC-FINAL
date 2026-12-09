@@ -99,6 +99,7 @@ class OutgoingTransportOutboxService {
         await relayClient.sendWithReceipt(
           receiptId: transportId,
           envelopeBytes: envelopeBytes,
+          wakeKind: 'receipt',
         );
 
         await db.transportOutboxDao.markRelaySent(transportId);

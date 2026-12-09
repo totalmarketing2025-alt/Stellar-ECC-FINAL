@@ -989,7 +989,12 @@ export class RelayRoom {
     });
   }
 
-  async handleSendWithReceipt(ws, receiptId, message) {
+  async handleSendWithReceipt(
+    ws,
+    receiptId,
+    message,
+    { wakeKind = "message" } = {},
+  ) {
     const attachment = ws.deserializeAttachment() || {};
 
     if (
@@ -1060,7 +1065,7 @@ export class RelayRoom {
     const wakeId = await sha256Hex(bytes);
     this.ctx.waitUntil(
       this.sendPushWake(recipient, null, {
-        wakeKind: "message",
+        wakeKind,
         wakeId,
       }).catch(() => {
         console.error("FCM_MESSAGE_WAKE_FAILED");
@@ -2249,11 +2254,17 @@ export class RelayRoom {
       typeof message === "string" &&
       message.startsWith(RELAY_SEND_PREFIX)
     ) {
-      const receiptId = message.slice(RELAY_SEND_PREFIX.length).trim();
+      const metadata = message.slice(RELAY_SEND_PREFIX.length).trim();
+      const separator = metadata.lastIndexOf("|");
+      const receiptId =
+        separator < 0 ? metadata : metadata.slice(0, separator);
+      const wakeKind =
+        separator < 0 ? "message" : metadata.slice(separator + 1);
 
       if (
         attachment.pendingSendReceiptId ||
-        !/^[A-Za-z0-9_-]{1,128}$/.test(receiptId)
+        !/^[A-Za-z0-9_-]{1,128}$/.test(receiptId) ||
+        (wakeKind !== "message" && wakeKind !== "receipt")
       ) {
         try {
           ws.close(1008, "Invalid relay send receipt");
@@ -2264,12 +2275,15 @@ export class RelayRoom {
       ws.serializeAttachment({
         ...attachment,
         pendingSendReceiptId: receiptId,
+        pendingSendWakeKind: wakeKind,
       });
       return;
     }
 
     if (attachment.pendingSendReceiptId) {
       const receiptId = String(attachment.pendingSendReceiptId);
+      const wakeKind =
+        attachment.pendingSendWakeKind === "receipt" ? "receipt" : "message";
 
       if (
         typeof message === "string" ||
@@ -2286,10 +2300,11 @@ export class RelayRoom {
       ws.serializeAttachment({
         ...attachment,
         pendingSendReceiptId: null,
+        pendingSendWakeKind: null,
       });
 
       try {
-        await this.handleSendWithReceipt(ws, receiptId, message);
+        await this.handleSendWithReceipt(ws, receiptId, message, { wakeKind });
       } catch (error) {
         console.error(
           "RELAY_SEND_RECEIPT_FAILED",
