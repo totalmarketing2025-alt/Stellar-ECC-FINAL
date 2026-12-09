@@ -25,6 +25,9 @@ void main() {
   final pushHandler = File(
     'lib/core/network/push_handler.dart',
   ).readAsStringSync();
+  final transportOutbox = File(
+    'lib/core/network/outgoing_transport_outbox_service.dart',
+  ).readAsStringSync();
 
   test('FCM wakes sync and recovers when its offline wake queue overflows', () {
     expect(service, contains('scheduleBackgroundMessageSync()'));
@@ -72,6 +75,12 @@ void main() {
       relayListener.indexOf('receiveDecryptedEnvelope'),
       lessThan(relayListener.lastIndexOf('_notifyAndroidIncomingMessage(')),
     );
+  });
+
+  test('sidecar envelopes use silent receipt wakes', () {
+    expect(transportOutbox, contains("transportType == 'control'"));
+    expect(transportOutbox, contains("transportType == 'group_distribution'"));
+    expect(transportOutbox, contains("wakeKind: 'receipt'"));
   });
 
   test('call push stays on separate call notification path', () {

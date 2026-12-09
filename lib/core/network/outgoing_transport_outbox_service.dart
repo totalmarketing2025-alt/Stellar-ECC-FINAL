@@ -95,7 +95,12 @@ class OutgoingTransportOutboxService {
       final transportType =
           row['transport_type'] as String? ?? 'message';
 
-      if (transportType == 'ack') {
+      if (transportType == 'ack' ||
+          transportType == 'control' ||
+          transportType == 'group_distribution') {
+        // These encrypted sidecar envelopes only need to wake the recipient
+        // so the app can sync. They must never create a user-visible message
+        // notification; only the actual chat-message path below does that.
         await relayClient.sendWithReceipt(
           receiptId: transportId,
           envelopeBytes: envelopeBytes,
@@ -104,8 +109,8 @@ class OutgoingTransportOutboxService {
 
         await db.transportOutboxDao.markRelaySent(transportId);
         print(
-          'TRANSPORT_OUTBOX_ACK_RECEIPT_CONFIRMED: '
-          'transportId=$transportId',
+          'TRANSPORT_OUTBOX_SILENT_RECEIPT_CONFIRMED: '
+          'type=$transportType transportId=$transportId',
         );
         await onRelaySent(transportId);
         return;
