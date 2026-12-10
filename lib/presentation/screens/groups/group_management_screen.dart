@@ -59,13 +59,13 @@ class GroupManagementScreen extends ConsumerWidget {
                     loading: () => const SizedBox.shrink(),
                     error: (error, _) => const SizedBox.shrink(),
                     data: (state) {
-                      final owner = (state?['owner_nickname'] as String?) ??
-                          members
-                              .where((member) =>
-                                  member.role == GroupRole.owner)
+                      final ownerNames = state?['owner_nickname'] is String
+                          ? <String>[state!['owner_nickname'] as String]
+                          : members
+                              .where((member) => member.role == GroupRole.owner)
                               .map((member) => member.nickname)
-                              .firstOrNull ??
-                          '';
+                              .toList(growable: false);
+                      final owner = ownerNames.isEmpty ? '' : ownerNames.first;
                       final active = (state?['active'] as int? ?? 1) == 1;
                       final canManage = active &&
                           owner.trim().toLowerCase() == localNickname;
@@ -119,12 +119,13 @@ class GroupManagementScreen extends ConsumerWidget {
                 ),
               ),
               data: (state) {
-                final owner = (state?['owner_nickname'] as String?) ??
-                    members
+                final ownerNames = state?['owner_nickname'] is String
+                    ? <String>[state!['owner_nickname'] as String]
+                    : members
                         .where((member) => member.role == GroupRole.owner)
                         .map((member) => member.nickname)
-                        .firstOrNull ??
-                    '';
+                        .toList(growable: false);
+                final owner = ownerNames.isEmpty ? '' : ownerNames.first;
                 final active = (state?['active'] as int? ?? 1) == 1;
                 if (!active) {
                   return Padding(
