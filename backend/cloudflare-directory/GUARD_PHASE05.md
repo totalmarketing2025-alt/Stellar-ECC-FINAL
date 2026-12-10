@@ -1,69 +1,38 @@
-# STELLAR Guard — Phase 05 deployment and deletion checks
+# STELLAR Guard — server-side theft automation and deletion checks
 
-## What an approval does
+## Automatic theft processing
 
-1. Moderator signs in with the existing admin session and opens **Guard approvals**.
-2. Moderator reads the original report, writes a justification, selects Approve,
-   and types the exact target nickname in the confirmation field.
-3. Relay validates the admin session, then forwards a narrowly scoped decision
-   to Directory. No deletion secret is included in the Moderator executable.
-4. Directory verifies the immutable case and audit chain, then atomically
-   commits the approval, revocation tombstone, removal of the registered user
-   (including push registrations), and profile-photo removal.
-5. Relay removes the target's queued messages and send receipts, closes its
-   active socket, and denies further sends from that revoked connection.
-6. The device signs a one-time status challenge with its *old* Signal identity;
-   if Directory confirms revocation, the client wipes local messages, keys and
-   identity and returns to the welcome screen. Offline devices retry on resume
-   and every two minutes while the application is running.
-   On Android, the verification first persists a native pending-wipe marker;
-   the existing startup handler retries interrupted cleanup and restarts the
-   Activity only once the cleanup is complete.
+When `GUARD_THEFT_AUTO_APPROVAL=true`, the Directory handles a valid signed theft submission itself; the Windows Moderator app does not need to be open.
+
+1. The requester proves the report with the registered Signal identity key and passes the existing Guard rate limits and validation.
+2. Directory verifies the new case audit and confirms that the exact nine-digit code still maps to the same active target identity.
+3. In one transaction, Directory records the automatic approval, writes the revocation tombstone, removes the target profile/photo/push registration, and creates an idempotent Relay-cleanup outbox item.
+4. Directory calls Relay to remove queued messages and send receipts, close the active socket, and deny further sends. If Relay is unavailable, a Durable Object alarm retries the same cleanup with backoff; a retry does not re-approve the case or append another audit event.
+5. The target device signs a one-time status challenge with its old Signal identity; when Directory confirms revocation, the client wipes local messages, keys and identity and returns to the welcome screen. Offline devices retry on resume and while the application is running.
+6. Unknown codes and cases whose audit or target identity cannot be verified remain pending for Moderator review. Non-theft reports keep the existing review flow.
+
+A nine-digit Guard code identifies an account; it is not evidence that theft occurred. A matching signed report is therefore an irreversible automatic action, and tests must use disposable identities.
 
 ## Required configuration — never put secrets in an APK
 
-The one-time `Activate STELLAR Guard Phase 05` GitHub Actions workflow runs
-when its release file first lands on `main`. It uses the existing
-`CLOUDFLARE_API_TOKEN` repository secret to generate **two independent random
-64-character keys** in temporary runner storage and upload the same pair to
-Directory and Relay. No secret is committed to git or shipped to clients.
-Inspect the activation workflow result before considering approval enabled.
-
-- Set `GUARD_REVIEW_SECRET` in **both** Directory and Relay Workers for case
-  listing/details. This is already used by the Phase 04 Directory API.
-- Set **the same** fresh random `GUARD_MODERATOR_ACTION_SECRET` (at least 32
-  characters) in both Directory and Relay Workers. It must differ from
-  `GUARD_REVIEW_SECRET`, `RELAY_SHARED_SECRET`, and `GUARD_MIGRATION_SECRET`.
-- Keep `DIRECTORY_URL` configured in the Relay Worker.
-- Put secrets in Cloudflare Worker secret storage, not in `wrangler.jsonc`, git
-  or Flutter environment variables. Until configured, approval fails closed.
-- Do not rerun the activation workflow casually: a rerun rotates both keys.
+- Keep `GUARD_THEFT_AUTO_APPROVAL=true` in the Directory Worker configuration.
+- Keep the existing `GUARD_RELAY` service binding pointing to the Relay Worker.
+- Set the same `GUARD_MODERATOR_ACTION_SECRET` (at least 32 characters) in both Directory and Relay Workers. It must differ from `GUARD_REVIEW_SECRET`, `RELAY_SHARED_SECRET`, and `GUARD_MIGRATION_SECRET`.
+- Keep `GUARD_REVIEW_SECRET` configured for Moderator case listing/details and `DIRECTORY_URL` configured in the Relay Worker.
+- Put secrets in Cloudflare Worker secret storage, not in `wrangler.jsonc`, git or Flutter environment variables. If Relay cleanup configuration is missing, Directory still revokes the profile and keeps cleanup in the retry outbox.
+- Do not rerun the secret activation workflow casually; it rotates both action secrets.
 
 ## Test and launch order
 
-1. Merge only after the Directory and Relay unit tests and both Flutter test
-   suites pass in PR CI. **Do not test approval against a real account.**
-2. Configure both Worker secrets (and check `/health`) before enabling Moderator.
-3. On disposable test identities: submit a case, verify audit, reject one case
-   (nothing deleted), approve one matching case, confirm target profile/photo
-   disappear, Relay connection closes, and client returns to onboarding.
-4. Turn network off before approval, then on. Verify the client reconciles on
-   resume; network errors must **never** trigger a local wipe.
-5. Try an unknown code, cancelled case, changed target identity, repeated
-   decision, and corrupted audit. All must fail closed without extra deletion.
-6. If Relay cleanup is interrupted after Directory commits, the same admin
-   decision and **exact same justification** can be retried; Directory does
-   not repeat deletion or append another audit event.
+1. Review the Directory, Relay and Flutter CI results before merging. Never test profile removal against a real account.
+2. Confirm the automation flag and existing Worker secrets/bindings are present in the production deployment.
+3. On disposable identities, submit a matching theft report with the Moderator closed. Confirm Directory immediately revokes the profile, stores exactly one automatic decision audit event, and Relay cleanup completes.
+4. Simulate Relay unavailability. Confirm the profile stays revoked and Relay cleanup retries after the Durable Object alarm; repeated submissions must not duplicate deletion or audit events.
+5. Submit an unknown code, an inactive/changed target, and other report reasons. Unknown or unverifiable theft cases must remain for Moderator review; other reasons must follow their existing review flow.
+6. Confirm a revoked device reconciles after reconnecting. Network errors must never cause a local wipe.
 
 ## Scope and retention
 
-Deletion removes the active Directory profile, profile photo, push tokens,
-relay queues and connection. Guard case and immutable audit history are retained
-for accountable moderation; already-delivered messages on *other* devices
-cannot be remotely erased. Moderator's existing TTL-based report/message
-history remains subject to its existing retention policy.
+Automatic deletion removes the active Directory profile, profile photo and push registrations; Relay cleanup removes queued messages/receipts and closes the connection. Guard case and immutable audit history remain for accountable moderation. Messages or media already delivered to other devices cannot be remotely erased.
 
-Revoked nicknames and nine-digit Guard codes stay reserved so an old identity
-cannot be silently recreated or accidentally reassigned to a different user.
-This is intentional. A return to the welcome screen starts a **new identity**;
-the prior nickname cannot be reclaimed by an automatic registration retry.
+Revoked nicknames and Guard codes stay reserved so an old identity cannot be silently recreated or assigned to another user. A return to the welcome screen starts a new identity; the prior nickname cannot be reclaimed by an automatic registration retry.

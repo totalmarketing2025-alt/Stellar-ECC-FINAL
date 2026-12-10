@@ -29,9 +29,9 @@ Wanted Mode is an optional local device-monitoring feature. On supported Android
 
 GUARD uses a nine-digit code to identify a Stellar account. The code is not the app PIN and is not proof that an account was stolen.
 
-All reports, including theft reports, are stored for moderator review. A submitted report does not immediately revoke or disable an account. A moderator must review the report and explicitly approve an action; a matching nine-digit code identifies an account but does not prove that theft occurred.
+When server-side theft automation is enabled, a signed theft report automatically revokes a matching active account after the Directory verifies the case audit and confirms the code still maps to the same identity. A code match does not prove that theft occurred; submitting the report is irreversible for a matching account. Unknown or unverified codes and all other report reasons remain in the moderator review queue.
 
-A moderator-approved revocation can remove the account's active directory/relay records, but it cannot erase messages or media already delivered to other devices. A revoked device clears its local data when it later verifies revocation. Test GUARD with disposable identities in a staging environment.
+The Directory revokes the account and records the case audit without requiring the Moderator desktop app to be open. Relay cleanup runs server-to-server and retries automatically if it is temporarily unavailable. A revoked device clears its local data when it later verifies revocation. Test GUARD with disposable identities in a staging environment.
 
 ## Security Best Practices
 

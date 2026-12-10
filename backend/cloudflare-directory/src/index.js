@@ -405,7 +405,73 @@ function guardCaseProofFields(body) {
   return { nickname, deviceId, registrationId, challenge, signature };
 }
 
-async function handleGuardCaseAction(storage, fields, action, caseId = "") {
+function guardRevocationCleanupKey(caseId) {
+  return `guard-revoke-cleanup:${caseId}`;
+}
+
+function guardCaseSubmissionResult(record) {
+  return {
+    ...guardCasePublicRecord(record),
+    ...(record.automaticRevocation
+      ? { autoCleanupCaseId: record.caseId } : {}),
+  };
+}
+
+async function autoApproveGuardTheftCase(txn, record, now) {
+  if (record.reason !== "theft" || record.status !== "pending_review" ||
+      !validNickname(record.targetNickname) ||
+      !validGuardCode(record.targetCode)) {
+    return false;
+  }
+
+  const audit = await verifyGuardAudit(txn, record);
+  if (audit.state !== "verified") return false;
+
+  const nickname = record.targetNickname;
+  const userKey = `user:${nickname}`;
+  const target = await txn.get(userKey);
+  const indexedNickname = await txn.get(guardCodeIndexKey(record.targetCode));
+  if (!target?.bundle?.identityKey ||
+      target.guardCode !== record.targetCode ||
+      indexedNickname !== nickname ||
+      await txn.get(guardRevocationKey(nickname))) {
+    return false;
+  }
+
+  await txn.put(guardRevocationKey(nickname), {
+    identityKey: target.bundle.identityKey,
+    deviceId: target.bundle.deviceId,
+    registrationId: target.bundle.registrationId,
+    caseId: record.caseId,
+    revokedAt: now,
+  });
+  await txn.delete(userKey);
+  await txn.delete(profilePhotoStorageKey(nickname));
+
+  const previousStatus = record.status;
+  record.status = "approved";
+  record.updatedAt = now;
+  record.automaticRevocation = true;
+  record.reviewNote =
+    "Automatic Guard theft revocation after verified audit and active code match.";
+  await appendGuardAudit(
+    txn, record, "case_approved_account_revoked",
+    "guard-auto", previousStatus, now,
+  );
+  await txn.put(`guard-case:${record.caseId}`, record);
+  await txn.delete(
+    `guard-case-active:${record.requester}:${record.targetCode}`,
+  );
+  await txn.put(guardRevocationCleanupKey(record.caseId), {
+    caseId: record.caseId,
+    nickname,
+    attempts: 0,
+    nextAttemptAt: now,
+  });
+  return true;
+}
+
+async function handleGuardCaseAction(storage, fields, action, caseId = "", env = {}) {
   const userKey = `user:${fields.nickname}`;
   const challengeKey = guardCaseChallengeKey(
     fields.nickname, fields.deviceId, fields.registrationId,
@@ -460,7 +526,13 @@ async function handleGuardCaseAction(storage, fields, action, caseId = "") {
         if ((await verifyGuardAudit(txn, existing)).state === "corrupt") {
           return { error: "Guard audit integrity violation", httpStatus: 409 };
         }
-        return guardCasePublicRecord(existing);
+        if (env.GUARD_THEFT_AUTO_APPROVAL === "true" &&
+            existing.reason === "theft" &&
+            await autoApproveGuardTheftCase(txn, existing, now)) {
+          // The case and revocation are committed atomically. Relay cleanup is
+          // retried from the Directory Durable Object alarm if its first call fails.
+        }
+        return guardCaseSubmissionResult(existing);
       }
 
       const activeIndex =
@@ -472,8 +544,14 @@ async function handleGuardCaseAction(storage, fields, action, caseId = "") {
           if ((await verifyGuardAudit(txn, active)).state === "corrupt") {
             return { error: "Guard audit integrity violation", httpStatus: 409 };
           }
+          if (env.GUARD_THEFT_AUTO_APPROVAL === "true" &&
+              active.reason === "theft") {
+            await autoApproveGuardTheftCase(txn, active, now);
+          }
+          // Bind retries to the original case even when automatic revocation
+          // completed before the requester received the response.
           await txn.put(idempotencyIndex, activeId);
-          return guardCasePublicRecord(active);
+          return guardCaseSubmissionResult(active);
         }
       }
 
@@ -517,13 +595,15 @@ async function handleGuardCaseAction(storage, fields, action, caseId = "") {
       await appendGuardAudit(
         txn, record, "case_submitted", fields.nickname, null, now,
       );
+      const autoRevoked = env.GUARD_THEFT_AUTO_APPROVAL === "true" &&
+        await autoApproveGuardTheftCase(txn, record, now);
       await txn.put(`guard-case:${record.caseId}`, record);
       await txn.put(idempotencyIndex, record.caseId);
-      await txn.put(activeIndex, record.caseId);
+      if (!autoRevoked) await txn.put(activeIndex, record.caseId);
       await txn.put(`guard-case-submit-limit:${fields.nickname}`, {
         ...window, count: window.count + 1,
       });
-      return guardCasePublicRecord(record);
+      return guardCaseSubmissionResult(record);
     }
 
     const key = `guard-case:${caseId}`;
@@ -1002,19 +1082,98 @@ export class DirectoryStore {
     const challengeLimits = await this.ctx.storage.list({
       prefix: "account-delete-challenge-rate:",
     });
+    const guardCleanups = await this.ctx.storage.list({
+      prefix: "guard-revoke-cleanup:",
+    });
     let nextExpiry = null;
+    const now = Date.now();
     for (const [key, value] of [...webRequests, ...challenges, ...challengeLimits]) {
-      if (!Number.isInteger(value?.expiresAt) || value.expiresAt <= Date.now()) {
+      if (!Number.isInteger(value?.expiresAt) || value.expiresAt <= now) {
         await this.ctx.storage.delete(key);
       } else if (nextExpiry == null || value.expiresAt < nextExpiry) {
         nextExpiry = value.expiresAt;
       }
     }
-    if (nextExpiry == null) await this.ctx.storage.deleteAlarm();
-    else await this.ctx.storage.setAlarm(nextExpiry);
+    for (const [, value] of guardCleanups) {
+      const retryAt = value?.nextAttemptAt;
+      if (Number.isSafeInteger(retryAt) &&
+          (nextExpiry == null || retryAt < nextExpiry)) {
+        nextExpiry = retryAt;
+      }
+    }
+    if (typeof this.ctx.storage.setAlarm !== "function") return;
+    if (nextExpiry == null) {
+      if (typeof this.ctx.storage.deleteAlarm === "function") {
+        await this.ctx.storage.deleteAlarm();
+      }
+    } else {
+      await this.ctx.storage.setAlarm(nextExpiry);
+    }
+  }
+
+  async processGuardRevocationCleanup(caseId) {
+    const key = guardRevocationCleanupKey(caseId);
+    const cleanup = await this.ctx.storage.get(key);
+    if (!cleanup) return true;
+
+    const relay = this.env.GUARD_RELAY;
+    const secret = this.env.GUARD_MODERATOR_ACTION_SECRET;
+    let completed = false;
+    if (relay && typeof relay.fetch === "function" &&
+        typeof secret === "string" && secret.length >= 32) {
+      try {
+        const response = await relay.fetch(new Request(
+          "https://relay.internal/v1/internal/guard-theft-cleanup",
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${secret}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              caseId: cleanup.caseId,
+              nickname: cleanup.nickname,
+            }),
+          },
+        ));
+        completed = response.ok;
+      } catch (_) {
+        completed = false;
+      }
+    }
+
+    if (completed) {
+      await this.ctx.storage.delete(key);
+    } else {
+      const attempts = Math.min(
+        Number.isInteger(cleanup.attempts) ? cleanup.attempts + 1 : 1,
+        10_000,
+      );
+      const delayMs = Math.min(
+        60_000 * (2 ** Math.min(attempts - 1, 6)),
+        60 * 60 * 1000,
+      );
+      await this.ctx.storage.put(key, {
+        ...cleanup,
+        attempts,
+        nextAttemptAt: Date.now() + delayMs,
+      });
+    }
+    await this.scheduleAccountDeletionExpiry();
+    return completed;
   }
 
   async alarm() {
+    const now = Date.now();
+    const cleanupJobs = await this.ctx.storage.list({
+      prefix: "guard-revoke-cleanup:",
+    });
+    for (const [, cleanup] of cleanupJobs) {
+      if (Number.isSafeInteger(cleanup?.nextAttemptAt) &&
+          cleanup.nextAttemptAt <= now) {
+        await this.processGuardRevocationCleanup(cleanup.caseId);
+      }
+    }
     await this.scheduleAccountDeletionExpiry();
   }
 
@@ -1774,8 +1933,9 @@ export class DirectoryStore {
       return json(result);
     }
 
-    // No Guard case is ever approved or executed from these endpoints. Only
-    // the authenticated requester may submit, check, or cancel their case.
+    // Requesters can submit, check, or cancel their own cases. When enabled,
+    // a signed theft report with a verified audit and exact active-code match
+    // is revoked here on the server without waiting for Moderator.
     const guardCaseRoute = url.pathname.match(
       /^\/v1\/guard\/cases\/([a-f0-9-]{36})\/(status|cancel)$/i,
     );
@@ -1816,7 +1976,7 @@ export class DirectoryStore {
       }
 
       const result = await handleGuardCaseAction(
-        this.ctx.storage, fields, action, caseId,
+        this.ctx.storage, fields, action, caseId, this.env,
       );
       if (result.error) {
         return json({
@@ -1825,6 +1985,11 @@ export class DirectoryStore {
             ? { retryAfterSeconds: result.retryAfterSeconds }
             : {}),
         }, result.httpStatus);
+      }
+      const cleanupCaseId = result.autoCleanupCaseId;
+      delete result.autoCleanupCaseId;
+      if (cleanupCaseId) {
+        await this.processGuardRevocationCleanup(cleanupCaseId);
       }
       return json(result);
     }

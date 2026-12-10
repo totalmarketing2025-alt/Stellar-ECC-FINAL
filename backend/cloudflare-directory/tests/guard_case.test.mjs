@@ -509,9 +509,8 @@ function installTheftRelay(directory, { failCleanupOnce = false } = {}) {
   return calls;
 }
 
-test("theft reports always remain pending until a moderator decision", async () => {
+test("verified theft report auto-revokes on the Directory server", async () => {
   const { directory, storage, alice, bob } = await setup();
-  directory.env.GUARD_THEFT_AUTO_APPROVAL = "true";
   const calls = installTheftRelay(directory);
   const code = (await storage.get("user:bob")).guardCode;
   const report = submission(code, {
@@ -519,21 +518,25 @@ test("theft reports always remain pending until a moderator decision", async () 
   });
   const submitted = await action(directory, "alice", alice, "submit", report);
   assert.equal(submitted.status, 200);
-  assert.equal(submitted.body.status, "pending_review");
+  assert.equal(submitted.body.status, "approved");
   assert.equal(submitted.body.targetNickname, undefined);
-  assert.ok(await storage.get("user:bob"));
+  assert.equal(await storage.get("user:bob"), undefined);
   assert.deepEqual((await accountStatus(directory, "bob", bob)).body,
-    { revoked: false, status: "active" });
-  assert.deepEqual(calls, []);
+    { revoked: true, status: "revoked" });
+  assert.deepEqual(calls, [{
+    caseId: submitted.body.caseId,
+    nickname: "bob",
+  }]);
   const saved = await storage.get(`guard-case:${submitted.body.caseId}`);
   assert.equal(saved.reason, "theft");
-  assert.equal(saved.auditSequence, 1);
-  assert.equal(saved.status, "pending_review");
+  assert.equal(saved.auditSequence, 2);
+  assert.equal(saved.status, "approved");
+  assert.equal(saved.automaticRevocation, true);
   const retry = await action(directory, "alice", alice, "submit", report);
   assert.equal(retry.status, 200);
   assert.equal(retry.body.caseId, submitted.body.caseId);
-  assert.equal((await storage.get(`guard-case:${saved.caseId}`)).auditSequence, 1);
-  assert.deepEqual(calls, []);
+  assert.equal((await storage.get(`guard-case:${saved.caseId}`)).auditSequence, 2);
+  assert.equal(calls.length, 1);
 });
 
 test("unknown theft code cannot revoke another identity", async () => {

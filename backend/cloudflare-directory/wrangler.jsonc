@@ -23,5 +23,8 @@
       ]
     }
   ],
-  "keep_vars": true
+  "keep_vars": true,
+  "vars": {
+    "GUARD_THEFT_AUTO_APPROVAL": "true"
+  }
 }
