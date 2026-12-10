@@ -929,6 +929,62 @@ class MessageDao {
     );
   }
 
+  /// Inserts a message copied from an authenticated group-history response.
+  /// The original send and expiry timestamps are kept so sync never extends TTL.
+  Future<bool> insertHistoryMessage({
+    required String messageId,
+    required String chatId,
+    required String senderId,
+    required String plaintext,
+    required int sentAt,
+    required int expiresAt,
+    String? replyToId,
+    int? editedAt,
+    int editRevision = 0,
+    bool isDeleted = false,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (expiresAt <= now) return false;
+    if (_db.select(
+      'SELECT 1 FROM message WHERE message_id = ? LIMIT 1',
+      [messageId],
+    ).isNotEmpty) {
+      return false;
+    }
+
+    final replyRows = replyToId == null
+        ? const <Map<String, Object?>>[]
+        : _db.select(
+            'SELECT 1 FROM message WHERE message_id = ? AND chat_id = ? LIMIT 1',
+            [replyToId, chatId],
+          );
+    final validReplyToId = replyRows.isEmpty ? null : replyToId;
+
+    _db.execute(
+      'INSERT OR IGNORE INTO message '
+      '(message_id, chat_id, sender_id, body_plaintext, sent_at, expires_at, '
+      'reply_to_id, status, read_at, delivery_token, attachment_view_mode, '
+      'attachment_view_seconds, edited_at, edit_revision, is_deleted) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?, ?, ?)',
+      [
+        messageId,
+        chatId,
+        senderId,
+        plaintext,
+        sentAt,
+        expiresAt,
+        validReplyToId,
+        'read',
+        now,
+        'normal',
+        editedAt,
+        editRevision,
+        isDeleted ? 1 : 0,
+      ],
+    );
+    return true;
+  }
+
   /// Atomically starts an attachment viewing session. A view-once item can
   /// be opened only once on this device. Timed items remain reopenable until
   /// their first-open deadline (or the original message TTL, if earlier).
