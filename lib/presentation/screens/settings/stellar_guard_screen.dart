@@ -148,10 +148,15 @@ class _StellarGuardScreenState extends ConsumerState<StellarGuardScreen> {
     final account = _account;
     if (account == null || _submitting || _busyCase != null ||
         !_form.currentState!.validate()) return;
+    final isTheft = _reason == 'theft';
     final confirmed = await _confirm(
-      stellarText(context, 'Submit Guard report?'),
-      stellarText(context, 'This creates a request for moderator review. Submitting a report does not remove or disable the target account immediately. A moderator reviews the details before taking action.'),
-      stellarText(context, 'Submit for review'),
+      stellarText(context, isTheft
+          ? 'Submit theft report and revoke account?'
+          : 'Submit Guard report?'),
+      stellarText(context, isTheft
+          ? 'If the nine-digit code matches an active account, the server will automatically revoke that account. A Guard code identifies an account; it does not prove theft. This action cannot be undone.'
+          : 'This creates a request for moderator review. Submitting a report does not remove or disable the target account immediately. A moderator reviews the details before taking action.'),
+      stellarText(context, isTheft ? 'Submit theft report' : 'Submit for review'),
     );
     if (!confirmed || !mounted || _account != account) return;
 
@@ -173,7 +178,9 @@ class _StellarGuardScreenState extends ConsumerState<StellarGuardScreen> {
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(stellarText(
-          context, 'Guard report saved for moderator review.',
+          context, _reason == 'theft'
+              ? 'Theft report received. Matching active accounts are processed automatically.'
+              : 'Guard report saved for moderator review.',
         ))),
       );
     } catch (error) {
@@ -300,7 +307,7 @@ class _StellarGuardScreenState extends ConsumerState<StellarGuardScreen> {
                 color: StellarColors.danger.withOpacity(0.12),
                 child: Padding(
                   padding: const EdgeInsets.all(12),
-                  child: Text(stellarText(context, 'Theft reports are reviewed by a moderator. A matching code identifies the account but does not verify that theft occurred.'),
+                  child: Text(stellarText(context, 'Theft reports matching an active account are automatically processed by the server. A Guard code identifies the account but does not verify that theft occurred. Check the code carefully; this action cannot be undone.'),
                       style: const TextStyle(color: StellarColors.textPrimary, height: 1.4)),
                 ),
               )
@@ -439,7 +446,7 @@ class _StellarGuardScreenState extends ConsumerState<StellarGuardScreen> {
           Text(stellarText(context, "Stellar GUARD"), textAlign: TextAlign.center,
               style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-          Text(stellarText(context, 'GUARD lets you report a Stellar account using its nine-digit Guard code. The code identifies the account; it is not your app PIN. All reports, including theft reports, are reviewed by moderators before any account action. A code match does not prove theft.'),
+          Text(stellarText(context, 'GUARD lets you report a Stellar account using its nine-digit Guard code. The code identifies the account; it is not your app PIN. Theft reports matching an active account are automatically processed by the server; other reports go to moderators. A code match does not prove theft.'),
               textAlign: TextAlign.center,
               style: const TextStyle(color: StellarColors.textSecondary, height: 1.4)),
           const SizedBox(height: 6),
