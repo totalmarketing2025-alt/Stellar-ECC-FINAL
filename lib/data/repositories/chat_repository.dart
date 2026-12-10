@@ -2434,8 +2434,10 @@ class ChatRepository {
     };
     final state = await db.chatDao.groupMembershipState(groupId);
     final owner = (state?['owner_nickname'] as String?) ??
-        _groupOwnerFromRows(currentRows) ??
-        localNickname;
+        _groupOwnerFromRows(currentRows);
+    if (owner == null) {
+      throw StateError('Group owner is unknown; membership cannot be changed safely');
+    }
     if (owner.toLowerCase() != localNickname.trim().toLowerCase() ||
         (state?['active'] as int? ?? 1) != 1) {
       throw StateError('Only the active group owner can add members');
@@ -2467,7 +2469,7 @@ class ChatRepository {
     final distribution = await groupCrypto.createOrRotateSenderKey(
       SenderKeyName(groupId, SignalProtocolAddress(localNickname, 1)),
     );
-    final groupName = group?['display_name'] as String? ?? groupId;
+    final groupName = group['display_name'] as String? ?? groupId;
     for (final peer in roster.where(
       (name) => name.toLowerCase() != localNickname.toLowerCase(),
     )) {
@@ -2499,8 +2501,10 @@ class ChatRepository {
     final state = await db.chatDao.groupMembershipState(groupId);
     final currentRows = await db.chatDao.groupMembers(groupId);
     final owner = (state?['owner_nickname'] as String?) ??
-        _groupOwnerFromRows(currentRows) ??
-        localNickname;
+        _groupOwnerFromRows(currentRows);
+    if (owner == null) {
+      throw StateError('Group owner is unknown; membership cannot be changed safely');
+    }
     if (owner.toLowerCase() != localNickname.trim().toLowerCase() ||
         (state?['active'] as int? ?? 1) != 1) {
       throw StateError('Only the active group owner can remove members');
@@ -2526,7 +2530,7 @@ class ChatRepository {
     final distribution = await groupCrypto.createOrRotateSenderKey(
       SenderKeyName(groupId, SignalProtocolAddress(localNickname, 1)),
     );
-    final groupName = group?['display_name'] as String? ?? groupId;
+    final groupName = group['display_name'] as String? ?? groupId;
     for (final peer in roster.where(
       (name) => name.toLowerCase() != localNickname.toLowerCase(),
     )) {
