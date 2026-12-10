@@ -430,6 +430,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             }),
           ),
           const _StellarConnectionIndicator(),
+          if (chat?.chatType == ChatType.group)
+            IconButton(
+              icon: const Icon(Icons.group_outlined),
+              tooltip: stellarText(context, "Members"),
+              onPressed: () => context.push(
+                '/group/${Uri.encodeComponent(widget.chatId)}/manage',
+              ),
+            ),
           IconButton(
             icon: const Icon(Icons.call_outlined),
             tooltip: stellarText(context, "Voice call"),
