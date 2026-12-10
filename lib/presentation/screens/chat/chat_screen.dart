@@ -327,7 +327,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final groupSenderColors = chat?.chatType == ChatType.group
         ? _groupSenderColors([
             ...groupMembers.map((member) => member.nickname),
-            ...messagesAsync.asData?.value.map((message) => message.senderId) ?? const <String>[],
+            ...(messagesAsync.asData?.value.map((message) => message.senderId) ??
+                const <String>[]),
             ref.watch(localNicknameProvider) ?? '',
           ])
         : const <String, Color>{};
