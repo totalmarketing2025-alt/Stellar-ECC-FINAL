@@ -156,7 +156,7 @@ void main() {
     expect(find.text('Scam / fraud'), findsOneWidget);
   });
 
-  testWidgets('theft report is reviewed by a moderator', (tester) async {
+  testWidgets('theft report explains server-side automatic revocation', (tester) async {
     final fake = _FakeGuardService();
     await _mount(tester, fake);
     final dropdown = find.byType(DropdownButtonFormField<String>);
@@ -176,9 +176,10 @@ void main() {
     await tester.ensureVisible(submit);
     await tester.tap(submit);
     await tester.pumpAndSettle();
-    expect(find.textContaining('reviewed by a moderator'), findsOneWidget);
+    expect(find.textContaining('Theft reports matching an active account'), findsOneWidget);
     expect(fake.submissions, 0);
-    await tester.tap(find.text('Submit for review'));
+    expect(find.textContaining('server will automatically revoke that account'), findsOneWidget);
+    await tester.tap(find.text('Submit theft report'));
     await tester.pumpAndSettle();
     expect(fake.latestReason, 'theft');
     expect(fake.submissions, 1);
