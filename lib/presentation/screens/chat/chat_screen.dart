@@ -89,7 +89,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _scrollController.addListener(_maybeLoadOlderMessages);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _markChatReadOnOpen();
+      if (mounted) {
+        _markChatReadOnOpen();
+        _syncGroupHistoryOnOpen();
+      }
     });
     if (!Platform.isAndroid) {
       _refreshTimer = Timer.periodic(const Duration(seconds: 3), (_) {
@@ -223,6 +226,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _markVisibleMessagesRead(_lastLoadedMessages);
     });
+  }
+
+  void _syncGroupHistoryOnOpen() {
+    unawaited(
+      ref.read(chatRepositoryProvider).syncGroupHistory(widget.chatId).then((_) {
+        if (!mounted) return;
+        ref.invalidate(chatMessagesProvider(widget.chatId));
+        ref.invalidate(chatListProvider);
+      }).catchError((Object error) {
+        debugPrint('CHAT_GROUP_HISTORY_SYNC_ERROR: $error');
+      }),
+    );
   }
 
   void _markChatReadOnOpen() {
