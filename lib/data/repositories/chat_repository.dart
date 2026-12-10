@@ -251,8 +251,8 @@ class ChatRepository {
   Future<void> setChatPinned(String chatId, bool pinned) =>
       db.chatDao.setPinned(chatId, pinned);
 
-  Future<void> deleteLocalDirectChat(String chatId) async {
-    final media = await db.chatDao.deleteLocalDirectChat(chatId);
+  Future<void> deleteLocalChat(String chatId) async {
+    final media = await db.chatDao.deleteLocalChat(chatId);
     for (final row in media) {
       final blobId = row['blob_id'] as String;
       final path = row['file_path'] as String;
@@ -261,6 +261,8 @@ class ChatRepository {
       if (path.isNotEmpty && await File(path).exists()) await File(path).delete();
     }
   }
+
+  Future<void> deleteLocalDirectChat(String chatId) => deleteLocalChat(chatId);
 
   Future<List<Chat>> loadChats() async {
     final rows = await db.chatDao.all(
