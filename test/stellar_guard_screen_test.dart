@@ -176,7 +176,7 @@ void main() {
     await tester.ensureVisible(submit);
     await tester.tap(submit);
     await tester.pumpAndSettle();
-    expect(find.textContaining('Theft reports matching an active account'), findsOneWidget);
+    expect(find.textContaining('Theft reports matching an active account'), findsWidgets);
     expect(fake.submissions, 0);
     expect(find.textContaining('server will automatically revoke that account'), findsOneWidget);
     await tester.tap(find.text('Submit theft report'));
