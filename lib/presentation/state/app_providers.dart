@@ -27,6 +27,7 @@ import '../../core/calls/call_service.dart';
 import '../../core/calls/group_call_coordinator.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../domain/models/chat.dart';
+import '../../domain/models/contact.dart';
 import '../../domain/models/message.dart';
 
 const _relayUrl =
@@ -547,6 +548,8 @@ final Provider<ChatRepository> chatRepositoryProvider =
     onChatChanged: (chatId) {
       ref.invalidate(chatMessagesProvider(chatId));
       ref.invalidate(chatListProvider);
+      ref.invalidate(groupMembersProvider(chatId));
+      ref.invalidate(groupMembershipStateProvider(chatId));
     },
     onUploadProgress: (messageId, receivedBytes, totalBytes) {
       final notifier = ref.read(attachmentUploadProgressProvider.notifier);
@@ -575,6 +578,32 @@ final AutoDisposeFutureProvider<List<Chat>> chatListProvider =
     FutureProvider.autoDispose<List<Chat>>((ref) async {
   final repo = ref.watch(chatRepositoryProvider);
   return repo.loadChats();
+});
+
+final AutoDisposeFutureProviderFamily<List<GroupMember>, String>
+    groupMembersProvider = FutureProvider.autoDispose
+        .family<List<GroupMember>, String>((ref, chatId) async {
+  final rows = await ref.watch(databaseProvider).chatDao.groupMembers(chatId);
+  return rows.map((row) {
+    final roleName = row['role'] as String? ?? 'member';
+    final role = GroupRole.values.firstWhere(
+      (value) => value.name == roleName,
+      orElse: () => GroupRole.member,
+    );
+    return GroupMember(
+      nickname: row['nickname'] as String,
+      role: role,
+      joinedAt: DateTime.fromMillisecondsSinceEpoch(
+        (row['joined_at'] as int) * 1000,
+      ),
+    );
+  }).toList(growable: false);
+});
+
+final AutoDisposeFutureProviderFamily<Map<String, Object?>?, String>
+    groupMembershipStateProvider = FutureProvider.autoDispose
+        .family<Map<String, Object?>?, String>((ref, chatId) async {
+  return ref.watch(databaseProvider).chatDao.groupMembershipState(chatId);
 });
 
 final AutoDisposeFutureProviderFamily<List<Message>, String>
