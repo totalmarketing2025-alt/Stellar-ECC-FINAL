@@ -350,6 +350,9 @@ class ChatRepository {
     return _hydrateMessages(rows);
   }
 
+  Future<List<String>> loadChatSenders(String chatId) =>
+      db.messageDao.sendersInChat(chatId);
+
   Future<List<Message>> searchChatMessages({
     required String chatId,
     required String query,
