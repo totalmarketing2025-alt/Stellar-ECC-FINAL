@@ -53,7 +53,7 @@ class _GroupMemberPickerSheetState
     final key = nickname.toLowerCase();
     final ownNickname = ref.read(localNicknameProvider)?.trim().toLowerCase();
     final excluded = widget.excludedNicknames.map((value) => value.trim().toLowerCase()).toSet();
-    if (nickname.isEmpty || nickname.contains(RegExp(r'\\s'))) {
+    if (nickname.isEmpty || nickname.contains(RegExp(r'\s'))) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(stellarText(context, 'Enter a valid Stellar username'))),
       );
