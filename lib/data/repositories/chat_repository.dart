@@ -1390,6 +1390,7 @@ class ChatRepository {
       }
 
       final currentEpoch = state?['membership_epoch'] as int? ?? 1;
+      var newlyAddedMembers = <String>[];
       final storedRosterRows = await db.chatDao.groupMembers(groupId);
       final storedRoster = storedRosterRows
           .map((row) => row['nickname'] as String)
@@ -1437,6 +1438,11 @@ class ChatRepository {
             throw StateError('Group roster must retain its owner');
           }
           effectiveRoster = incomingRoster;
+          newlyAddedMembers = effectiveRoster
+              .where((name) => !storedRoster.any(
+                    (existing) => existing.toLowerCase() == name.toLowerCase(),
+                  ))
+              .toList(growable: false);
           await db.chatDao.saveGroupRoster(
             groupId: groupId,
             ownerNickname: currentOwner,
@@ -1490,18 +1496,15 @@ class ChatRepository {
           memberNicknames: effectiveRoster,
         );
       }
-      if (!isNewGroup &&
-          !wasLocalMember &&
-          localIsMember &&
-          senderIsOwner &&
-          incomingEpoch > currentEpoch) {
+      if (newlyAddedMembers.isNotEmpty) {
         unawaited(
-          _requestGroupHistory(
+          _sendHistoryToNewGroupMembers(
             groupId: groupId,
+            groupName: groupName.trim(),
             membershipEpoch: incomingEpoch,
-            memberNicknames: effectiveRoster,
+            memberNicknames: newlyAddedMembers,
           ).catchError((Object error) {
-            print('GROUP_HISTORY_REQUEST_FAILED: groupId=$groupId error=$error');
+            print('GROUP_HISTORY_SHARE_FAILED: groupId=$groupId error=$error');
           }),
         );
       }
@@ -1514,36 +1517,6 @@ class ChatRepository {
     // never ordinary chat messages. The sender nickname comes from the
     // authenticated Signal address, not from the receipt payload.
     final receiptText = utf8.decode(plaintextBytes, allowMalformed: true);
-
-    const groupHistoryRequestPrefix = 'STELLAR_GROUP_HISTORY_REQUEST_V1:';
-    if (receiptText.startsWith(groupHistoryRequestPrefix)) {
-      final decoded = jsonDecode(
-        receiptText.substring(groupHistoryRequestPrefix.length),
-      );
-      if (decoded is! Map<String, dynamic> ||
-          decoded['groupId'] is! String ||
-          decoded['requestId'] is! String ||
-          decoded['membershipEpoch'] is! int) {
-        throw const FormatException('Invalid group history request');
-      }
-      final groupId = (decoded['groupId'] as String).trim();
-      final state = await db.chatDao.groupMembershipState(groupId);
-      if (state == null ||
-          (state['active'] as int? ?? 1) != 1 ||
-          (state['membership_epoch'] as int? ?? 1) !=
-              decoded['membershipEpoch'] ||
-          !await db.chatDao.isGroupMember(groupId, localNickname) ||
-          !await db.chatDao.isGroupMember(groupId, senderNickname)) {
-        throw StateError('Group history request is not authorized');
-      }
-      await _sendGroupHistoryToMember(
-        groupId: groupId,
-        peerName: senderNickname,
-        membershipEpoch: decoded['membershipEpoch'] as int,
-        requestId: decoded['requestId'] as String,
-      );
-      return null;
-    }
 
     const groupHistoryPagePrefix = 'STELLAR_GROUP_HISTORY_PAGE_V1:';
     if (receiptText.startsWith(groupHistoryPagePrefix)) {
@@ -2412,32 +2385,22 @@ class ChatRepository {
     onChatChanged?.call(chatId);
   }
 
-  Future<void> _requestGroupHistory({
+  Future<void> _sendHistoryToNewGroupMembers({
     required String groupId,
+    required String groupName,
     required int membershipEpoch,
     required List<String> memberNicknames,
   }) async {
-    final requestId = _uuid.v4();
-    final request = Uint8List.fromList(
-      utf8.encode(
-        'STELLAR_GROUP_HISTORY_REQUEST_V1:'
-        '${jsonEncode({
-          'groupId': groupId,
-          'requestId': requestId,
-          'membershipEpoch': membershipEpoch,
-        })}',
-      ),
-    );
     for (final peer in memberNicknames.where(
       (name) => name.toLowerCase() != localNickname.toLowerCase(),
     )) {
-      try {
-        await _enqueuePairwiseControl(peer, request);
-      } catch (error) {
-        print('GROUP_HISTORY_REQUEST_PEER_FAILED: groupId=$groupId peer=$peer error=$error');
-      }
+      await _sendGroupHistoryToMember(
+        groupId: groupId,
+        peerName: peer,
+        membershipEpoch: membershipEpoch,
+        requestId: _uuid.v4(),
+      );
     }
-    await transportOutbox.flush();
   }
 
   Future<void> _sendGroupHistoryToMember({
@@ -2925,6 +2888,11 @@ class ChatRepository {
     }
 
     final roster = current.values.toList(growable: false);
+    final addedMembers = roster
+        .where((name) => !currentRows.any((row) =>
+              (row['nickname'] as String).toLowerCase() == name.toLowerCase(),
+            ))
+        .toList(growable: false);
     final previousEpoch = state?['membership_epoch'] as int? ?? 1;
     final epoch = roster.length == currentRows.length
         ? previousEpoch
@@ -2947,6 +2915,14 @@ class ChatRepository {
       membershipEpoch: epoch,
       memberNicknames: roster,
     );
+    if (addedMembers.isNotEmpty) {
+      await _sendHistoryToNewGroupMembers(
+        groupId: groupId,
+        groupName: groupName,
+        membershipEpoch: epoch,
+        memberNicknames: addedMembers,
+      );
+    }
     onChatChanged?.call(groupId);
   }
 
