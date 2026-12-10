@@ -57,6 +57,7 @@ class ChatRepository {
     relayClient.onReady = () async {
       await db.transportOutboxDao.wakeRetries();
       transportOutbox.scheduleFlush();
+      unawaited(_retryPendingGroupKeySyncs());
     };
 
     unawaited(moderationOutbox.start());
@@ -84,6 +85,7 @@ class ChatRepository {
 
   late final ModerationOutboxService moderationOutbox;
   late final OutgoingTransportOutboxService transportOutbox;
+  final Set<String> _groupKeySyncsInFlight = <String>{};
 
   Future<void> dispose() async {
     relayClient.onReady = null;
@@ -600,6 +602,7 @@ class ChatRepository {
         '${jsonEncode({
           'messageId': messageId,
           'replyToId': replyToId,
+          'ttlSeconds': ttlSeconds,
           'payload': base64Encode(rawPayloadBytes),
         })}',
       );
@@ -825,6 +828,7 @@ class ChatRepository {
         '${jsonEncode({
           'messageId': messageId,
           'replyToId': replyToId,
+          'ttlSeconds': ttlSeconds,
           'payload': base64Encode(rawPayloadBytes),
         })}',
       );
@@ -1443,6 +1447,13 @@ class ChatRepository {
       if (distribution is! String || distribution.isEmpty) {
         throw const FormatException('Missing group sender key distribution');
       }
+      final incomingTtl = decoded['defaultTtlSec'];
+      if (senderIsOwner && incomingTtl != null) {
+        if (incomingTtl is! int || !TtlPreset.all.contains(incomingTtl)) {
+          throw const FormatException('Invalid group TTL in membership update');
+        }
+        await db.chatDao.updateDefaultTtl(groupId, incomingTtl);
+      }
 
       await groupCrypto.processIncomingDistributionMessage(
         SenderKeyName(groupId, senderAddress),
@@ -1470,6 +1481,25 @@ class ChatRepository {
     // never ordinary chat messages. The sender nickname comes from the
     // authenticated Signal address, not from the receipt payload.
     final receiptText = utf8.decode(plaintextBytes, allowMalformed: true);
+
+    const groupTtlPrefix = 'STELLAR_GROUP_TTL_V1:';
+    if (receiptText.startsWith(groupTtlPrefix)) {
+      final decoded = jsonDecode(receiptText.substring(groupTtlPrefix.length));
+      if (decoded is! Map<String, dynamic> ||
+          decoded['groupId'] != chatId ||
+          decoded['ttlSeconds'] is! int ||
+          !TtlPreset.all.contains(decoded['ttlSeconds'] as int)) {
+        throw const FormatException('Invalid group TTL control');
+      }
+      final group = await db.chatDao.byId(chatId);
+      if (group == null || group['chat_type'] != 'group' ||
+          !await db.chatDao.isGroupMember(chatId, senderNickname)) {
+        throw StateError('Group TTL update is not from a current member');
+      }
+      await db.chatDao.updateDefaultTtl(chatId, decoded['ttlSeconds'] as int);
+      onChatChanged?.call(chatId);
+      return null;
+    }
 
     const readReceiptPrefix = 'STELLAR_READ_V1:';
     if (receiptText.startsWith(readReceiptPrefix)) {
@@ -1664,6 +1694,7 @@ class ChatRepository {
     var applicationPayload = plaintextBytes;
     var messageId = _uuid.v4();
     String? replyToId;
+    int? authenticatedTtlSeconds;
 
     final applicationText = utf8.decode(
       plaintextBytes,
@@ -1692,6 +1723,13 @@ class ChatRepository {
       }
 
       messageId = receivedMessageId;
+      final rawTtlSeconds = decoded['ttlSeconds'];
+      if (rawTtlSeconds != null) {
+        if (rawTtlSeconds is! int || !TtlPreset.all.contains(rawTtlSeconds)) {
+          throw const FormatException('Invalid authenticated TTL');
+        }
+        authenticatedTtlSeconds = rawTtlSeconds;
+      }
       final receivedReplyToId = decoded['replyToId'] as String?;
       if (receivedReplyToId != null &&
           receivedReplyToId.trim().isNotEmpty) {
@@ -1748,7 +1786,10 @@ class ChatRepository {
       );
     }
 
-    final ttl = chatRow['default_ttl_sec'] as int;
+    final localTtl = chatRow['default_ttl_sec'] as int;
+    final ttl = chatRow['chat_type'] == 'group'
+        ? (authenticatedTtlSeconds ?? localTtl)
+        : localTtl;
 
     await db.messageDao.insert(
       messageId: messageId,
@@ -2252,7 +2293,74 @@ class ChatRepository {
   }
 
   Future<void> updateChatTtl(String chatId, int ttlSeconds) async {
+    if (!TtlPreset.all.contains(ttlSeconds)) {
+      throw ArgumentError.value(ttlSeconds, 'ttlSeconds', 'Unsupported TTL');
+    }
+    final chat = await db.chatDao.byId(chatId);
+    if (chat == null) throw StateError('Chat does not exist: $chatId');
     await db.chatDao.updateDefaultTtl(chatId, ttlSeconds);
+    if (chat['chat_type'] == 'group') {
+      final control = Uint8List.fromList(
+        utf8.encode(
+          'STELLAR_GROUP_TTL_V1:'
+          '${jsonEncode({'groupId': chatId, 'ttlSeconds': ttlSeconds})}',
+        ),
+      );
+      await _sendAuthenticatedControl(chatId: chatId, controlBytes: control);
+    }
+    onChatChanged?.call(chatId);
+  }
+
+  Future<void> _retryPendingGroupKeySyncs() async {
+    try {
+      for (final chat in await db.chatDao.all()) {
+        if (chat['chat_type'] != 'group') continue;
+        final groupId = chat['chat_id'] as String;
+        final state = await db.chatDao.groupMembershipState(groupId);
+        if (state == null || (state['active'] as int? ?? 1) != 1) continue;
+        final localEpoch = state['local_key_epoch'] as int? ?? 0;
+        final membershipEpoch = state['membership_epoch'] as int? ?? 1;
+        if (localEpoch < membershipEpoch) {
+          try {
+            await retryGroupKeySync(groupId);
+          } catch (error) {
+            print('GROUP_KEY_SYNC_RETRY_FAILED: groupId=$groupId error=$error');
+          }
+        }
+      }
+    } catch (error) {
+      print('GROUP_KEY_SYNC_SCAN_FAILED: $error');
+    }
+  }
+
+  Future<void> retryGroupKeySync(String groupId) async {
+    if (!_groupKeySyncsInFlight.add(groupId)) return;
+    try {
+      final group = await db.chatDao.byId(groupId);
+      final state = await db.chatDao.groupMembershipState(groupId);
+      if (group == null || group['chat_type'] != 'group' || state == null ||
+          (state['active'] as int? ?? 1) != 1 ||
+          !await db.chatDao.isGroupMember(groupId, localNickname)) {
+        throw StateError('Only an active group member can retry key sync');
+      }
+      final epoch = state['membership_epoch'] as int? ?? 1;
+      final localEpoch = state['local_key_epoch'] as int? ?? 0;
+      if (localEpoch >= epoch) return;
+      final owner = state['owner_nickname'] as String;
+      final members = (await db.chatDao.groupMembers(groupId))
+          .map((row) => row['nickname'] as String)
+          .toList(growable: false);
+      await _rotateAndPublishGroupKey(
+        groupId: groupId,
+        groupName: group['display_name'] as String? ?? groupId,
+        ownerNickname: owner,
+        membershipEpoch: epoch,
+        memberNicknames: members,
+      );
+      onChatChanged?.call(groupId);
+    } finally {
+      _groupKeySyncsInFlight.remove(groupId);
+    }
   }
 
   /// Sends a Sender Key distribution message individually over Signal.
@@ -2284,6 +2392,7 @@ class ChatRepository {
           'senderDeviceId': 1,
           'ownerNickname': ownerNickname,
           'membershipEpoch': membershipEpoch,
+          'defaultTtlSec': (await db.chatDao.byId(groupId))?['default_ttl_sec'] as int? ?? 3600,
           'members': memberNicknames,
           'removed': removed,
           if (distributionBytes != null)
@@ -2408,6 +2517,20 @@ class ChatRepository {
     }
 
     final roster = <String>[localNickname, ...remoteMembers];
+    final desiredMembers = roster.map((value) => value.trim().toLowerCase()).toSet();
+    for (final existing in await db.chatDao.all()) {
+      if (existing['chat_type'] != 'group' ||
+          (existing['display_name'] as String).trim().toLowerCase() != name.toLowerCase()) {
+        continue;
+      }
+      final existingMembers = (await db.chatDao.groupMembers(existing['chat_id'] as String))
+          .map((row) => (row['nickname'] as String).trim().toLowerCase())
+          .toSet();
+      if (existingMembers.length == desiredMembers.length &&
+          existingMembers.containsAll(desiredMembers)) {
+        throw StateError('A group with this name and members already exists');
+      }
+    }
     await db.chatDao.insert(
       chatId: chatId,
       chatType: 'group',
