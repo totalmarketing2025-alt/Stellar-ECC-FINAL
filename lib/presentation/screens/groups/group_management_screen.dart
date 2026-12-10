@@ -301,7 +301,7 @@ class GroupManagementScreen extends ConsumerWidget {
         title: Text(stellarText(dialogContext, 'Leave group?')),
         content: Text(stellarText(
           dialogContext,
-          'You will stop receiving new group messages.',
+          'Your leave request goes to the owner; you may receive messages until it is processed.',
         )),
         actions: [
           TextButton(
