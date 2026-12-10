@@ -860,12 +860,12 @@ class ChatDao {
   }
 
   /// Local deletion only. Never deletes moderation records or Signal keys.
-  Future<List<Map<String, Object?>>> deleteLocalDirectChat(String chatId) async {
+  Future<List<Map<String, Object?>>> deleteLocalChat(String chatId) async {
     _db.execute('BEGIN IMMEDIATE');
     try {
       final chat = _db.select('SELECT chat_type FROM chat WHERE chat_id = ?', [chatId]);
-      if (chat.isEmpty || chat.first['chat_type'] != 'direct') {
-        throw StateError('Only existing direct chats can be deleted');
+      if (chat.isEmpty) {
+        throw StateError('Chat not found');
       }
       final pending = _db.select('''
         SELECT 1 FROM transport_outbox
@@ -885,6 +885,9 @@ class ChatDao {
       rethrow;
     }
   }
+
+  Future<List<Map<String, Object?>>> deleteLocalDirectChat(String chatId) =>
+      deleteLocalChat(chatId);
 
   Future<void> delete(String chatId) async {
     // ON DELETE CASCADE removes messages/reactions/media rows too.
