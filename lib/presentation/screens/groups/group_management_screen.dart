@@ -99,9 +99,7 @@ class GroupManagementScreen extends ConsumerWidget {
             error: (error, _) => Padding(
               padding: const EdgeInsets.all(24),
               child: Text(
-                stellarText(context, 'Could not load group members') +
-                    ': ' +
-                    error.toString(),
+                "${stellarText(context, 'Could not load group members')}: $error",
                 style: const TextStyle(color: StellarColors.danger),
               ),
             ),
@@ -113,9 +111,7 @@ class GroupManagementScreen extends ConsumerWidget {
               error: (error, _) => Padding(
                 padding: const EdgeInsets.all(24),
                 child: Text(
-                  stellarText(context, 'Could not load group members') +
-                      ': ' +
-                      error.toString(),
+                  "${stellarText(context, 'Could not load group members')}: $error",
                   style: const TextStyle(color: StellarColors.danger),
                 ),
               ),
@@ -232,9 +228,7 @@ class GroupManagementScreen extends ConsumerWidget {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              stellarText(context, 'Could not add group members') +
-                  ': ' +
-                  error.toString(),
+              "${stellarText(context, 'Could not add group members')}: $error",
             ),
           ),
         );
@@ -281,9 +275,7 @@ class GroupManagementScreen extends ConsumerWidget {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              stellarText(context, 'Could not remove group member') +
-                  ': ' +
-                  error.toString(),
+              "${stellarText(context, 'Could not remove group member')}: $error",
             ),
           ),
         );
