@@ -1942,6 +1942,16 @@ class ChatRepository {
       throw StateError('Reaction chat does not exist: $chatId');
     }
 
+    final isGroup = chatRow['chat_type'] == 'group';
+    final groupState = isGroup ? await db.chatDao.groupMembershipState(chatId) : null;
+    if (isGroup &&
+        ((groupState?['active'] as int? ?? 1) != 1 ||
+         !await db.chatDao.isGroupMember(chatId, localNickname) ||
+         (groupState?['local_key_epoch'] as int? ?? 0) <
+             (groupState?['membership_epoch'] as int? ?? 1))) {
+      throw StateError('Group membership or encryption keys are not synchronized');
+    }
+
     // UPSERT means one reaction per sender per message; selecting another
     // emoji replaces the sender's previous reaction.
     await db.reactionDao.add(messageId, localNickname, emoji);
@@ -1962,16 +1972,7 @@ class ChatRepository {
     final createdAt =
         DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
-    final isGroup = chatRow['chat_type'] == 'group';
-
     if (isGroup) {
-      final groupState = await db.chatDao.groupMembershipState(chatId);
-      if ((groupState?['active'] as int? ?? 1) != 1 ||
-          !await db.chatDao.isGroupMember(chatId, localNickname) ||
-          (groupState?['local_key_epoch'] as int? ?? 0) <
-              (groupState?['membership_epoch'] as int? ?? 1)) {
-        throw StateError('Group membership or encryption keys are not synchronized');
-      }
       final members = await db.chatDao.groupMembers(chatId);
       final seen = <String>{};
       final recipients = <String>[];
