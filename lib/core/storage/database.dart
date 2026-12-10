@@ -364,6 +364,16 @@ CREATE TABLE IF NOT EXISTS moderation_outbox (
       );
     ''');
 
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS group_policy (
+        group_id TEXT PRIMARY KEY REFERENCES chat(chat_id) ON DELETE CASCADE,
+        members_can_send INTEGER NOT NULL DEFAULT 1,
+        members_can_send_media INTEGER NOT NULL DEFAULT 1,
+        slow_mode_seconds INTEGER NOT NULL DEFAULT 0,
+        updated_by TEXT NOT NULL DEFAULT ''
+      );
+    ''');
+
     // Sender Keys group state (Phase 3 §4) — persisted so group chats
     // survive an app restart, replacing the earlier in-memory-only store.
     db.execute('''
@@ -749,6 +759,66 @@ class ChatDao {
     );
   }
 
+  Future<void> setGroupMemberRole(
+    String groupId,
+    String nickname,
+    String role,
+  ) async {
+    if (!const {'owner', 'admin', 'member'}.contains(role)) {
+      throw ArgumentError.value(role, 'role', 'Unsupported group role');
+    }
+    _db.execute(
+      'UPDATE group_member SET role = ? '
+      'WHERE group_id = ? AND lower(nickname) = lower(?)',
+      [role, groupId, nickname.trim()],
+    );
+  }
+
+  Future<Map<String, Object?>> groupPolicy(String groupId) async {
+    final rows = _db.select(
+      'SELECT * FROM group_policy WHERE group_id = ? LIMIT 1',
+      [groupId],
+    );
+    return rows.isEmpty
+        ? <String, Object?>{
+            'group_id': groupId,
+            'members_can_send': 1,
+            'members_can_send_media': 1,
+            'slow_mode_seconds': 0,
+            'updated_by': '',
+          }
+        : Map<String, Object?>.from(rows.first);
+  }
+
+  Future<void> setGroupPolicy({
+    required String groupId,
+    required bool membersCanSend,
+    required bool membersCanSendMedia,
+    required int slowModeSeconds,
+    required String updatedBy,
+  }) async {
+    if (slowModeSeconds < 0 || slowModeSeconds > 3600) {
+      throw ArgumentError.value(slowModeSeconds, 'slowModeSeconds');
+    }
+    _db.execute(
+      'INSERT INTO group_policy '
+      '(group_id, members_can_send, members_can_send_media, slow_mode_seconds, updated_by) '
+      'VALUES (?, ?, ?, ?, ?) '
+      'ON CONFLICT(group_id) DO UPDATE SET '
+      'members_can_send = excluded.members_can_send, '
+      'members_can_send_media = excluded.members_can_send_media, '
+      'slow_mode_seconds = excluded.slow_mode_seconds, '
+      'updated_by = excluded.updated_by',
+      [
+        groupId,
+        membersCanSend ? 1 : 0,
+        membersCanSendMedia ? 1 : 0,
+        slowModeSeconds,
+        updatedBy,
+      ],
+    );
+  }
+
   Future<Map<String, Object?>?> groupMembershipState(String groupId) async {
     final rows = _db.select(
       'SELECT * FROM group_membership_state WHERE group_id = ? LIMIT 1',
@@ -802,7 +872,9 @@ class ChatDao {
           [
             groupId,
             entry.value,
-            entry.key == ownerKey ? 'owner' : 'member',
+            entry.key == ownerKey
+                ? 'owner'
+                : (old?['role'] as String? == 'admin' ? 'admin' : 'member'),
             old?['joined_at'] as int? ?? now,
           ],
         );
@@ -1197,9 +1269,19 @@ class MessageDao {
     return rows.reversed.toList(growable: false);
   }
 
+  Future<int?> lastMessageSentAt(String chatId, String senderId) async {
+    final rows = _db.select(
+      'SELECT MAX(sent_at) AS sent_at FROM message '
+      'WHERE chat_id = ? AND lower(sender_id) = lower(?)',
+      [chatId, senderId],
+    );
+    return rows.isEmpty ? null : rows.first['sent_at'] as int?;
+  }
+
   Future<List<Map<String, Object?>>> searchChat(
     String chatId,
     String query, {
+    String? senderNickname,
     int limit = 200,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -1214,11 +1296,12 @@ class MessageDao {
                WHERE pm.chat_id = m.chat_id AND pm.message_id = m.message_id) AS is_pinned
       FROM message m
       WHERE m.chat_id = ? AND m.expires_at > ? AND m.is_deleted = 0
-        AND instr(lower(coalesce(m.body_plaintext, '')), lower(?)) > 0
+        AND (? = '' OR instr(lower(coalesce(m.body_plaintext, '')), lower(?)) > 0)
+        AND (? IS NULL OR lower(m.sender_id) = lower(?))
       ORDER BY m.sent_at DESC, m.message_id DESC
       LIMIT ?
       ''',
-      [chatId, now, query, limit.clamp(1, 500)],
+      [chatId, now, query, query, senderNickname, senderNickname, limit.clamp(1, 500)],
     );
     return rows.reversed.toList(growable: false);
   }
