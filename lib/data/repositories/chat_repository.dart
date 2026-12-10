@@ -1481,9 +1481,13 @@ class ChatRepository {
           members: incomingRoster,
           active: false,
         );
-        onChatChanged?.call(groupId);
+        final notice = await _insertGroupSystemNotice(
+          groupId: groupId,
+          senderNickname: authenticatedSender,
+          text: 'You were removed from the group by $authenticatedSender.',
+        );
         print('GROUP_MEMBER_REMOVED: groupId=$groupId epoch=$incomingEpoch');
-        return null;
+        return notice;
       }
 
       var effectiveRoster = storedRoster;
@@ -1648,8 +1652,11 @@ class ChatRepository {
         active: false,
         localKeyEpoch: state['local_key_epoch'] as int? ?? 0,
       );
-      onChatChanged?.call(groupId);
-      return null;
+      return _insertGroupSystemNotice(
+        groupId: groupId,
+        senderNickname: senderNickname,
+        text: 'The group was closed by $senderNickname.',
+      );
     }
 
     const groupHistoryRequestPrefix = 'STELLAR_GROUP_HISTORY_REQUEST_V1:';
@@ -3007,6 +3014,33 @@ class ChatRepository {
         nickname: localNickname,
       ).catchError((Object _) {}),
     );
+  }
+
+  Future<Message> _insertGroupSystemNotice({
+    required String groupId,
+    required String senderNickname,
+    required String text,
+  }) async {
+    final group = await db.chatDao.byId(groupId);
+    if (group == null || group['chat_type'] != 'group') {
+      throw StateError('Group chat not found: $groupId');
+    }
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final ttl = group['default_ttl_sec'] as int? ?? 3600;
+    final messageId = _uuid.v4();
+    await db.messageDao.insertHistoryMessage(
+      messageId: messageId,
+      chatId: groupId,
+      senderId: senderNickname,
+      plaintext: text,
+      sentAt: now,
+      expiresAt: ttl <= 0 ? 253402300799 : now + ttl,
+    );
+    final row = await db.messageDao.byId(messageId);
+    if (row == null) throw StateError('Could not save group system notice');
+    await db.chatDao.setHidden(groupId, false);
+    onChatChanged?.call(groupId);
+    return Message.fromRow(row);
   }
 
   Future<void> _sendGroupMembershipNotice({
