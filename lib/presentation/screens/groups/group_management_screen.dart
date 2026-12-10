@@ -431,6 +431,9 @@ class GroupManagementScreen extends ConsumerWidget {
         );
       }
     } catch (error) {
+      ref.invalidate(groupMembersProvider(chatId));
+      ref.invalidate(groupMembershipStateProvider(chatId));
+      ref.invalidate(chatListProvider);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -478,6 +481,9 @@ class GroupManagementScreen extends ConsumerWidget {
       ref.invalidate(groupMembershipStateProvider(chatId));
       ref.invalidate(chatListProvider);
     } catch (error) {
+      ref.invalidate(groupMembersProvider(chatId));
+      ref.invalidate(groupMembershipStateProvider(chatId));
+      ref.invalidate(chatListProvider);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
