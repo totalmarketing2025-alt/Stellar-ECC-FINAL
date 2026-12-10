@@ -522,7 +522,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       final visibleMessages = query.isEmpty
                           ? allMessages
                           : Platform.isAndroid
-                              ? _searchResults ?? const <Message>[]
+                              ? (_searchResults ?? const <Message>[]) 
+                                  .where((message) => !_isInternalChatControlMessage(message))
+                                  .toList(growable: false)
                               : allMessages
                                   .where((message) =>
                                       !message.isDeleted &&
