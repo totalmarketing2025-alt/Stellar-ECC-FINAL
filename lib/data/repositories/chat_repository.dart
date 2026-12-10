@@ -1570,6 +1570,7 @@ class ChatRepository {
           }),
         );
       }
+      await db.chatDao.setHidden(groupId, false);
       onChatChanged?.call(groupId);
       print('GROUP_DISTRIBUTION_PROCESSED: groupId=$groupId sender=$authenticatedSender epoch=$incomingEpoch');
       return null;
@@ -2024,6 +2025,9 @@ class ChatRepository {
       attachmentViewMode: attachment?.viewMode ?? 'normal',
       attachmentViewSeconds: attachment?.viewSeconds ?? 0,
     );
+    if (chatRow['chat_type'] == 'group') {
+      await db.chatDao.setHidden(chatId, false);
+    }
     final replyTarget = replyToId == null
         ? null
         : await db.messageDao.byId(replyToId);
@@ -2744,6 +2748,7 @@ class ChatRepository {
         }
       }
     }
+    await db.chatDao.setHidden(groupId, false);
     onChatChanged?.call(groupId);
   }
 
