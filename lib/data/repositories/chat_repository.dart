@@ -3088,7 +3088,7 @@ class ChatRepository {
     for (final raw in memberNicknames) {
       final requested = raw.trim().replaceFirst(RegExp(r'^@'), '');
       if (requested.isEmpty || current.containsKey(requested.toLowerCase())) continue;
-      if (requested.contains(RegExp(r'\\s'))) {
+      if (requested.contains(RegExp(r'\s'))) {
         throw ArgumentError('Stellar usernames cannot contain spaces');
       }
       final direct = await db.chatDao.directByPeer(requested);
