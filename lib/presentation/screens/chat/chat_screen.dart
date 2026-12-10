@@ -324,10 +324,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final groupMembers = chat?.chatType == ChatType.group
         ? ref.watch(groupMembersProvider(widget.chatId)).asData?.value ?? const []
         : const [];
-    final groupSenderColors = _groupSenderColors([
-      ...groupMembers.map((member) => member.nickname),
-      ref.watch(localNicknameProvider) ?? '',
-    ]);
+    final groupSenderColors = chat?.chatType == ChatType.group
+        ? _groupSenderColors([
+            ...groupMembers.map((member) => member.nickname),
+            ...messagesAsync.asData?.value.map((message) => message.senderId) ?? const <String>[],
+            ref.watch(localNicknameProvider) ?? '',
+          ])
+        : const <String, Color>{};
 
     return Scaffold(
       appBar: AppBar(
