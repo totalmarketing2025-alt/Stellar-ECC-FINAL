@@ -325,15 +325,14 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
               }
             },
           ),
-          if (chat.chatType == ChatType.direct)
-            ListTile(
-              leading: const Icon(Icons.delete_outline, color: StellarColors.danger),
-              title: Text(stellarText(context, "Delete Chat")),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _confirmDeleteChat(chat);
-              },
-            ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline, color: StellarColors.danger),
+            title: Text(stellarText(context, "Delete from my chats")),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              _confirmDeleteChat(chat);
+            },
+          ),
         ],
       )),
     );
@@ -343,10 +342,13 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(stellarText(context, "Delete Chat?")),
-        content: Text('Delete local conversation with ${chat.displayName}? '
-          'This does not delete messages on the other device. '
-          'New incoming messages will recreate the chat.'),
+        title: Text(stellarText(context, "Delete from this device?")),
+        content: Text(stellarText(
+          context,
+          chat.chatType == ChatType.group
+              ? "This clears the group messages on this device and hides the group until new activity. Your membership remains active."
+              : "This removes the conversation only from this device. The other person keeps their copy.",
+        )),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialogContext, false),
             child: Text(stellarText(context, "Cancel"))),
@@ -357,12 +359,12 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      await ref.read(chatRepositoryProvider).deleteLocalDirectChat(chat.chatId);
+      await ref.read(chatRepositoryProvider).deleteLocalChat(chat.chatId);
       ref.invalidate(chatListProvider);
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not delete chat: $error')),
+          SnackBar(content: Text('${stellarText(context, "Could not delete chat")}: $error')),
         );
       }
     }

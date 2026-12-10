@@ -48,6 +48,23 @@ Map<String, Color> _groupSenderColors(Iterable<String> nicknames) {
   };
 }
 
+bool _isInternalChatControlMessage(Message message) {
+  final text = message.bodyPlaintext.trimLeft();
+  const prefixes = <String>[
+    'STELLAR_GROUP_HISTORY_REQUEST_V1:',
+    'STELLAR_GROUP_HISTORY_PAGE_V1:',
+    'STELLAR_GROUP_DISTRIBUTION_V1:',
+    'STELLAR_GROUP_TTL_V1:',
+    'STELLAR_READ_V1:',
+    'STELLAR_EDIT_V1:',
+    'STELLAR_DELETE_V1:',
+    'STELLAR_PIN_V1:',
+    'STELLAR_TYPING_V1:',
+    'STELLAR_REACTION_V1:',
+  ];
+  return prefixes.any(text.startsWith);
+}
+
 class ChatScreen extends ConsumerStatefulWidget {
   const ChatScreen({super.key, required this.chatId, this.desktopMode = false});
   final String chatId;
@@ -336,6 +353,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       data: (chats) => chats.where((c) => c.chatId == widget.chatId).cast<Chat?>().firstOrNull,
       orElse: () => null,
     );
+    final groupState = chat?.chatType == ChatType.group
+        ? ref.watch(groupMembershipStateProvider(widget.chatId)).asData?.value
+        : null;
+    final activeGroup = chat?.chatType != ChatType.group ||
+        (groupState?['active'] as int? ?? 1) == 1;
     final groupMembers = chat?.chatType == ChatType.group
         ? ref.watch(groupMembersProvider(widget.chatId)).asData?.value ?? const []
         : const [];
@@ -413,7 +435,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             tooltip: stellarText(context, "Voice call"),
             onPressed: chat?.chatType == ChatType.direct
                 ? () => context.push('/call/voice/${widget.chatId}')
-                : chat?.chatType == ChatType.group
+                : chat?.chatType == ChatType.group && activeGroup
                     ? () => context.push('/group/call/${Uri.encodeComponent(widget.chatId)}')
                     : null,
           ),
@@ -422,7 +444,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             tooltip: stellarText(context, "Video call"),
             onPressed: chat?.chatType == ChatType.direct
                 ? () => context.push('/call/video/${widget.chatId}')
-                : chat?.chatType == ChatType.group
+                : chat?.chatType == ChatType.group && activeGroup
                     ? () => context.push('/group/call/${Uri.encodeComponent(widget.chatId)}?video=1')
                     : null,
           ),
@@ -482,7 +504,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       if (messages.length < ChatRepository.chatHistoryPageSize) {
                         _hasMoreMessages = false;
                       }
-                      final allMessages = [..._olderMessages, ...messages];
+                      final allMessages = [
+                        ..._olderMessages,
+                        ...messages,
+                      ].where((message) => !_isInternalChatControlMessage(message))
+                          .toList(growable: false);
                       _lastLoadedMessages = allMessages;
                       _scheduleMessageExpiryRefresh(allMessages);
                       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -501,7 +527,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       final visibleMessages = query.isEmpty
                           ? allMessages
                           : Platform.isAndroid
-                              ? _searchResults ?? const <Message>[]
+                              ? (_searchResults ?? const <Message>[]) 
+                                  .where((message) => !_isInternalChatControlMessage(message))
+                                  .toList(growable: false)
                               : allMessages
                                   .where((message) =>
                                       !message.isDeleted &&
@@ -680,13 +708,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             message: _replyingTo!,
             onCancel: () => setState(() => _replyingTo = null),
           ),
-          _Composer(
-            controller: _composerController,
-            onSend: _handleSend,
-            onVoice: _recordVoiceMessage,
-            onAttach: _handleAttach,
-            onChanged: _handleComposerChanged,
-          ),
+          if (chat?.chatType == ChatType.group && !activeGroup)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                stellarText(context, 'You are no longer a group member'),
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: StellarColors.textSecondary),
+              ),
+            )
+          else
+            _Composer(
+              controller: _composerController,
+              onSend: _handleSend,
+              onVoice: _recordVoiceMessage,
+              onAttach: _handleAttach,
+              onChanged: _handleComposerChanged,
+            ),
         ],
       ),
     );

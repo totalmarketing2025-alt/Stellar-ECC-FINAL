@@ -180,12 +180,14 @@ class StellarDatabase {
         default_ttl_sec INTEGER NOT NULL DEFAULT 3600,
         created_at      INTEGER NOT NULL,
         peer_name       TEXT,
-        peer_device_id  INTEGER
+        peer_device_id  INTEGER,
+        is_hidden       INTEGER NOT NULL DEFAULT 0
       );
     ''');
 
     _ensureChatPeerColumns(db);
     _ensureChatPinColumn(db);
+    _ensureChatHiddenColumn(db);
 
     db.execute('''
       CREATE TABLE IF NOT EXISTS message (
@@ -385,6 +387,12 @@ CREATE TABLE IF NOT EXISTS moderation_outbox (
 
     if (!names.contains('peer_device_id')) {
       db.execute('ALTER TABLE chat ADD COLUMN peer_device_id INTEGER;');
+    }
+  }
+
+  static void _ensureChatHiddenColumn(Database db) {
+    if (!db.select('PRAGMA table_info(chat)').any((row) => row['name'] == 'is_hidden')) {
+      db.execute('ALTER TABLE chat ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0;');
     }
   }
 
@@ -682,6 +690,7 @@ class ChatDao {
             AND (? IS NULL OR LOWER(m.sender_id) != LOWER(?))
         ) AS unread_reply_count
       FROM chat c
+      WHERE COALESCE(c.is_hidden, 0) = 0
       ORDER BY (c.pinned_at IS NULL) ASC, c.pinned_at ASC, COALESCE(last_message_at, c.created_at) DESC
     ''', [
       DateTime.now().millisecondsSinceEpoch ~/ 1000,
@@ -841,6 +850,13 @@ class ChatDao {
     _db.execute('UPDATE chat SET default_ttl_sec = ? WHERE chat_id = ?', [ttlSec, chatId]);
   }
 
+  Future<void> setHidden(String chatId, bool hidden) async {
+    _db.execute(
+      'UPDATE chat SET is_hidden = ? WHERE chat_id = ?',
+      [hidden ? 1 : 0, chatId],
+    );
+  }
+
   Future<void> setPinned(String chatId, bool pinned) async {
     _db.execute('BEGIN IMMEDIATE');
     try {
@@ -859,13 +875,14 @@ class ChatDao {
     }
   }
 
-  /// Local deletion only. Never deletes moderation records or Signal keys.
-  Future<List<Map<String, Object?>>> deleteLocalDirectChat(String chatId) async {
+  /// Clears a conversation locally. Groups retain roster and Sender Key state so
+  /// new messages can recreate the row in the chat list without re-inviting.
+  Future<List<Map<String, Object?>>> deleteLocalChat(String chatId) async {
     _db.execute('BEGIN IMMEDIATE');
     try {
       final chat = _db.select('SELECT chat_type FROM chat WHERE chat_id = ?', [chatId]);
-      if (chat.isEmpty || chat.first['chat_type'] != 'direct') {
-        throw StateError('Only existing direct chats can be deleted');
+      if (chat.isEmpty) {
+        throw StateError('Chat not found');
       }
       final pending = _db.select('''
         SELECT 1 FROM transport_outbox
@@ -877,7 +894,12 @@ class ChatDao {
         SELECT blob_id, file_path FROM media_blob
         WHERE message_id IN (SELECT message_id FROM message WHERE chat_id = ?)
       ''', [chatId]).map((row) => Map<String, Object?>.from(row)).toList();
-      _db.execute('DELETE FROM chat WHERE chat_id = ?', [chatId]);
+      if (chat.first['chat_type'] == 'group') {
+        _db.execute('DELETE FROM message WHERE chat_id = ?', [chatId]);
+        _db.execute('UPDATE chat SET is_hidden = 1 WHERE chat_id = ?', [chatId]);
+      } else {
+        _db.execute('DELETE FROM chat WHERE chat_id = ?', [chatId]);
+      }
       _db.execute('COMMIT');
       return media;
     } catch (_) {
@@ -885,6 +907,9 @@ class ChatDao {
       rethrow;
     }
   }
+
+  Future<List<Map<String, Object?>>> deleteLocalDirectChat(String chatId) =>
+      deleteLocalChat(chatId);
 
   Future<void> delete(String chatId) async {
     // ON DELETE CASCADE removes messages/reactions/media rows too.

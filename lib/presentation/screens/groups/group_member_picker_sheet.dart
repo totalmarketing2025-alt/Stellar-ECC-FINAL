@@ -36,13 +36,40 @@ class GroupMemberPickerSheet extends ConsumerStatefulWidget {
 class _GroupMemberPickerSheetState
     extends ConsumerState<GroupMemberPickerSheet> {
   final _searchController = TextEditingController();
+  final _usernameController = TextEditingController();
   final Set<String> _selected = <String>{};
+  final Map<String, String> _selectedNicknames = <String, String>{};
   String _query = '';
 
   @override
   void dispose() {
     _searchController.dispose();
+    _usernameController.dispose();
     super.dispose();
+  }
+
+  void _addTypedUsername(BuildContext context) {
+    final nickname = _usernameController.text.trim().replaceFirst(RegExp(r'^@'), '');
+    final key = nickname.toLowerCase();
+    final ownNickname = ref.read(localNicknameProvider)?.trim().toLowerCase();
+    final excluded = widget.excludedNicknames.map((value) => value.trim().toLowerCase()).toSet();
+    if (nickname.isEmpty || nickname.contains(RegExp(r'\s'))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(stellarText(context, 'Enter a valid Stellar username'))),
+      );
+      return;
+    }
+    if (key == ownNickname || excluded.contains(key) || _selected.contains(key)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(stellarText(context, 'This member is already selected'))),
+      );
+      return;
+    }
+    setState(() {
+      _selected.add(key);
+      _selectedNicknames[key] = nickname;
+      _usernameController.clear();
+    });
   }
 
   @override
@@ -75,6 +102,28 @@ class _GroupMemberPickerSheetState
                   prefixIcon: const Icon(Icons.search),
                   hintText: stellarText(context, 'Search chats'),
                 ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _usernameController,
+                      decoration: InputDecoration(
+                        prefixIcon: const Icon(Icons.alternate_email),
+                        hintText: stellarText(context, 'Enter a Stellar username'),
+                      ),
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _addTypedUsername(context),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    tooltip: stellarText(context, 'Add username'),
+                    onPressed: () => _addTypedUsername(context),
+                    icon: const Icon(Icons.person_add_alt_1),
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
               Expanded(
@@ -145,8 +194,10 @@ class _GroupMemberPickerSheetState
                             setState(() {
                               if (value == true) {
                                 _selected.add(key);
+                                _selectedNicknames[key] = nickname;
                               } else {
                                 _selected.remove(key);
+                                _selectedNicknames.remove(key);
                               }
                             });
                           },
@@ -169,17 +220,8 @@ class _GroupMemberPickerSheetState
                       onPressed: _selected.isEmpty
                           ? null
                           : () {
-                              final selected = _selected.toSet();
-                              final data = chats.valueOrNull ?? const <Chat>[];
-                              final nicknames = data
-                                  .where((chat) =>
-                                      chat.chatType == ChatType.direct &&
-                                      chat.peerName != null &&
-                                      selected.contains(
-                                        chat.peerName!.trim().toLowerCase(),
-                                      ))
-                                  .map((chat) => chat.peerName!.trim())
-                                  .toSet()
+                              final nicknames = _selected
+                                  .map((key) => _selectedNicknames[key] ?? key)
                                   .toList(growable: false);
                               Navigator.of(context).pop(nicknames);
                             },
