@@ -874,6 +874,7 @@ class ChatRepository {
           'STELLAR_GROUP_MESSAGE_V1:'
           '${jsonEncode({
             'groupId': chatId,
+            'membershipEpoch': membershipState?['membership_epoch'] as int? ?? 1,
             'payload': base64Encode(payloadBytes),
           })}',
         ),
@@ -1031,6 +1032,15 @@ class ChatRepository {
             throw const FormatException(
               'Authenticated group payload fields are invalid',
             );
+          }
+
+          final messageEpoch = innerJson['membershipEpoch'];
+          if (messageEpoch != null) {
+            final membership = await db.chatDao.groupMembershipState(groupId);
+            if (messageEpoch is! int ||
+                (membership?['membership_epoch'] as int? ?? 1) != messageEpoch) {
+              throw StateError('Group membership epoch is out of sync');
+            }
           }
 
           return (
@@ -1950,6 +1960,13 @@ class ChatRepository {
     final isGroup = chatRow['chat_type'] == 'group';
 
     if (isGroup) {
+      final groupState = await db.chatDao.groupMembershipState(chatId);
+      if ((groupState?['active'] as int? ?? 1) != 1 ||
+          !await db.chatDao.isGroupMember(chatId, localNickname) ||
+          (groupState?['local_key_epoch'] as int? ?? 0) <
+              (groupState?['membership_epoch'] as int? ?? 1)) {
+        throw StateError('Group membership or encryption keys are not synchronized');
+      }
       final members = await db.chatDao.groupMembers(chatId);
       final seen = <String>{};
       final recipients = <String>[];
@@ -1977,6 +1994,7 @@ class ChatRepository {
           'STELLAR_GROUP_MESSAGE_V1:'
           '${jsonEncode({
             'groupId': chatId,
+            'membershipEpoch': groupState?['membership_epoch'] as int? ?? 1,
             'payload': base64Encode(controlBytes),
           })}',
         ),
@@ -2100,6 +2118,7 @@ class ChatRepository {
           'STELLAR_GROUP_MESSAGE_V1:'
           '${jsonEncode({
             'groupId': chatId,
+            'membershipEpoch': membershipState?['membership_epoch'] as int? ?? 1,
             'payload': base64Encode(controlBytes),
           })}',
         ),
@@ -2298,6 +2317,13 @@ class ChatRepository {
     }
     final chat = await db.chatDao.byId(chatId);
     if (chat == null) throw StateError('Chat does not exist: $chatId');
+    if (chat['chat_type'] == 'group') {
+      final state = await db.chatDao.groupMembershipState(chatId);
+      if ((state?['active'] as int? ?? 1) != 1 ||
+          !await db.chatDao.isGroupMember(chatId, localNickname)) {
+        throw StateError('You are no longer an active member of this group');
+      }
+    }
     await db.chatDao.updateDefaultTtl(chatId, ttlSeconds);
     if (chat['chat_type'] == 'group') {
       final control = Uint8List.fromList(
