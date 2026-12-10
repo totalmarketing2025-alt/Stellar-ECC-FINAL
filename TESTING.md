@@ -50,7 +50,7 @@ Use at least two Android phones with separate test identities for one-to-one mes
 - Test incoming group invitations while Stellar is open, backgrounded, screen-locked and removed from recents. Background group-call invitations now require a valid sender signature and current local group membership before native notification actions are registered. Verify the complete flow on devices, including process recreation, Join, Decline and expired invitations; CI does not prove FCM delivery or lock-screen behavior.
 - Change Android system language to English, Macedonian, Albanian and Russian. Verify app UI, incoming-call UI, message notifications, call notifications, group-call notifications, Wanted Mode alerts and notification-channel names.
 - Test Wanted Mode only on a disposable device identity. Verify enabled/disabled notifications, 10-second PIN expiry, low-battery threshold below 20%, rearming at 25%, reboot recovery, lock-only and manual local wipe.
-- Test GUARD only with disposable accounts in staging. All reports remain pending until an authorized moderator reviews them; a nine-digit code identifies an account but is not evidence of theft.
+- Test GUARD only with disposable accounts in staging. With `GUARD_THEFT_AUTO_APPROVAL=true`, a signed theft report for a matching active code must revoke the profile on the server even while Moderator is closed; unknown or unverifiable theft codes remain for moderator review. Other reasons keep their existing review flow. A nine-digit code identifies an account but is not evidence of theft.
 
 Record Android version, device model, system language, network type, Worker deployment version, steps and logs for every failed case. Do not treat a green CI build as a replacement for this matrix.
 
