@@ -1613,6 +1613,44 @@ class ChatRepository {
       return null;
     }
 
+    const groupClosedPrefix = 'STELLAR_GROUP_CLOSED_V1:';
+    if (receiptText.startsWith(groupClosedPrefix)) {
+      final decoded = jsonDecode(
+        receiptText.substring(groupClosedPrefix.length),
+      );
+      if (decoded is! Map<String, dynamic> ||
+          decoded['groupId'] is! String ||
+          decoded['membershipEpoch'] is! int) {
+        throw const FormatException('Invalid group closure notice');
+      }
+      final groupId = (decoded['groupId'] as String).trim();
+      final epoch = decoded['membershipEpoch'] as int;
+      final group = await db.chatDao.byId(groupId);
+      final state = await db.chatDao.groupMembershipState(groupId);
+      if (group == null ||
+          group['chat_type'] != 'group' ||
+          state == null ||
+          (state['active'] as int? ?? 1) != 1 ||
+          (state['owner_nickname'] as String).toLowerCase() !=
+              senderNickname.toLowerCase() ||
+          epoch <= (state['membership_epoch'] as int? ?? 1)) {
+        throw StateError('Unauthenticated or stale group closure notice');
+      }
+      final members = (await db.chatDao.groupMembers(groupId))
+          .map((row) => row['nickname'] as String)
+          .toList(growable: false);
+      await db.chatDao.saveGroupRoster(
+        groupId: groupId,
+        ownerNickname: senderNickname,
+        membershipEpoch: epoch,
+        members: members,
+        active: false,
+        localKeyEpoch: state['local_key_epoch'] as int? ?? 0,
+      );
+      onChatChanged?.call(groupId);
+      return null;
+    }
+
     const groupHistoryRequestPrefix = 'STELLAR_GROUP_HISTORY_REQUEST_V1:';
     if (receiptText.startsWith(groupHistoryRequestPrefix)) {
       final decoded = jsonDecode(
@@ -2982,6 +3020,52 @@ class ChatRepository {
       // The durable transport outbox retries delivery after transient failures.
       print('GROUP_MEMBERSHIP_NOTICE_PENDING: groupId=$groupId error=$error');
     }
+  }
+
+  Future<void> closeGroupForEveryone(String groupId) async {
+    final group = await db.chatDao.byId(groupId);
+    final state = await db.chatDao.groupMembershipState(groupId);
+    final members = (await db.chatDao.groupMembers(groupId))
+        .map((row) => row['nickname'] as String)
+        .toList(growable: false);
+    if (group == null ||
+        group['chat_type'] != 'group' ||
+        state == null ||
+        (state['active'] as int? ?? 1) != 1 ||
+        (state['owner_nickname'] as String).toLowerCase() !=
+            localNickname.toLowerCase()) {
+      throw StateError('Only the active group owner can close the group');
+    }
+    final epoch = (state['membership_epoch'] as int? ?? 1) + 1;
+    final notice = Uint8List.fromList(
+      utf8.encode(
+        'STELLAR_GROUP_CLOSED_V1:'
+        '${jsonEncode({'groupId': groupId, 'membershipEpoch': epoch})}',
+      ),
+    );
+    Object? firstError;
+    for (final peer in members.where(
+      (name) => name.toLowerCase() != localNickname.toLowerCase(),
+    )) {
+      try {
+        await _enqueuePairwiseControl(peer, notice);
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    if (firstError != null) {
+      throw StateError('Group closure could not be queued for every member: $firstError');
+    }
+    await transportOutbox.flush();
+    await db.chatDao.saveGroupRoster(
+      groupId: groupId,
+      ownerNickname: localNickname,
+      membershipEpoch: epoch,
+      members: members,
+      active: false,
+      localKeyEpoch: state['local_key_epoch'] as int? ?? 0,
+    );
+    onChatChanged?.call(groupId);
   }
 
   Future<void> leaveGroup(String groupId) async {
