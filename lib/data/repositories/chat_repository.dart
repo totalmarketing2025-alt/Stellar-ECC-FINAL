@@ -2387,11 +2387,10 @@ class ChatRepository {
         continue;
       }
       final direct = await db.chatDao.directByPeer(requested);
-      final peerName = direct?['peer_name'] as String?;
-      final peerDeviceId = direct?['peer_device_id'] as int?;
-      if (peerName == null || peerDeviceId == null) {
-        throw StateError('Select group members from existing direct chats');
-      }
+      // Group calls may invite a valid directory user who has no direct-chat
+      // row yet. The regular group UI still selects only from existing chats.
+      final peerName = (direct?['peer_name'] as String?)?.trim() ?? requested;
+      if (peerName.isEmpty) continue;
       membersByKey.putIfAbsent(peerName.toLowerCase(), () => peerName);
     }
     if (membersByKey.isEmpty) {
