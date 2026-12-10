@@ -86,6 +86,8 @@ class ChatRepository {
   late final ModerationOutboxService moderationOutbox;
   late final OutgoingTransportOutboxService transportOutbox;
   final Set<String> _groupKeySyncsInFlight = <String>{};
+  final Set<String> _groupHistorySyncsInFlight = <String>{};
+  final Map<String, DateTime> _groupHistorySyncRequestedAt = <String, DateTime>{};
 
   Future<void> dispose() async {
     relayClient.onReady = null;
@@ -270,6 +272,57 @@ class ChatRepository {
   Future<List<Message>> loadMessages(String chatId) async {
     final rows = await db.messageDao.forChat(chatId);
     return _hydrateMessages(rows);
+  }
+
+  /// Backfills locally missing, unexpired messages from the other active
+  /// members whenever a group is opened. Message IDs make repeated syncs safe.
+  Future<void> syncGroupHistory(String groupId) async {
+    final group = await db.chatDao.byId(groupId);
+    if (group == null || group['chat_type'] != 'group') return;
+    final state = await db.chatDao.groupMembershipState(groupId);
+    if (state == null ||
+        (state['active'] as int? ?? 1) != 1 ||
+        !await db.chatDao.isGroupMember(groupId, localNickname)) {
+      return;
+    }
+
+    final normalizedId = groupId.trim().toLowerCase();
+    if (_groupHistorySyncsInFlight.contains(normalizedId)) return;
+    final now = DateTime.now();
+    final previous = _groupHistorySyncRequestedAt[normalizedId];
+    if (previous != null && now.difference(previous) < const Duration(minutes: 2)) {
+      return;
+    }
+    _groupHistorySyncsInFlight.add(normalizedId);
+    _groupHistorySyncRequestedAt[normalizedId] = now;
+    try {
+      final membershipEpoch = state['membership_epoch'] as int? ?? 1;
+      final request = Uint8List.fromList(
+        utf8.encode(
+          'STELLAR_GROUP_HISTORY_REQUEST_V1:'
+          '${jsonEncode({
+            'groupId': groupId,
+            'requestId': _uuid.v4(),
+            'membershipEpoch': membershipEpoch,
+          })}',
+        ),
+      );
+      final members = await db.chatDao.groupMembers(groupId);
+      for (final member in members) {
+        final peer = member['nickname'] as String? ?? '';
+        if (peer.isEmpty || peer.toLowerCase() == localNickname.toLowerCase()) {
+          continue;
+        }
+        try {
+          await _enqueuePairwiseControl(peer, request);
+        } catch (error) {
+          print('GROUP_HISTORY_REQUEST_FAILED: groupId=$groupId peer=$peer error=$error');
+        }
+      }
+      await transportOutbox.flush();
+    } finally {
+      _groupHistorySyncsInFlight.remove(normalizedId);
+    }
   }
 
   static const int chatHistoryPageSize = 60;
@@ -1517,6 +1570,38 @@ class ChatRepository {
     // never ordinary chat messages. The sender nickname comes from the
     // authenticated Signal address, not from the receipt payload.
     final receiptText = utf8.decode(plaintextBytes, allowMalformed: true);
+
+    const groupHistoryRequestPrefix = 'STELLAR_GROUP_HISTORY_REQUEST_V1:';
+    if (receiptText.startsWith(groupHistoryRequestPrefix)) {
+      final decoded = jsonDecode(
+        receiptText.substring(groupHistoryRequestPrefix.length),
+      );
+      if (decoded is! Map<String, dynamic> ||
+          decoded['groupId'] is! String ||
+          decoded['requestId'] is! String ||
+          decoded['membershipEpoch'] is! int) {
+        throw const FormatException('Invalid group history request');
+      }
+      final groupId = (decoded['groupId'] as String).trim();
+      final requestId = (decoded['requestId'] as String).trim();
+      final membershipEpoch = decoded['membershipEpoch'] as int;
+      final state = await db.chatDao.groupMembershipState(groupId);
+      if (groupId.isNotEmpty &&
+          requestId.isNotEmpty &&
+          state != null &&
+          (state['active'] as int? ?? 1) == 1 &&
+          (state['membership_epoch'] as int? ?? 1) == membershipEpoch &&
+          await db.chatDao.isGroupMember(groupId, localNickname) &&
+          await db.chatDao.isGroupMember(groupId, senderNickname)) {
+        await _sendGroupHistoryToMember(
+          groupId: groupId,
+          peerName: senderNickname,
+          membershipEpoch: membershipEpoch,
+          requestId: requestId,
+        );
+      }
+      return null;
+    }
 
     const groupHistoryPagePrefix = 'STELLAR_GROUP_HISTORY_PAGE_V1:';
     if (receiptText.startsWith(groupHistoryPagePrefix)) {
