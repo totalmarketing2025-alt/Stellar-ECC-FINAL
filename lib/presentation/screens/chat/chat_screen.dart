@@ -372,6 +372,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final groupMembers = chat?.chatType == ChatType.group
         ? ref.watch(groupMembersProvider(widget.chatId)).asData?.value ?? const []
         : const [];
+    final historicalGroupSenders = chat?.chatType == ChatType.group
+        ? ref.watch(chatSendersProvider(widget.chatId)).asData?.value ??
+            const <String>[]
+        : const <String>[];
+    final groupSenderOptions = {
+      ...groupMembers.map((member) => member.nickname),
+      ...historicalGroupSenders,
+    }.toList(growable: false)
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     final localNickname = ref.watch(localNicknameProvider) ?? '';
     final localGroupMember = groupMembers
         .where((member) =>
@@ -522,10 +531,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           value: '',
                           child: Text(stellarText(context, 'All senders')),
                         ),
-                        ...groupMembers.map(
-                          (member) => DropdownMenuItem(
-                            value: member.nickname,
-                            child: Text(member.nickname),
+                        ...groupSenderOptions.map(
+                          (sender) => DropdownMenuItem(
+                            value: sender,
+                            child: Text(sender),
                           ),
                         ),
                       ],
