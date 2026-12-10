@@ -144,7 +144,7 @@ jobs:
           apk="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$apk"
           release_title="Stellar ECC $version — Android & Windows"
-          release_notes="Signed Android release for Stellar ECC $version. Fixes access to group members and management controls from the chat header."
+          release_notes="Signed Android release for Stellar ECC $version. Adds group send and media permissions, slow mode, admin roles, sender search and group history sync."
 
           if gh release view "$tag" --json tagName >/dev/null 2>&1; then
             gh release upload "$tag" "$apk#Stellar ECC $version APK" --clobber

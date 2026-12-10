@@ -550,6 +550,8 @@ final Provider<ChatRepository> chatRepositoryProvider =
       ref.invalidate(chatListProvider);
       ref.invalidate(groupMembersProvider(chatId));
       ref.invalidate(groupMembershipStateProvider(chatId));
+      ref.invalidate(groupPolicyProvider(chatId));
+      ref.invalidate(chatSendersProvider(chatId));
     },
     onUploadProgress: (messageId, receivedBytes, totalBytes) {
       final notifier = ref.read(attachmentUploadProgressProvider.notifier);
@@ -604,6 +606,18 @@ final AutoDisposeFutureProviderFamily<Map<String, Object?>?, String>
     groupMembershipStateProvider = FutureProvider.autoDispose
         .family<Map<String, Object?>?, String>((ref, chatId) async {
   return ref.watch(databaseProvider).chatDao.groupMembershipState(chatId);
+});
+
+final AutoDisposeFutureProviderFamily<Map<String, Object?>, String>
+    groupPolicyProvider = FutureProvider.autoDispose
+        .family<Map<String, Object?>, String>((ref, chatId) async {
+  return ref.watch(databaseProvider).chatDao.groupPolicy(chatId);
+});
+
+final AutoDisposeFutureProviderFamily<List<String>, String>
+    chatSendersProvider = FutureProvider.autoDispose
+        .family<List<String>, String>((ref, chatId) async {
+  return ref.watch(chatRepositoryProvider).loadChatSenders(chatId);
 });
 
 final AutoDisposeFutureProviderFamily<List<Message>, String>

@@ -13,6 +13,7 @@ import '../../../l10n/stellar_translations.dart';
 import '../../../domain/models/message.dart';
 import '../../../domain/models/call_event.dart';
 import '../../../domain/models/chat.dart';
+import '../../../domain/models/contact.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../state/app_providers.dart';
 import '../../widgets/stellar_avatar.dart';
@@ -94,6 +95,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   bool _hasMoreMessages = true;
   bool _loadingOlderMessages = false;
   String _searchRequest = '';
+  String _searchSenderId = '';
   DateTime? _scheduledMessageExpiry;
   Message? _replyingTo;
   int _perMessageTtlOverride = -1; // -1 = use chat default
@@ -126,6 +128,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _olderMessages = const [];
     _searchResults = null;
     _searchRequest = '';
+    _searchSenderId = '';
     _hasMoreMessages = true;
     _loadingOlderMessages = false;
     _messageSearchDebounce?.cancel();
@@ -134,7 +137,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   void _maybeLoadOlderMessages() {
     if (!Platform.isAndroid || !_scrollController.hasClients || _loadingOlderMessages ||
-        !_hasMoreMessages || _searchController.text.trim().isNotEmpty) return;
+        !_hasMoreMessages ||
+        _searchController.text.trim().isNotEmpty ||
+        _searchSenderId.isNotEmpty) return;
     final position = _scrollController.position;
     if (position.maxScrollExtent - position.pixels <= 280) {
       unawaited(_loadOlderMessages());
@@ -180,28 +185,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return;
     }
     final query = value.trim();
+    final request = '$query|$_searchSenderId';
     _messageSearchDebounce?.cancel();
-    _searchRequest = query;
-    if (query.isEmpty) {
+    _searchRequest = request;
+    if (query.isEmpty && _searchSenderId.isEmpty) {
       setState(() => _searchResults = null);
       return;
     }
     setState(() => _searchResults = null);
     _messageSearchDebounce = Timer(const Duration(milliseconds: 250), () {
-      unawaited(_searchAllMessages(query));
+      unawaited(_searchAllMessages(query, request));
     });
   }
 
-  Future<void> _searchAllMessages(String query) async {
+  Future<void> _searchAllMessages(String query, String request) async {
     try {
       final results = await ref.read(chatRepositoryProvider).searchChatMessages(
         chatId: widget.chatId,
         query: query,
+        senderNickname:
+            _searchSenderId.isEmpty ? null : _searchSenderId,
       );
-      if (!mounted || _searchRequest != query) return;
+      if (!mounted || _searchRequest != request) return;
       setState(() => _searchResults = results);
     } catch (error) {
-      if (mounted && _searchRequest == query) {
+      if (mounted && _searchRequest == request) {
         debugPrint('CHAT_SEARCH_FAILED: $error');
         setState(() => _searchResults = const []);
       }
@@ -356,11 +364,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final groupState = chat?.chatType == ChatType.group
         ? ref.watch(groupMembershipStateProvider(widget.chatId)).asData?.value
         : null;
+    final groupPolicy = chat?.chatType == ChatType.group
+        ? ref.watch(groupPolicyProvider(widget.chatId)).asData?.value
+        : null;
     final activeGroup = chat?.chatType != ChatType.group ||
         (groupState?['active'] as int? ?? 1) == 1;
     final groupMembers = chat?.chatType == ChatType.group
         ? ref.watch(groupMembersProvider(widget.chatId)).asData?.value ?? const []
         : const [];
+    final historicalGroupSenders = chat?.chatType == ChatType.group
+        ? ref.watch(chatSendersProvider(widget.chatId)).asData?.value ??
+            const <String>[]
+        : const <String>[];
+    final groupSenderOptions = {
+      ...groupMembers.map((member) => member.nickname),
+      ...historicalGroupSenders,
+    }.toList(growable: false)
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    final localNickname = ref.watch(localNicknameProvider) ?? '';
+    final localGroupMember = groupMembers
+        .where((member) =>
+            member.nickname.toLowerCase() == localNickname.toLowerCase())
+        .firstOrNull;
+    final localGroupPrivileged = localGroupMember?.role == GroupRole.owner ||
+        localGroupMember?.role == GroupRole.admin;
+    final canSendGroupMessages = activeGroup &&
+        ((groupPolicy?['members_can_send'] as int? ?? 1) == 1 ||
+            localGroupPrivileged);
+    final canSendGroupMedia = activeGroup &&
+        ((groupPolicy?['members_can_send_media'] as int? ?? 1) == 1 ||
+            localGroupPrivileged);
     final groupSenderColors = chat?.chatType == ChatType.group
         ? _groupSenderColors([
             ...groupMembers.map((member) => member.nickname),
@@ -424,9 +457,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             onPressed: () => setState(() {
               _searchMode = !_searchMode;
               _searchController.clear();
-            _searchResults = null;
-            _searchRequest = '';
-            _messageSearchDebounce?.cancel();
+              _searchSenderId = '';
+              _searchResults = null;
+              _searchRequest = '';
+              _messageSearchDebounce?.cancel();
             }),
           ),
           const _StellarConnectionIndicator(),
@@ -467,21 +501,49 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           if (_searchMode)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-              child: TextField(
-                controller: _searchController,
-                autofocus: true,
-                decoration: InputDecoration(
-                  hintText: stellarText(context, "Search messages"),
-                  prefixIcon: const Icon(Icons.search),
-                  suffixIcon: IconButton(
-                    icon: const Icon(Icons.close),
-                    onPressed: () {
-                      _searchController.clear();
-                      _onMessageSearchChanged('');
-                    },
+              child: Column(
+                children: [
+                  TextField(
+                    controller: _searchController,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      hintText: stellarText(context, "Search messages"),
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () {
+                          _searchController.clear();
+                          _onMessageSearchChanged('');
+                        },
+                      ),
+                    ),
+                    onChanged: _onMessageSearchChanged,
                   ),
-                ),
-                onChanged: _onMessageSearchChanged,
+                  if (chat?.chatType == ChatType.group)
+                    DropdownButtonFormField<String>(
+                      value: _searchSenderId,
+                      decoration: InputDecoration(
+                        labelText: stellarText(context, 'Filter by sender'),
+                        isDense: true,
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: '',
+                          child: Text(stellarText(context, 'All senders')),
+                        ),
+                        ...groupSenderOptions.map(
+                          (sender) => DropdownMenuItem(
+                            value: sender,
+                            child: Text(sender),
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        _searchSenderId = value ?? '';
+                        _onMessageSearchChanged(_searchController.text);
+                      },
+                    ),
+                ],
               ),
             ),
           Expanded(
@@ -527,23 +589,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         }
                       });
                       final query = _searchController.text.trim().toLowerCase();
+                      final hasSearchFilter =
+                          query.isNotEmpty || _searchSenderId.isNotEmpty;
                       if (Platform.isAndroid &&
-                          query.isNotEmpty &&
+                          hasSearchFilter &&
                           _searchResults == null) {
                         return const Center(child: CircularProgressIndicator());
                       }
-                      final visibleMessages = query.isEmpty
+                      final visibleMessages = !hasSearchFilter
                           ? allMessages
                           : Platform.isAndroid
-                              ? (_searchResults ?? const <Message>[]) 
+                              ? (_searchResults ?? const <Message>[])
                                   .where((message) => !_isInternalChatControlMessage(message))
                                   .toList(growable: false)
                               : allMessages
                                   .where((message) =>
                                       !message.isDeleted &&
-                                      message.bodyPlaintext
-                                          .toLowerCase()
-                                          .contains(query))
+                                      (query.isEmpty ||
+                                          message.bodyPlaintext
+                                              .toLowerCase()
+                                              .contains(query)) &&
+                                      (_searchSenderId.isEmpty ||
+                                          message.senderId.toLowerCase() ==
+                                              _searchSenderId.toLowerCase()))
                                   .toList();
                       final visibleIds = visibleMessages
                           .map((message) => message.messageId)
@@ -554,7 +622,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       if (visibleMessages.isEmpty) {
                         return Center(
                           child: Text(
-                            _searchMode && query.isNotEmpty
+                            _searchMode && hasSearchFilter
                                 ? stellarText(context, "No matching messages")
                                 : 'No messages yet — say hello 👋',
                             style: const TextStyle(
@@ -726,12 +794,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               ),
             )
           else
+            if (!canSendGroupMessages || !canSendGroupMedia)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                child: Text(
+                  stellarText(
+                    context,
+                    !canSendGroupMessages
+                        ? 'Only group admins can send messages'
+                        : 'Attachments are restricted by the group owner',
+                  ),
+                  style: const TextStyle(
+                    color: StellarColors.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
             _Composer(
               controller: _composerController,
               onSend: _handleSend,
               onVoice: _recordVoiceMessage,
               onAttach: _handleAttach,
               onChanged: _handleComposerChanged,
+              canSend: canSendGroupMessages,
+              canAttach: canSendGroupMedia,
             ),
         ],
       ),
@@ -1197,9 +1283,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     // chatId convention from ChatListScreen._promptNewDirectChat is
 
-    _composerController.clear();
     final replyId = _replyingTo?.messageId;
-    setState(() => _replyingTo = null);
 
     try {
       await ref.read(chatRepositoryProvider).sendDirectMessage(
@@ -1210,12 +1294,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           );
     } catch (e) {
       if (mounted) {
-        // A failed relay send can still have a durable local outbox row.
+        // Keep the draft and reply context when a group policy blocks sending.
         await _refreshLocalMessages();
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('SEND ERROR: $e'),
+            content: Text('${stellarText(context, 'Could not send message')}: $e'),
             duration: const Duration(seconds: 8),
           ),
         );
@@ -1223,6 +1307,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return;
     }
 
+    if (_composerController.text.trim() == text && mounted) {
+      _composerController.clear();
+    }
+    if (replyId != null && _replyingTo?.messageId == replyId && mounted) {
+      setState(() => _replyingTo = null);
+    }
     await _refreshLocalMessages();
   }
 
@@ -1467,12 +1557,22 @@ class _ReplyPreview extends StatelessWidget {
 }
 
 class _Composer extends StatelessWidget {
-  const _Composer({required this.controller, required this.onSend, required this.onVoice, required this.onAttach, required this.onChanged});
+  const _Composer({
+    required this.controller,
+    required this.onSend,
+    required this.onVoice,
+    required this.onAttach,
+    required this.onChanged,
+    required this.canSend,
+    required this.canAttach,
+  });
   final TextEditingController controller;
   final VoidCallback onSend;
   final VoidCallback onVoice;
   final VoidCallback onAttach;
   final ValueChanged<String> onChanged;
+  final bool canSend;
+  final bool canAttach;
 
   @override
   Widget build(BuildContext context) {
@@ -1483,19 +1583,20 @@ class _Composer extends StatelessWidget {
           children: [
             IconButton(
               icon: const Icon(Icons.add_circle_outline, color: StellarColors.textSecondary),
-              onPressed: onAttach,
+              onPressed: canAttach ? onAttach : null,
             ),
             IconButton(
               tooltip: stellarText(context, "Voice message"),
               icon: const Icon(Icons.mic_none_outlined, color: StellarColors.textSecondary),
-              onPressed: onVoice,
+              onPressed: canAttach ? onVoice : null,
             ),
             Expanded(
               child: TextField(
                 controller: controller,
                 minLines: 1,
                 maxLines: 5,
-                onChanged: onChanged,
+                onChanged: canSend ? onChanged : null,
+                enabled: canSend,
                 decoration: InputDecoration(hintText: stellarText(context, "Message")),
               ),
             ),

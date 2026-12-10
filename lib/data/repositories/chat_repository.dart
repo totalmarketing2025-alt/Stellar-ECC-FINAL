@@ -350,13 +350,24 @@ class ChatRepository {
     return _hydrateMessages(rows);
   }
 
+  Future<List<String>> loadChatSenders(String chatId) =>
+      db.messageDao.sendersInChat(chatId);
+
   Future<List<Message>> searchChatMessages({
     required String chatId,
     required String query,
+    String? senderNickname,
   }) async {
     final normalized = query.trim();
-    if (normalized.isEmpty) return const [];
-    final rows = await db.messageDao.searchChat(chatId, normalized);
+    final sender = senderNickname?.trim();
+    if (normalized.isEmpty && (sender == null || sender.isEmpty)) {
+      return const [];
+    }
+    final rows = await db.messageDao.searchChat(
+      chatId,
+      normalized,
+      senderNickname: sender == null || sender.isEmpty ? null : sender,
+    );
     return _hydrateMessages(rows);
   }
 
@@ -849,6 +860,33 @@ class ChatRepository {
         (membershipState['local_key_epoch'] as int? ?? 0) <
             (membershipState['membership_epoch'] as int? ?? 1)) {
       throw StateError('Group encryption keys are still synchronizing');
+    }
+    final policy = await db.chatDao.groupPolicy(chatId);
+    final localRoleRows = (await db.chatDao.groupMembers(chatId))
+        .where((row) =>
+            (row['nickname'] as String).toLowerCase() ==
+            localNickname.toLowerCase())
+        .map((row) => row['role'] as String? ?? 'member')
+        .toList(growable: false);
+    final localRole = localRoleRows.isEmpty ? 'member' : localRoleRows.first;
+    final isPrivileged = localRole == 'owner' || localRole == 'admin';
+    if ((policy['members_can_send'] as int? ?? 1) == 0 && !isPrivileged) {
+      throw StateError('Only group admins can send messages right now');
+    }
+    if (hasBytes &&
+        (policy['members_can_send_media'] as int? ?? 1) == 0 &&
+        !isPrivileged) {
+      throw StateError('Only group admins can send attachments right now');
+    }
+    final slowModeSeconds = policy['slow_mode_seconds'] as int? ?? 0;
+    if (!isPrivileged && slowModeSeconds > 0) {
+      final lastSentAt =
+          await db.messageDao.lastMessageSentAt(chatId, localNickname);
+      final nowSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      if (lastSentAt != null &&
+          nowSeconds - lastSentAt < slowModeSeconds) {
+        throw StateError('Group slow mode allows one message every $slowModeSeconds seconds');
+      }
     }
     final members = await db.chatDao.groupMembers(chatId);
     final seen = <String>{};
@@ -1372,6 +1410,15 @@ class ChatRepository {
       final incomingEpochValue = decoded['membershipEpoch'];
       final incomingEpoch = incomingEpochValue is int ? incomingEpochValue : 1;
       final removed = decoded['removed'] == true;
+      final memberRolesValue = decoded['memberRoles'];
+      if (memberRolesValue != null &&
+          (memberRolesValue is! Map ||
+              memberRolesValue.entries.any((entry) =>
+                  entry.key is! String ||
+                  entry.value is! String ||
+                  !const {'owner', 'admin', 'member'}.contains(entry.value)))) {
+        throw const FormatException('Invalid group member roles');
+      }
 
       if (isNewGroup) {
         await db.chatDao.insert(
@@ -1449,8 +1496,17 @@ class ChatRepository {
       final storedRoster = storedRosterRows
           .map((row) => row['nickname'] as String)
           .toList(growable: false);
+      final senderRoleRows = storedRosterRows
+          .where((row) =>
+              (row['nickname'] as String).toLowerCase() ==
+              authenticatedSender.toLowerCase())
+          .map((row) => row['role'] as String? ?? 'member')
+          .toList(growable: false);
+      final senderRole =
+          senderRoleRows.isEmpty ? null : senderRoleRows.first;
       final senderIsOwner =
           authenticatedSender.toLowerCase() == currentOwner.toLowerCase();
+      final senderIsAdmin = senderRole == 'admin';
       final ownershipChanged =
           incomingOwner.toLowerCase() != currentOwner.toLowerCase();
       if (ownershipChanged &&
@@ -1469,7 +1525,21 @@ class ChatRepository {
       }
 
       if (removed) {
-        if (!senderIsOwner || incomingRoster == null ||
+        final retainedNames = incomingRoster
+            ?.map((name) => name.toLowerCase())
+            .toSet() ?? const <String>{};
+        final validAdminRemoval = senderIsAdmin &&
+            incomingRoster != null &&
+            incomingEpoch == currentEpoch + 1 &&
+            incomingOwner.toLowerCase() == currentOwner.toLowerCase() &&
+            !retainedNames.contains(localNickname.toLowerCase()) &&
+            storedRosterRows.every((row) {
+              final name = (row['nickname'] as String).toLowerCase();
+              return retainedNames.contains(name) ||
+                  (row['role'] as String? ?? 'member') == 'member';
+            });
+        if ((!senderIsOwner && !validAdminRemoval) ||
+            incomingRoster == null ||
             incomingEpoch <= currentEpoch ||
             incomingRoster.any((name) => name.toLowerCase() == localNickname.toLowerCase())) {
           throw StateError('Invalid or unauthenticated group removal notice');
@@ -1491,6 +1561,7 @@ class ChatRepository {
       }
 
       var effectiveRoster = storedRoster;
+      var adminMembershipChange = false;
       if (incomingRoster != null) {
         final sameRoster = incomingRoster.length == storedRoster.length &&
             incomingRoster.every((name) => storedRoster.any(
@@ -1498,7 +1569,48 @@ class ChatRepository {
             ));
         if (incomingEpoch > currentEpoch) {
           if (!senderIsOwner) {
-            throw StateError('Only the group owner can change group membership');
+            final roles = <String, String>{
+              for (final row in storedRosterRows)
+                (row['nickname'] as String):
+                    row['role'] as String? ?? 'member',
+            };
+            if (memberRolesValue is Map) {
+              roles.addAll(Map<String, String>.from(memberRolesValue));
+            }
+            for (final name in incomingRoster) {
+              roles.putIfAbsent(name, () => 'member');
+            }
+            final normalizedIncoming =
+                incomingRoster.map((name) => name.toLowerCase()).toSet();
+            final normalizedRoles = {
+              for (final entry in roles.entries)
+                entry.key.toLowerCase(): entry.value,
+            };
+            adminMembershipChange = senderIsAdmin &&
+                incomingEpoch == currentEpoch + 1 &&
+                incomingOwner.toLowerCase() == currentOwner.toLowerCase() &&
+                normalizedIncoming.contains(currentOwner.toLowerCase()) &&
+                normalizedRoles[authenticatedSender.toLowerCase()] == 'admin' &&
+                storedRosterRows.every((row) {
+                  final name = (row['nickname'] as String).toLowerCase();
+                  final priorRole = row['role'] as String? ?? 'member';
+                  if (!normalizedIncoming.contains(name)) {
+                    return priorRole == 'member';
+                  }
+                  return normalizedRoles[name] == priorRole;
+                }) &&
+                incomingRoster.every((name) {
+                  final key = name.toLowerCase();
+                  final existed = storedRoster.any(
+                    (oldName) => oldName.toLowerCase() == key,
+                  );
+                  return existed || normalizedRoles[key] == 'member';
+                });
+            if (!adminMembershipChange) {
+              throw StateError(
+                'Only the owner or an authorized admin can change group membership',
+              );
+            }
           }
           if (!incomingRoster.any((name) => name.toLowerCase() == incomingOwner.toLowerCase())) {
             throw StateError('Group roster must retain its owner');
@@ -1533,6 +1645,48 @@ class ChatRepository {
       if (!localIsMember || (state?['active'] as int? ?? 1) != 1) {
         onChatChanged?.call(groupId);
         return null;
+      }
+      if (memberRolesValue != null) {
+        if (!senderIsOwner && !adminMembershipChange) {
+          throw StateError('Only the owner or an authorized admin can apply group roles');
+        }
+        final roles = Map<String, String>.from(memberRolesValue as Map);
+        final ownerRoles = roles.entries
+            .where((entry) => entry.key.toLowerCase() == incomingOwner.toLowerCase())
+            .toList(growable: false);
+        if (roles.length != effectiveRoster.length ||
+            effectiveRoster.any((name) => !roles.keys.any(
+                  (key) => key.toLowerCase() == name.toLowerCase(),
+                )) ||
+            ownerRoles.length != 1 ||
+            ownerRoles.single.value != 'owner' ||
+            roles.values.where((role) => role == 'owner').length != 1) {
+          throw const FormatException('Group roles do not match the active roster');
+        }
+        for (final entry in roles.entries) {
+          await db.chatDao.setGroupMemberRole(groupId, entry.key, entry.value);
+        }
+      }
+      final incomingPolicy = decoded['groupPolicy'];
+      if (incomingPolicy != null) {
+        if (!senderIsOwner ||
+            incomingPolicy is! Map ||
+            incomingPolicy['members_can_send'] is! int ||
+            incomingPolicy['members_can_send_media'] is! int ||
+            incomingPolicy['slow_mode_seconds'] is! int ||
+            !const [0, 1].contains(incomingPolicy['members_can_send']) ||
+            !const [0, 1].contains(incomingPolicy['members_can_send_media']) ||
+            (incomingPolicy['slow_mode_seconds'] as int) < 0 ||
+            (incomingPolicy['slow_mode_seconds'] as int) > 3600) {
+          throw const FormatException('Invalid group policy in owner distribution');
+        }
+        await db.chatDao.setGroupPolicy(
+          groupId: groupId,
+          membersCanSend: incomingPolicy['members_can_send'] == 1,
+          membersCanSendMedia: incomingPolicy['members_can_send_media'] == 1,
+          slowModeSeconds: incomingPolicy['slow_mode_seconds'] as int,
+          updatedBy: authenticatedSender,
+        );
       }
       if (distribution is! String || distribution.isEmpty) {
         throw const FormatException('Missing group sender key distribution');
@@ -1584,6 +1738,43 @@ class ChatRepository {
     // never ordinary chat messages. The sender nickname comes from the
     // authenticated Signal address, not from the receipt payload.
     final receiptText = utf8.decode(plaintextBytes, allowMalformed: true);
+
+    const groupPolicyPrefix = 'STELLAR_GROUP_POLICY_V1:';
+    if (receiptText.startsWith(groupPolicyPrefix)) {
+      final decoded = jsonDecode(
+        receiptText.substring(groupPolicyPrefix.length),
+      );
+      if (decoded is! Map<String, dynamic> ||
+          decoded['groupId'] is! String ||
+          decoded['membershipEpoch'] is! int ||
+          decoded['membersCanSend'] is! bool ||
+          decoded['membersCanSendMedia'] is! bool ||
+          decoded['slowModeSeconds'] is! int) {
+        throw const FormatException('Invalid group policy update');
+      }
+      final groupId = (decoded['groupId'] as String).trim();
+      final state = await db.chatDao.groupMembershipState(groupId);
+      final epoch = decoded['membershipEpoch'] as int;
+      final seconds = decoded['slowModeSeconds'] as int;
+      if (state == null ||
+          (state['active'] as int? ?? 1) != 1 ||
+          (state['owner_nickname'] as String).toLowerCase() !=
+              senderNickname.toLowerCase() ||
+          (state['membership_epoch'] as int? ?? 1) != epoch ||
+          seconds < 0 ||
+          seconds > 3600) {
+        throw StateError('Unauthenticated, stale or invalid group policy update');
+      }
+      await db.chatDao.setGroupPolicy(
+        groupId: groupId,
+        membersCanSend: decoded['membersCanSend'] as bool,
+        membersCanSendMedia: decoded['membersCanSendMedia'] as bool,
+        slowModeSeconds: seconds,
+        updatedBy: senderNickname,
+      );
+      onChatChanged?.call(groupId);
+      return null;
+    }
 
     const groupLeaveRequestPrefix = 'STELLAR_GROUP_LEAVE_REQUEST_V1:';
     if (receiptText.startsWith(groupLeaveRequestPrefix)) {
@@ -2014,6 +2205,40 @@ class ChatRepository {
         'INCOMING_CHAT_AUTO_CREATED: '
         'chatId=$chatId peer=$senderNickname',
       );
+    }
+
+    if (chatRow['chat_type'] == 'group') {
+      final policy = await db.chatDao.groupPolicy(chatId);
+      final members = await db.chatDao.groupMembers(chatId);
+      final senderRoleRows = members
+          .where((row) =>
+              (row['nickname'] as String).toLowerCase() ==
+              senderNickname.toLowerCase())
+          .map((row) => row['role'] as String? ?? 'member')
+          .toList(growable: false);
+      final senderRole =
+          senderRoleRows.isEmpty ? 'member' : senderRoleRows.first;
+      final senderIsPrivileged =
+          senderRole == 'owner' || senderRole == 'admin';
+      if ((policy['members_can_send'] as int? ?? 1) == 0 &&
+          !senderIsPrivileged) {
+        throw StateError('Message rejected by group send permissions');
+      }
+      if (attachment != null &&
+          (policy['members_can_send_media'] as int? ?? 1) == 0 &&
+          !senderIsPrivileged) {
+        throw StateError('Attachment rejected by group media permissions');
+      }
+      final slowModeSeconds = policy['slow_mode_seconds'] as int? ?? 0;
+      if (!senderIsPrivileged && slowModeSeconds > 0) {
+        final lastSentAt =
+            await db.messageDao.lastMessageSentAt(chatId, senderNickname);
+        final nowSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        if (lastSentAt != null &&
+            nowSeconds - lastSentAt < slowModeSeconds) {
+          throw StateError('Message rejected by group slow mode');
+        }
+      }
     }
 
     final localTtl = chatRow['default_ttl_sec'] as int;
@@ -2841,7 +3066,14 @@ class ChatRepository {
           'ownerNickname': ownerNickname,
           'membershipEpoch': membershipEpoch,
           'defaultTtlSec': (await db.chatDao.byId(groupId))?['default_ttl_sec'] as int? ?? 3600,
+          if (localNickname.toLowerCase() == ownerNickname.toLowerCase())
+            'groupPolicy': await db.chatDao.groupPolicy(groupId),
           'members': memberNicknames,
+          if (localNickname.toLowerCase() == ownerNickname.toLowerCase())
+            'memberRoles': {
+              for (final row in await db.chatDao.groupMembers(groupId))
+                (row['nickname'] as String): row['role'] as String? ?? 'member',
+            },
           'removed': removed,
           if (distributionBytes != null)
             'distribution': base64Encode(distributionBytes),
@@ -3129,6 +3361,103 @@ class ChatRepository {
     await transportOutbox.flush();
   }
 
+  Future<Map<String, Object?>> loadGroupPolicy(String groupId) =>
+      db.chatDao.groupPolicy(groupId);
+
+  Future<void> updateGroupPolicy({
+    required String groupId,
+    required bool membersCanSend,
+    required bool membersCanSendMedia,
+    required int slowModeSeconds,
+  }) async {
+    if (slowModeSeconds < 0 || slowModeSeconds > 3600) {
+      throw ArgumentError.value(slowModeSeconds, 'slowModeSeconds');
+    }
+    final group = await db.chatDao.byId(groupId);
+    final state = await db.chatDao.groupMembershipState(groupId);
+    if (group == null ||
+        group['chat_type'] != 'group' ||
+        state == null ||
+        (state['active'] as int? ?? 1) != 1 ||
+        (state['owner_nickname'] as String).toLowerCase() !=
+            localNickname.toLowerCase()) {
+      throw StateError('Only the active group owner can change group settings');
+    }
+    await db.chatDao.setGroupPolicy(
+      groupId: groupId,
+      membersCanSend: membersCanSend,
+      membersCanSendMedia: membersCanSendMedia,
+      slowModeSeconds: slowModeSeconds,
+      updatedBy: localNickname,
+    );
+    final epoch = state['membership_epoch'] as int? ?? 1;
+    final control = Uint8List.fromList(
+      utf8.encode(
+        'STELLAR_GROUP_POLICY_V1:${jsonEncode({
+          'groupId': groupId,
+          'membershipEpoch': epoch,
+          'membersCanSend': membersCanSend,
+          'membersCanSendMedia': membersCanSendMedia,
+          'slowModeSeconds': slowModeSeconds,
+        })}',
+      ),
+    );
+    Object? firstError;
+    for (final row in await db.chatDao.groupMembers(groupId)) {
+      final peer = row['nickname'] as String;
+      if (peer.toLowerCase() == localNickname.toLowerCase()) continue;
+      try {
+        await _enqueuePairwiseControl(peer, control);
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    await transportOutbox.flush();
+    if (firstError != null) {
+      throw StateError('Group settings could not reach every member: $firstError');
+    }
+    await _sendGroupMembershipNotice(
+      groupId: groupId,
+      message: '$localNickname updated group sending permissions and slow mode.',
+    );
+    onChatChanged?.call(groupId);
+  }
+
+  Future<void> updateGroupMemberRole({
+    required String groupId,
+    required String nickname,
+    required String role,
+  }) async {
+    if (!const {'admin', 'member'}.contains(role)) {
+      throw ArgumentError.value(role, 'role', 'Only admin or member can be assigned');
+    }
+    final state = await db.chatDao.groupMembershipState(groupId);
+    final rows = await db.chatDao.groupMembers(groupId);
+    if (state == null ||
+        (state['active'] as int? ?? 1) != 1 ||
+        (state['owner_nickname'] as String).toLowerCase() !=
+            localNickname.toLowerCase() ||
+        !rows.any((row) =>
+            (row['nickname'] as String).toLowerCase() == nickname.toLowerCase())) {
+      throw StateError('Only the active group owner can update a member role');
+    }
+    await db.chatDao.setGroupMemberRole(groupId, nickname, role);
+    final group = await db.chatDao.byId(groupId);
+    final members = rows.map((row) => row['nickname'] as String).toList();
+    await _rotateAndPublishGroupKey(
+      groupId: groupId,
+      groupName: group?['display_name'] as String? ?? groupId,
+      ownerNickname: state['owner_nickname'] as String,
+      membershipEpoch: state['membership_epoch'] as int? ?? 1,
+      memberNicknames: members,
+    );
+    await _sendGroupMembershipNotice(
+      groupId: groupId,
+      message: '$localNickname changed $nickname to $role.',
+    );
+    onChatChanged?.call(groupId);
+  }
+
   Future<void> transferGroupOwnership({
     required String groupId,
     required String newOwnerNickname,
@@ -3282,9 +3611,24 @@ class ChatRepository {
     if (owner == null) {
       throw StateError('Group owner is unknown; membership cannot be changed safely');
     }
-    if (owner.toLowerCase() != localNickname.trim().toLowerCase() ||
+    final localRoleRows = currentRows
+        .where((row) =>
+            (row['nickname'] as String).toLowerCase() ==
+            localNickname.trim().toLowerCase())
+        .map((row) => row['role'] as String? ?? 'member')
+        .toList(growable: false);
+    final localRole = localRoleRows.isEmpty ? null : localRoleRows.first;
+    if ((owner.toLowerCase() != localNickname.trim().toLowerCase() &&
+            localRole != 'admin') ||
         (state?['active'] as int? ?? 1) != 1) {
-      throw StateError('Only the active group owner can remove members');
+      throw StateError('Only the active group owner or admin can remove members');
+    }
+    final targetRow = currentRows.where((row) =>
+        (row['nickname'] as String).toLowerCase() == nickname.trim().toLowerCase());
+    if (owner.toLowerCase() != localNickname.trim().toLowerCase() &&
+        targetRow.isNotEmpty &&
+        targetRow.first['role'] != 'member') {
+      throw StateError('Admins can remove members, but only the owner can remove admins');
     }
     final target = nickname.trim();
     if (target.isEmpty ||
