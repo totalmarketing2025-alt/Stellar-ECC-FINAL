@@ -41,7 +41,7 @@ class StellarSecurityScreen extends StatelessWidget {
           _SecuritySection(
             icon: Icons.report_gmailerrorred_outlined,
             title: stellarText(context, "Stellar GUARD"),
-            body: stellarText(context, "Stellar GUARD lets you report an account using its nine-digit Guard code. The code identifies the account; it is not your app PIN. All reports, including theft reports, go to moderators. Submitting a report does not disable the account immediately; moderators may take action after review."),
+            body: stellarText(context, "Stellar GUARD lets you report an account using its nine-digit Guard code. The code identifies the account; it is not your app PIN. Theft reports matching an active account are automatically processed by the server; other reports go to moderators. A code match does not prove theft."),
           ),
           _SecuritySection(
             icon: Icons.history,
