@@ -24,6 +24,30 @@ import '../../widgets/attachment_picker_sheet.dart';
 import '../../widgets/attachment_view_policy_sheet.dart';
 import '../../../core/media/attachment_payload.dart';
 
+Map<String, Color> _groupSenderColors(Iterable<String> nicknames) {
+  final normalized = nicknames
+      .map((name) => name.trim())
+      .where((name) => name.isNotEmpty)
+      .fold<Map<String, String>>({}, (names, name) {
+        names.putIfAbsent(name.toLowerCase(), () => name);
+        return names;
+      })
+      .keys
+      .toList()
+    ..sort();
+
+  if (normalized.isEmpty) return const {};
+  return {
+    for (var index = 0; index < normalized.length; index++)
+      normalized[index]: HSLColor.fromAHSL(
+        1,
+        (index * 360 / normalized.length + 14) % 360,
+        0.72,
+        0.66,
+      ).toColor(),
+  };
+}
+
 class ChatScreen extends ConsumerStatefulWidget {
   const ChatScreen({super.key, required this.chatId, this.desktopMode = false});
   final String chatId;
@@ -297,6 +321,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       data: (chats) => chats.where((c) => c.chatId == widget.chatId).cast<Chat?>().firstOrNull,
       orElse: () => null,
     );
+    final groupMembers = chat?.chatType == ChatType.group
+        ? ref.watch(groupMembersProvider(widget.chatId)).asData?.value ?? const []
+        : const [];
+    final groupSenderColors = _groupSenderColors([
+      ...groupMembers.map((member) => member.nickname),
+      ref.watch(localNicknameProvider) ?? '',
+    ]);
 
     return Scaffold(
       appBar: AppBar(
@@ -525,6 +556,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               () => GlobalKey(),
                             ),
                             message: message,
+                            senderColor: groupSenderColors[message.senderId.trim().toLowerCase()],
                             uploadReceivedBytes:
                                 message.status == MessageStatus.sending
                                     ? uploadProgress[message.messageId]
