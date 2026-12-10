@@ -874,6 +874,7 @@ class MessageBubble extends StatelessWidget {
   const MessageBubble({
     super.key,
     required this.message,
+    this.senderColor,
     this.uploadReceivedBytes,
     this.uploadTotalBytes,
     this.replyMessage,
@@ -891,6 +892,7 @@ class MessageBubble extends StatelessWidget {
   });
 
   final Message message;
+  final Color? senderColor;
   final int? uploadReceivedBytes;
   final int? uploadTotalBytes;
   final Message? replyMessage;
@@ -912,8 +914,14 @@ class MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final alignment = isOutgoing ? CrossAxisAlignment.end : CrossAxisAlignment.start;
     final bubbleAlignment = isOutgoing ? Alignment.centerRight : Alignment.centerLeft;
-    final bubbleColor = isOutgoing ? StellarColors.accentBlue.withOpacity(0.18) : StellarColors.bgSurface;
-    final borderColor = isOutgoing ? StellarColors.accentBlue : Colors.transparent;
+    final senderAccent = senderColor;
+    final bubbleColor = senderAccent != null
+        ? senderAccent.withOpacity(0.16)
+        : isOutgoing
+            ? StellarColors.accentBlue.withOpacity(0.18)
+            : StellarColors.bgSurface;
+    final borderColor = senderAccent ??
+        (isOutgoing ? StellarColors.accentBlue : Colors.transparent);
 
     return Dismissible(
       key: ValueKey(message.messageId),
@@ -960,11 +968,17 @@ class MessageBubble extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                  if (!isOutgoing)
+                  if (!isOutgoing || senderAccent != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 2),
-                      child: Text(message.senderId,
-                          style: const TextStyle(fontSize: 11, color: StellarColors.accentPurple, fontWeight: FontWeight.w600)),
+                      child: Text(
+                        message.senderId,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: senderAccent ?? StellarColors.accentPurple,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
                   if (replyMessage != null)
                     Container(
