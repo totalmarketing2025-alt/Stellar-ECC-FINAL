@@ -44,6 +44,8 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Remove member?": "Remove member?",
     "This member will lose access to new group messages.": "This member will lose access to new group messages.",
     "Could not remove group member": "Could not remove group member",
+    "Owner": "Owner",
+    "Member": "Member",
     "General": "General",
   },
   "mk": {
@@ -480,6 +482,8 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Remove member?": "Да се отстрани членот?",
     "This member will lose access to new group messages.": "Овој член ќе го изгуби пристапот до новите пораки во групата.",
     "Could not remove group member": "Членот не може да се отстрани",
+    "Owner": "Сопственик",
+    "Member": "Член",
     "General": "Општо",
   },
   "sq": {
@@ -900,6 +904,8 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Remove member?": "Të hiqet anëtari?",
     "This member will lose access to new group messages.": "Ky anëtar do të humbasë qasjen te mesazhet e reja të grupit.",
     "Could not remove group member": "Anëtari nuk mund të hiqet",
+    "Owner": "Pronari",
+    "Member": "Anëtar",
     "General": "Të përgjithshme",
   },
   "ru": {
@@ -1320,6 +1326,8 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Remove member?": "Удалить участника?",
     "This member will lose access to new group messages.": "Участник потеряет доступ к новым сообщениям группы.",
     "Could not remove group member": "Не удалось удалить участника",
+    "Owner": "Владелец",
+    "Member": "Участник",
     "General": "Общие",
   }
 };
