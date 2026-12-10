@@ -1280,6 +1280,18 @@ class MessageDao {
     return rows.isEmpty ? null : rows.first['sent_at'] as int?;
   }
 
+  Future<List<String>> sendersInChat(String chatId) async {
+    final rows = _db.select(
+      'SELECT DISTINCT sender_id FROM message '
+      'WHERE chat_id = ? AND trim(sender_id) != \'\' '
+      'ORDER BY lower(sender_id)',
+      [chatId],
+    );
+    return rows
+        .map((row) => row['sender_id'] as String)
+        .toList(growable: false);
+  }
+
   Future<List<Map<String, Object?>>> searchChat(
     String chatId,
     String query, {
