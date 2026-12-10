@@ -994,6 +994,11 @@ class ChatRepository {
       if (groupRow == null || groupRow['chat_type'] != 'group') {
         throw StateError('Unknown group ciphertext target: $groupId');
       }
+      final membership = await db.chatDao.groupMembershipState(groupId);
+      if ((membership?['active'] as int? ?? 1) != 1 ||
+          !await db.chatDao.isGroupMember(groupId, localNickname)) {
+        throw StateError('This device is no longer an active group member');
+      }
 
       final members = await db.chatDao.groupMembers(groupId);
       final senderKeyCiphertext = Uint8List.fromList(
