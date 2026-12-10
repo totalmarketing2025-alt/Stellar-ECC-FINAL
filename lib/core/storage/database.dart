@@ -352,6 +352,16 @@ CREATE TABLE IF NOT EXISTS moderation_outbox (
       );
     ''');
 
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS group_membership_state (
+        group_id          TEXT PRIMARY KEY REFERENCES chat(chat_id) ON DELETE CASCADE,
+        owner_nickname    TEXT NOT NULL,
+        membership_epoch INTEGER NOT NULL DEFAULT 1,
+        local_key_epoch  INTEGER NOT NULL DEFAULT 0,
+        active            INTEGER NOT NULL DEFAULT 1
+      );
+    ''');
+
     // Sender Keys group state (Phase 3 §4) — persisted so group chats
     // survive an app restart, replacing the earlier in-memory-only store.
     db.execute('''
@@ -399,6 +409,7 @@ CREATE TABLE IF NOT EXISTS moderation_outbox (
         'reaction',
         'media_blob',
         'message',
+        'group_membership_state',
         'group_member',
         'sender_key',
         'session',
@@ -727,6 +738,103 @@ class ChatDao {
       'DELETE FROM group_member WHERE group_id = ? AND nickname = ?',
       [groupId, nickname],
     );
+  }
+
+  Future<Map<String, Object?>?> groupMembershipState(String groupId) async {
+    final rows = _db.select(
+      'SELECT * FROM group_membership_state WHERE group_id = ? LIMIT 1',
+      [groupId],
+    );
+    return rows.isEmpty ? null : Map<String, Object?>.from(rows.first);
+  }
+
+  /// Replaces the authoritative roster and membership epoch atomically.
+  /// Existing join timestamps are preserved for members that remain.
+  Future<void> saveGroupRoster({
+    required String groupId,
+    required String ownerNickname,
+    required int membershipEpoch,
+    required List<String> members,
+    bool active = true,
+    int? localKeyEpoch,
+  }) async {
+    if (membershipEpoch < 1 || ownerNickname.trim().isEmpty) {
+      throw ArgumentError('Invalid group membership state');
+    }
+    final currentState = await groupMembershipState(groupId);
+    final effectiveLocalKeyEpoch =
+        localKeyEpoch ?? (currentState?['local_key_epoch'] as int? ?? 0);
+    final currentMembers = await groupMembers(groupId);
+    final oldByNickname = <String, Map<String, Object?>>{
+      for (final row in currentMembers)
+        (row['nickname'] as String).trim().toLowerCase(): row,
+    };
+    final normalizedMembers = <String, String>{};
+    for (final nickname in members) {
+      final value = nickname.trim();
+      if (value.isNotEmpty) {
+        normalizedMembers.putIfAbsent(value.toLowerCase(), () => value);
+      }
+    }
+    final ownerKey = ownerNickname.trim().toLowerCase();
+    if (!normalizedMembers.containsKey(ownerKey)) {
+      throw ArgumentError('Group owner must be a member');
+    }
+
+    _db.execute('BEGIN IMMEDIATE');
+    try {
+      _db.execute('DELETE FROM group_member WHERE group_id = ?', [groupId]);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      for (final entry in normalizedMembers.entries) {
+        final old = oldByNickname[entry.key];
+        _db.execute(
+          'INSERT INTO group_member (group_id, nickname, role, joined_at) '
+          'VALUES (?, ?, ?, ?)',
+          [
+            groupId,
+            entry.value,
+            entry.key == ownerKey ? 'owner' : 'member',
+            old?['joined_at'] as int? ?? now,
+          ],
+        );
+      }
+      _db.execute(
+        'INSERT INTO group_membership_state '
+        '(group_id, owner_nickname, membership_epoch, local_key_epoch, active) '
+        'VALUES (?, ?, ?, ?, ?) '
+        'ON CONFLICT(group_id) DO UPDATE SET '
+        'owner_nickname = excluded.owner_nickname, '
+        'membership_epoch = excluded.membership_epoch, '
+        'local_key_epoch = excluded.local_key_epoch, '
+        'active = excluded.active',
+        [
+          groupId,
+          ownerNickname.trim(),
+          membershipEpoch,
+          effectiveLocalKeyEpoch,
+          active ? 1 : 0,
+        ],
+      );
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  Future<void> setGroupLocalKeyEpoch(String groupId, int epoch) async {
+    _db.execute(
+      'UPDATE group_membership_state SET local_key_epoch = ? WHERE group_id = ?',
+      [epoch, groupId],
+    );
+  }
+
+  Future<bool> isGroupMember(String groupId, String nickname) async {
+    final rows = _db.select(
+      'SELECT 1 FROM group_member WHERE group_id = ? AND lower(nickname) = ? LIMIT 1',
+      [groupId, nickname.trim().toLowerCase()],
+    );
+    return rows.isNotEmpty;
   }
 
   Future<void> updateDefaultTtl(String chatId, int ttlSec) async {
