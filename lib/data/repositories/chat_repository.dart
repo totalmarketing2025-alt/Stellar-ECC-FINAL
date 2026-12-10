@@ -1448,9 +1448,6 @@ class ChatRepository {
       final storedRoster = storedRosterRows
           .map((row) => row['nickname'] as String)
           .toList(growable: false);
-      final wasLocalMember = storedRoster.any(
-        (name) => name.toLowerCase() == localNickname.toLowerCase(),
-      );
       final senderIsOwner =
           authenticatedSender.toLowerCase() == currentOwner.toLowerCase();
 
