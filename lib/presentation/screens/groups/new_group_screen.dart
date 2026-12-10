@@ -135,6 +135,7 @@ class _NewGroupScreenState extends ConsumerState<NewGroupScreen> {
       ref.invalidate(chatListProvider);
       if (mounted) context.go('/chat/$chatId');
     } catch (error) {
+      ref.invalidate(chatListProvider);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
