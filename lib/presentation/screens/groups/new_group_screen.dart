@@ -139,9 +139,7 @@ class _NewGroupScreenState extends ConsumerState<NewGroupScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              stellarText(context, 'Could not create group') +
-                  ': ' +
-                  error.toString(),
+              "${stellarText(context, 'Could not create group')}: $error",
             ),
           ),
         );
