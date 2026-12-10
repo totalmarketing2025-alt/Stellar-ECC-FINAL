@@ -18,6 +18,19 @@ class GroupManagementScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final membersAsync = ref.watch(groupMembersProvider(chatId));
     final stateAsync = ref.watch(groupMembershipStateProvider(chatId));
+    final chats = ref.watch(chatListProvider).asData?.value ?? const <Chat>[];
+    var currentTtl = TtlPreset.oneHour;
+    for (final chat in chats) {
+      if (chat.chatId == chatId) {
+        currentTtl = chat.defaultTtlSeconds;
+        break;
+      }
+    }
+    final groupState = stateAsync.asData?.value;
+    final needsKeySync = groupState != null &&
+        (groupState['active'] as int? ?? 1) == 1 &&
+        (groupState['local_key_epoch'] as int? ?? 0) <
+            (groupState['membership_epoch'] as int? ?? 1);
     final localNickname =
         ref.watch(localNicknameProvider)?.trim().toLowerCase() ?? '';
 
@@ -35,11 +48,39 @@ class GroupManagementScreen extends ConsumerWidget {
               context: context,
               backgroundColor: StellarColors.bgElevated,
               builder: (_) => TtlPickerSheet(
-                current: TtlPreset.oneHour,
+                current: currentTtl,
                 title: stellarText(context, 'Default disappearing timer'),
               ),
-            ),
+            ).then((selectedTtl) async {
+              if (selectedTtl == null || selectedTtl == currentTtl) return;
+              try {
+                await ref.read(chatRepositoryProvider)
+                    .updateChatTtl(chatId, selectedTtl);
+                ref.invalidate(chatListProvider);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(stellarText(context, 'Group timer updated'))),
+                  );
+                }
+              } catch (error) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('${stellarText(context, 'Could not update group timer')}: $error')),
+                  );
+                }
+              }
+            }),
+            subtitle: Text(stellarText(context, TtlPreset.label(currentTtl))),
           ),
+          if (needsKeySync)
+            ListTile(
+              leading: const Icon(Icons.sync, color: StellarColors.accentBlue),
+              title: Text(stellarText(context, 'Group encryption needs synchronization')),
+              trailing: TextButton(
+                onPressed: () => _retryGroupKeySync(context, ref),
+                child: Text(stellarText(context, 'Retry')),
+              ),
+            ),
           const Divider(color: StellarColors.bgElevated),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
@@ -195,6 +236,25 @@ class GroupManagementScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _retryGroupKeySync(BuildContext context, WidgetRef ref) async {
+    try {
+      await ref.read(chatRepositoryProvider).retryGroupKeySync(chatId);
+      ref.invalidate(groupMembershipStateProvider(chatId));
+      ref.invalidate(chatListProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarText(context, 'Group encryption synchronized'))),
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${stellarText(context, 'Could not synchronize group encryption')}: $error')),
+        );
+      }
+    }
   }
 
   Future<void> _addMembers(
