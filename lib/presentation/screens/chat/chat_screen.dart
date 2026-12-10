@@ -48,6 +48,23 @@ Map<String, Color> _groupSenderColors(Iterable<String> nicknames) {
   };
 }
 
+bool _isInternalChatControlMessage(Message message) {
+  final text = message.bodyPlaintext.trimLeft();
+  const prefixes = <String>[
+    'STELLAR_GROUP_HISTORY_REQUEST_V1:',
+    'STELLAR_GROUP_HISTORY_PAGE_V1:',
+    'STELLAR_GROUP_DISTRIBUTION_V1:',
+    'STELLAR_GROUP_TTL_V1:',
+    'STELLAR_READ_V1:',
+    'STELLAR_EDIT_V1:',
+    'STELLAR_DELETE_V1:',
+    'STELLAR_PIN_V1:',
+    'STELLAR_TYPING_V1:',
+    'STELLAR_REACTION_V1:',
+  ];
+  return prefixes.any(text.startsWith);
+}
+
 class ChatScreen extends ConsumerStatefulWidget {
   const ChatScreen({super.key, required this.chatId, this.desktopMode = false});
   final String chatId;
@@ -482,7 +499,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       if (messages.length < ChatRepository.chatHistoryPageSize) {
                         _hasMoreMessages = false;
                       }
-                      final allMessages = [..._olderMessages, ...messages];
+                      final allMessages = [
+                        ..._olderMessages,
+                        ...messages,
+                      ].where((message) => !_isInternalChatControlMessage(message))
+                          .toList(growable: false);
                       _lastLoadedMessages = allMessages;
                       _scheduleMessageExpiryRefresh(allMessages);
                       WidgetsBinding.instance.addPostFrameCallback((_) {
