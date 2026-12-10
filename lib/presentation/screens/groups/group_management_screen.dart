@@ -81,6 +81,12 @@ class GroupManagementScreen extends ConsumerWidget {
                 child: Text(stellarText(context, 'Retry')),
               ),
             ),
+          if ((groupState?['active'] as int? ?? 1) == 1)
+            ListTile(
+              leading: const Icon(Icons.logout, color: StellarColors.danger),
+              title: Text(stellarText(context, 'Leave Group')),
+              onTap: () => _leaveGroup(context, ref),
+            ),
           const Divider(color: StellarColors.bgElevated),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
@@ -236,6 +242,97 @@ class GroupManagementScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _leaveGroup(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(stellarText(dialogContext, 'Leave group?')),
+        content: Text(stellarText(
+          dialogContext,
+          'You will stop receiving new group messages.',
+        )),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(stellarText(dialogContext, 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(stellarText(dialogContext, 'Leave Group')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    try {
+      final state = await ref.read(groupMembershipStateProvider(chatId).future);
+      final owner = state?['owner_nickname'] as String? ?? '';
+      final localNickname =
+          ref.read(localNicknameProvider)?.trim().toLowerCase() ?? '';
+      if (owner.trim().toLowerCase() == localNickname) {
+        final members = await ref.read(groupMembersProvider(chatId).future);
+        final candidates = members
+            .where((member) => member.nickname.trim().toLowerCase() != localNickname)
+            .toList(growable: false);
+        if (candidates.isEmpty) {
+          throw StateError(stellarText(context, 'Add another member before leaving as owner'));
+        }
+        final selectedOwner = await showDialog<String>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(stellarText(dialogContext, 'Choose new owner')),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: candidates
+                  .map((member) => ListTile(
+                        leading: StellarAvatar(
+                          seed: member.nickname,
+                          label: member.nickname,
+                          size: 36,
+                        ),
+                        title: Text(member.nickname),
+                        onTap: () => Navigator.pop(dialogContext, member.nickname),
+                      ))
+                  .toList(growable: false),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: Text(stellarText(dialogContext, 'Cancel')),
+              ),
+            ],
+          ),
+        );
+        if (selectedOwner == null || !context.mounted) return;
+        await ref.read(chatRepositoryProvider).transferGroupOwnership(
+              groupId: chatId,
+              newOwnerNickname: selectedOwner,
+            );
+      }
+
+      await ref.read(chatRepositoryProvider).leaveGroup(chatId);
+      ref.invalidate(groupMembersProvider(chatId));
+      ref.invalidate(groupMembershipStateProvider(chatId));
+      ref.invalidate(chatListProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarText(context, 'Leave request sent'))),
+        );
+        Navigator.of(context).maybePop();
+      }
+    } catch (error) {
+      ref.invalidate(groupMembersProvider(chatId));
+      ref.invalidate(groupMembershipStateProvider(chatId));
+      ref.invalidate(chatListProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${stellarText(context, 'Could not leave group')}: $error')),
+        );
+      }
+    }
   }
 
   Future<void> _retryGroupKeySync(BuildContext context, WidgetRef ref) async {
