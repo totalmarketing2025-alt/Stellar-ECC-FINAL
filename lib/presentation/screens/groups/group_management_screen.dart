@@ -87,6 +87,16 @@ class GroupManagementScreen extends ConsumerWidget {
               title: Text(stellarText(context, 'Leave Group')),
               onTap: () => _leaveGroup(context, ref),
             ),
+          if ((groupState?['active'] as int? ?? 1) == 1 &&
+              (groupState?['owner_nickname'] as String?)
+                      ?.trim()
+                      .toLowerCase() ==
+                  localNickname)
+            ListTile(
+              leading: const Icon(Icons.group_off, color: StellarColors.danger),
+              title: Text(stellarText(context, 'Close group for everyone')),
+              onTap: () => _closeGroup(context, ref),
+            ),
           const Divider(color: StellarColors.bgElevated),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
@@ -242,6 +252,46 @@ class GroupManagementScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _closeGroup(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(stellarText(dialogContext, 'Close group for everyone?')),
+        content: Text(stellarText(
+          dialogContext,
+          'All members will stop receiving new messages. Their saved history will remain on their devices.',
+        )),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(stellarText(dialogContext, 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(stellarText(dialogContext, 'Close group')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      await ref.read(chatRepositoryProvider).closeGroupForEveryone(chatId);
+      ref.invalidate(groupMembershipStateProvider(chatId));
+      ref.invalidate(chatListProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarText(context, 'Group closed for everyone'))),
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${stellarText(context, 'Could not close group')}: $error')),
+        );
+      }
+    }
   }
 
   Future<void> _leaveGroup(BuildContext context, WidgetRef ref) async {
