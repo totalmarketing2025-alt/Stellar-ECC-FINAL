@@ -2375,8 +2375,26 @@ class ChatRepository {
   }) async {
     final name = displayName.trim();
     if (name.isEmpty) throw ArgumentError('Group name is required');
-    if (await db.chatDao.byId(chatId) != null) {
-      throw StateError('Chat already exists: $chatId');
+    final existing = await db.chatDao.byId(chatId);
+    if (existing != null) {
+      final state = await db.chatDao.groupMembershipState(chatId);
+      if (existing['chat_type'] != 'group' ||
+          state?['owner_nickname'] != localNickname ||
+          existing['display_name'] != name) {
+        throw StateError('Chat already exists: $chatId');
+      }
+      final epoch = state?['membership_epoch'] as int? ?? 1;
+      if ((state?['local_key_epoch'] as int? ?? 0) < epoch) {
+        final rows = await db.chatDao.groupMembers(chatId);
+        await _rotateAndPublishGroupKey(
+          groupId: chatId,
+          groupName: name,
+          ownerNickname: localNickname,
+          membershipEpoch: epoch,
+          memberNicknames: rows.map((row) => row['nickname'] as String).toList(),
+        );
+      }
+      return;
     }
 
     final membersByKey = <String, String>{};
