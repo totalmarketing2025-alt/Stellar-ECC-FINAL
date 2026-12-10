@@ -787,6 +787,11 @@ class ChatRepository {
         !await db.chatDao.isGroupMember(chatId, localNickname)) {
       throw StateError('You are no longer an active member of this group');
     }
+    if (membershipState != null &&
+        (membershipState['local_key_epoch'] as int? ?? 0) <
+            (membershipState['membership_epoch'] as int? ?? 1)) {
+      throw StateError('Group encryption keys are still synchronizing');
+    }
     final members = await db.chatDao.groupMembers(chatId);
     final seen = <String>{};
     final remoteMembers = <String>[];
@@ -1448,28 +1453,13 @@ class ChatRepository {
           state?['local_key_epoch'] as int? ?? 0;
       if (currentLocalKeyEpoch < incomingEpoch &&
           localNickname.toLowerCase() != currentOwner.toLowerCase()) {
-        final localDistribution = await groupCrypto.createOrRotateSenderKey(
-          SenderKeyName(groupId, SignalProtocolAddress(localNickname, 1)),
+        await _rotateAndPublishGroupKey(
+          groupId: groupId,
+          groupName: groupName.trim(),
+          ownerNickname: currentOwner,
+          membershipEpoch: incomingEpoch,
+          memberNicknames: effectiveRoster,
         );
-        await db.chatDao.setGroupLocalKeyEpoch(groupId, incomingEpoch);
-        final groupDisplayName = groupName.trim();
-        for (final peer in effectiveRoster.where(
-          (name) => name.toLowerCase() != localNickname.toLowerCase(),
-        )) {
-          try {
-            await _sendGroupDistributionToMember(
-              groupId: groupId,
-              groupName: groupDisplayName,
-              peerName: peer,
-              memberNicknames: effectiveRoster,
-              ownerNickname: currentOwner,
-              membershipEpoch: incomingEpoch,
-              distributionBytes: localDistribution,
-            );
-          } catch (error) {
-            print('GROUP_KEY_DISTRIBUTION_SEND_FAILED: groupId=$groupId peer=$peer error=$error');
-          }
-        }
       }
       onChatChanged?.call(groupId);
       print('GROUP_DISTRIBUTION_PROCESSED: groupId=$groupId sender=$authenticatedSender epoch=$incomingEpoch');
@@ -2045,6 +2035,11 @@ class ChatRepository {
           !await db.chatDao.isGroupMember(chatId, localNickname)) {
         throw StateError('You are no longer an active member of this group');
       }
+      if (membershipState != null &&
+          (membershipState['local_key_epoch'] as int? ?? 0) <
+              (membershipState['membership_epoch'] as int? ?? 1)) {
+        throw StateError('Group encryption keys are still synchronizing');
+      }
       final seen = <String>{};
       for (final member in await db.chatDao.groupMembers(chatId)) {
         final nickname = member['nickname'];
@@ -2320,6 +2315,58 @@ class ChatRepository {
     await transportOutbox.flush();
   }
 
+  Future<void> _rotateAndPublishGroupKey({
+    required String groupId,
+    required String groupName,
+    required String ownerNickname,
+    required int membershipEpoch,
+    required List<String> memberNicknames,
+    String? removedNickname,
+  }) async {
+    final distribution = await groupCrypto.createOrRotateSenderKey(
+      SenderKeyName(groupId, SignalProtocolAddress(localNickname, 1)),
+    );
+    Object? firstError;
+    for (final peer in memberNicknames.where(
+      (name) => name.toLowerCase() != localNickname.toLowerCase(),
+    )) {
+      try {
+        await _sendGroupDistributionToMember(
+          groupId: groupId,
+          groupName: groupName,
+          peerName: peer,
+          memberNicknames: memberNicknames,
+          ownerNickname: ownerNickname,
+          membershipEpoch: membershipEpoch,
+          distributionBytes: distribution,
+        );
+      } catch (error) {
+        firstError ??= error;
+        print('GROUP_ROSTER_UPDATE_FAILED: groupId=$groupId peer=$peer error=$error');
+      }
+    }
+    if (removedNickname != null) {
+      try {
+        await _sendGroupDistributionToMember(
+          groupId: groupId,
+          groupName: groupName,
+          peerName: removedNickname,
+          memberNicknames: memberNicknames,
+          ownerNickname: ownerNickname,
+          membershipEpoch: membershipEpoch,
+          removed: true,
+        );
+      } catch (error) {
+        firstError ??= error;
+        print('GROUP_REMOVAL_NOTICE_FAILED: groupId=$groupId peer=$removedNickname error=$error');
+      }
+    }
+    if (firstError != null) {
+      throw StateError('Group key update could not reach every member: $firstError');
+    }
+    await db.chatDao.setGroupLocalKeyEpoch(groupId, membershipEpoch);
+  }
+
   Future<void> createGroupChat({
     required String chatId,
     required String displayName,
@@ -2374,10 +2421,13 @@ class ChatRepository {
         ownerNickname: localNickname,
         membershipEpoch: 1,
         members: roster,
-        localKeyEpoch: 1,
       );
-      final distribution = await groupCrypto.createOrRotateSenderKey(
-        SenderKeyName(chatId, SignalProtocolAddress(localNickname, 1)),
+      await _rotateAndPublishGroupKey(
+        groupId: chatId,
+        groupName: name,
+        ownerNickname: localNickname,
+        membershipEpoch: 1,
+        memberNicknames: roster,
       );
       unawaited(
         moderationClient.registerGroup(
@@ -2387,21 +2437,7 @@ class ChatRepository {
         ).catchError((Object _) {}),
       );
 
-      for (final peerName in remoteMembers) {
-        try {
-          await _sendGroupDistributionToMember(
-            groupId: chatId,
-            groupName: name,
-            peerName: peerName,
-            memberNicknames: roster,
-            ownerNickname: localNickname,
-            membershipEpoch: 1,
-            distributionBytes: distribution,
-          );
-        } catch (error) {
-          print('GROUP_INITIAL_INVITE_FAILED: groupId=$chatId peer=$peerName error=$error');
-        }
-      }
+
     } catch (_) {
       await db.chatDao.delete(chatId);
       rethrow;
@@ -2457,36 +2493,28 @@ class ChatRepository {
     }
 
     final roster = current.values.toList(growable: false);
-    if (roster.length == currentRows.length) return;
-    final epoch = (state?['membership_epoch'] as int? ?? 1) + 1;
-    await db.chatDao.saveGroupRoster(
+    final previousEpoch = state?['membership_epoch'] as int? ?? 1;
+    final epoch = roster.length == currentRows.length
+        ? previousEpoch
+        : previousEpoch + 1;
+    if (roster.length != currentRows.length) {
+      await db.chatDao.saveGroupRoster(
+        groupId: groupId,
+        ownerNickname: owner,
+        membershipEpoch: epoch,
+        members: roster,
+      );
+    } else if ((state?['local_key_epoch'] as int? ?? 0) >= epoch) {
+      return;
+    }
+    final groupName = group['display_name'] as String? ?? groupId;
+    await _rotateAndPublishGroupKey(
       groupId: groupId,
+      groupName: groupName,
       ownerNickname: owner,
       membershipEpoch: epoch,
-      members: roster,
-      localKeyEpoch: epoch,
+      memberNicknames: roster,
     );
-    final distribution = await groupCrypto.createOrRotateSenderKey(
-      SenderKeyName(groupId, SignalProtocolAddress(localNickname, 1)),
-    );
-    final groupName = group['display_name'] as String? ?? groupId;
-    for (final peer in roster.where(
-      (name) => name.toLowerCase() != localNickname.toLowerCase(),
-    )) {
-      try {
-        await _sendGroupDistributionToMember(
-          groupId: groupId,
-          groupName: groupName,
-          peerName: peer,
-          memberNicknames: roster,
-          ownerNickname: owner,
-          membershipEpoch: epoch,
-          distributionBytes: distribution,
-        );
-      } catch (error) {
-        print('GROUP_ROSTER_UPDATE_FAILED: groupId=$groupId peer=$peer error=$error');
-      }
-    }
     onChatChanged?.call(groupId);
   }
 
@@ -2518,49 +2546,28 @@ class ChatRepository {
         .map((row) => row['nickname'] as String)
         .where((member) => member.toLowerCase() != target.toLowerCase())
         .toList(growable: false);
-    if (roster.length == currentRows.length) return;
-    final epoch = (state?['membership_epoch'] as int? ?? 1) + 1;
-    await db.chatDao.saveGroupRoster(
-      groupId: groupId,
-      ownerNickname: owner,
-      membershipEpoch: epoch,
-      members: roster,
-      localKeyEpoch: epoch,
-    );
-    final distribution = await groupCrypto.createOrRotateSenderKey(
-      SenderKeyName(groupId, SignalProtocolAddress(localNickname, 1)),
-    );
-    final groupName = group['display_name'] as String? ?? groupId;
-    for (final peer in roster.where(
-      (name) => name.toLowerCase() != localNickname.toLowerCase(),
-    )) {
-      try {
-        await _sendGroupDistributionToMember(
-          groupId: groupId,
-          groupName: groupName,
-          peerName: peer,
-          memberNicknames: roster,
-          ownerNickname: owner,
-          membershipEpoch: epoch,
-          distributionBytes: distribution,
-        );
-      } catch (error) {
-        print('GROUP_ROSTER_UPDATE_FAILED: groupId=$groupId peer=$peer error=$error');
-      }
-    }
-    try {
-      await _sendGroupDistributionToMember(
+    final previousEpoch = state?['membership_epoch'] as int? ?? 1;
+    final membershipChanged = roster.length != currentRows.length;
+    final epoch = membershipChanged ? previousEpoch + 1 : previousEpoch;
+    if (membershipChanged) {
+      await db.chatDao.saveGroupRoster(
         groupId: groupId,
-        groupName: groupName,
-        peerName: target,
-        memberNicknames: roster,
         ownerNickname: owner,
         membershipEpoch: epoch,
-        removed: true,
+        members: roster,
       );
-    } catch (error) {
-      print('GROUP_REMOVAL_NOTICE_FAILED: groupId=$groupId peer=$target error=$error');
+    } else if ((state?['local_key_epoch'] as int? ?? 0) >= epoch) {
+      return;
     }
+    final groupName = group['display_name'] as String? ?? groupId;
+    await _rotateAndPublishGroupKey(
+      groupId: groupId,
+      groupName: groupName,
+      ownerNickname: owner,
+      membershipEpoch: epoch,
+      memberNicknames: roster,
+      removedNickname: target,
+    );
     onChatChanged?.call(groupId);
   }
 
