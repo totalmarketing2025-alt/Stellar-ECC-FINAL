@@ -57,6 +57,7 @@ class ChatRepository {
     relayClient.onReady = () async {
       await db.transportOutboxDao.wakeRetries();
       transportOutbox.scheduleFlush();
+      unawaited(_retryPendingGroupKeySyncs());
     };
 
     unawaited(moderationOutbox.start());
@@ -84,6 +85,9 @@ class ChatRepository {
 
   late final ModerationOutboxService moderationOutbox;
   late final OutgoingTransportOutboxService transportOutbox;
+  final Set<String> _groupKeySyncsInFlight = <String>{};
+  final Set<String> _groupHistorySyncsInFlight = <String>{};
+  final Map<String, DateTime> _groupHistorySyncRequestedAt = <String, DateTime>{};
 
   Future<void> dispose() async {
     relayClient.onReady = null;
@@ -268,6 +272,57 @@ class ChatRepository {
   Future<List<Message>> loadMessages(String chatId) async {
     final rows = await db.messageDao.forChat(chatId);
     return _hydrateMessages(rows);
+  }
+
+  /// Backfills locally missing, unexpired messages from the other active
+  /// members whenever a group is opened. Message IDs make repeated syncs safe.
+  Future<void> syncGroupHistory(String groupId) async {
+    final group = await db.chatDao.byId(groupId);
+    if (group == null || group['chat_type'] != 'group') return;
+    final state = await db.chatDao.groupMembershipState(groupId);
+    if (state == null ||
+        (state['active'] as int? ?? 1) != 1 ||
+        !await db.chatDao.isGroupMember(groupId, localNickname)) {
+      return;
+    }
+
+    final normalizedId = groupId.trim().toLowerCase();
+    if (_groupHistorySyncsInFlight.contains(normalizedId)) return;
+    final now = DateTime.now();
+    final previous = _groupHistorySyncRequestedAt[normalizedId];
+    if (previous != null && now.difference(previous) < const Duration(minutes: 2)) {
+      return;
+    }
+    _groupHistorySyncsInFlight.add(normalizedId);
+    _groupHistorySyncRequestedAt[normalizedId] = now;
+    try {
+      final membershipEpoch = state['membership_epoch'] as int? ?? 1;
+      final request = Uint8List.fromList(
+        utf8.encode(
+          'STELLAR_GROUP_HISTORY_REQUEST_V1:'
+          '${jsonEncode({
+            'groupId': groupId,
+            'requestId': _uuid.v4(),
+            'membershipEpoch': membershipEpoch,
+          })}',
+        ),
+      );
+      final members = await db.chatDao.groupMembers(groupId);
+      for (final member in members) {
+        final peer = member['nickname'] as String? ?? '';
+        if (peer.isEmpty || peer.toLowerCase() == localNickname.toLowerCase()) {
+          continue;
+        }
+        try {
+          await _enqueuePairwiseControl(peer, request);
+        } catch (error) {
+          print('GROUP_HISTORY_REQUEST_FAILED: groupId=$groupId peer=$peer error=$error');
+        }
+      }
+      await transportOutbox.flush();
+    } finally {
+      _groupHistorySyncsInFlight.remove(normalizedId);
+    }
   }
 
   static const int chatHistoryPageSize = 60;
@@ -600,6 +655,7 @@ class ChatRepository {
         '${jsonEncode({
           'messageId': messageId,
           'replyToId': replyToId,
+          'ttlSeconds': ttlSeconds,
           'payload': base64Encode(rawPayloadBytes),
         })}',
       );
@@ -825,6 +881,7 @@ class ChatRepository {
         '${jsonEncode({
           'messageId': messageId,
           'replyToId': replyToId,
+          'ttlSeconds': ttlSeconds,
           'payload': base64Encode(rawPayloadBytes),
         })}',
       );
@@ -870,6 +927,7 @@ class ChatRepository {
           'STELLAR_GROUP_MESSAGE_V1:'
           '${jsonEncode({
             'groupId': chatId,
+            'membershipEpoch': membershipState?['membership_epoch'] as int? ?? 1,
             'payload': base64Encode(payloadBytes),
           })}',
         ),
@@ -989,6 +1047,11 @@ class ChatRepository {
       if (groupRow == null || groupRow['chat_type'] != 'group') {
         throw StateError('Unknown group ciphertext target: $groupId');
       }
+      final membership = await db.chatDao.groupMembershipState(groupId);
+      if ((membership?['active'] as int? ?? 1) != 1 ||
+          !await db.chatDao.isGroupMember(groupId, localNickname)) {
+        throw StateError('This device is no longer an active group member');
+      }
 
       final members = await db.chatDao.groupMembers(groupId);
       final senderKeyCiphertext = Uint8List.fromList(
@@ -1027,6 +1090,15 @@ class ChatRepository {
             throw const FormatException(
               'Authenticated group payload fields are invalid',
             );
+          }
+
+          final messageEpoch = innerJson['membershipEpoch'];
+          if (messageEpoch != null) {
+            final membership = await db.chatDao.groupMembershipState(groupId);
+            if (messageEpoch is! int ||
+                (membership?['membership_epoch'] as int? ?? 1) != messageEpoch) {
+              throw StateError('Group membership epoch is out of sync');
+            }
           }
 
           return (
@@ -1371,6 +1443,7 @@ class ChatRepository {
       }
 
       final currentEpoch = state?['membership_epoch'] as int? ?? 1;
+      var newlyAddedMembers = <String>[];
       final storedRosterRows = await db.chatDao.groupMembers(groupId);
       final storedRoster = storedRosterRows
           .map((row) => row['nickname'] as String)
@@ -1415,6 +1488,11 @@ class ChatRepository {
             throw StateError('Group roster must retain its owner');
           }
           effectiveRoster = incomingRoster;
+          newlyAddedMembers = effectiveRoster
+              .where((name) => !storedRoster.any(
+                    (existing) => existing.toLowerCase() == name.toLowerCase(),
+                  ))
+              .toList(growable: false);
           await db.chatDao.saveGroupRoster(
             groupId: groupId,
             ownerNickname: currentOwner,
@@ -1443,6 +1521,13 @@ class ChatRepository {
       if (distribution is! String || distribution.isEmpty) {
         throw const FormatException('Missing group sender key distribution');
       }
+      final incomingTtl = decoded['defaultTtlSec'];
+      if (senderIsOwner && incomingTtl != null) {
+        if (incomingTtl is! int || !TtlPreset.all.contains(incomingTtl)) {
+          throw const FormatException('Invalid group TTL in membership update');
+        }
+        await db.chatDao.updateDefaultTtl(groupId, incomingTtl);
+      }
 
       await groupCrypto.processIncomingDistributionMessage(
         SenderKeyName(groupId, senderAddress),
@@ -1461,6 +1546,18 @@ class ChatRepository {
           memberNicknames: effectiveRoster,
         );
       }
+      if (newlyAddedMembers.isNotEmpty) {
+        unawaited(
+          _sendHistoryToNewGroupMembers(
+            groupId: groupId,
+            groupName: groupName.trim(),
+            membershipEpoch: incomingEpoch,
+            memberNicknames: newlyAddedMembers,
+          ).catchError((Object error) {
+            print('GROUP_HISTORY_SHARE_FAILED: groupId=$groupId error=$error');
+          }),
+        );
+      }
       onChatChanged?.call(groupId);
       print('GROUP_DISTRIBUTION_PROCESSED: groupId=$groupId sender=$authenticatedSender epoch=$incomingEpoch');
       return null;
@@ -1470,6 +1567,78 @@ class ChatRepository {
     // never ordinary chat messages. The sender nickname comes from the
     // authenticated Signal address, not from the receipt payload.
     final receiptText = utf8.decode(plaintextBytes, allowMalformed: true);
+
+    const groupHistoryRequestPrefix = 'STELLAR_GROUP_HISTORY_REQUEST_V1:';
+    if (receiptText.startsWith(groupHistoryRequestPrefix)) {
+      final decoded = jsonDecode(
+        receiptText.substring(groupHistoryRequestPrefix.length),
+      );
+      if (decoded is! Map<String, dynamic> ||
+          decoded['groupId'] is! String ||
+          decoded['requestId'] is! String ||
+          decoded['membershipEpoch'] is! int) {
+        throw const FormatException('Invalid group history request');
+      }
+      final groupId = (decoded['groupId'] as String).trim();
+      final requestId = (decoded['requestId'] as String).trim();
+      final membershipEpoch = decoded['membershipEpoch'] as int;
+      final state = await db.chatDao.groupMembershipState(groupId);
+      if (groupId.isNotEmpty &&
+          requestId.isNotEmpty &&
+          state != null &&
+          (state['active'] as int? ?? 1) == 1 &&
+          (state['membership_epoch'] as int? ?? 1) == membershipEpoch &&
+          await db.chatDao.isGroupMember(groupId, localNickname) &&
+          await db.chatDao.isGroupMember(groupId, senderNickname)) {
+        await _sendGroupHistoryToMember(
+          groupId: groupId,
+          peerName: senderNickname,
+          membershipEpoch: membershipEpoch,
+          requestId: requestId,
+        );
+      }
+      return null;
+    }
+
+    const groupHistoryPagePrefix = 'STELLAR_GROUP_HISTORY_PAGE_V1:';
+    if (receiptText.startsWith(groupHistoryPagePrefix)) {
+      final decoded = jsonDecode(
+        receiptText.substring(groupHistoryPagePrefix.length),
+      );
+      if (decoded is! Map<String, dynamic> ||
+          decoded['groupId'] is! String ||
+          decoded['requestId'] is! String ||
+          decoded['membershipEpoch'] is! int ||
+          decoded['messages'] is! List) {
+        throw const FormatException('Invalid group history page');
+      }
+      await _importGroupHistoryPage(
+        groupId: (decoded['groupId'] as String).trim(),
+        senderNickname: senderNickname,
+        membershipEpoch: decoded['membershipEpoch'] as int,
+        messages: decoded['messages'] as List,
+      );
+      return null;
+    }
+
+    const groupTtlPrefix = 'STELLAR_GROUP_TTL_V1:';
+    if (receiptText.startsWith(groupTtlPrefix)) {
+      final decoded = jsonDecode(receiptText.substring(groupTtlPrefix.length));
+      if (decoded is! Map<String, dynamic> ||
+          decoded['groupId'] != chatId ||
+          decoded['ttlSeconds'] is! int ||
+          !TtlPreset.all.contains(decoded['ttlSeconds'] as int)) {
+        throw const FormatException('Invalid group TTL control');
+      }
+      final group = await db.chatDao.byId(chatId);
+      if (group == null || group['chat_type'] != 'group' ||
+          !await db.chatDao.isGroupMember(chatId, senderNickname)) {
+        throw StateError('Group TTL update is not from a current member');
+      }
+      await db.chatDao.updateDefaultTtl(chatId, decoded['ttlSeconds'] as int);
+      onChatChanged?.call(chatId);
+      return null;
+    }
 
     const readReceiptPrefix = 'STELLAR_READ_V1:';
     if (receiptText.startsWith(readReceiptPrefix)) {
@@ -1664,6 +1833,7 @@ class ChatRepository {
     var applicationPayload = plaintextBytes;
     var messageId = _uuid.v4();
     String? replyToId;
+    int? authenticatedTtlSeconds;
 
     final applicationText = utf8.decode(
       plaintextBytes,
@@ -1692,6 +1862,13 @@ class ChatRepository {
       }
 
       messageId = receivedMessageId;
+      final rawTtlSeconds = decoded['ttlSeconds'];
+      if (rawTtlSeconds != null) {
+        if (rawTtlSeconds is! int || !TtlPreset.all.contains(rawTtlSeconds)) {
+          throw const FormatException('Invalid authenticated TTL');
+        }
+        authenticatedTtlSeconds = rawTtlSeconds;
+      }
       final receivedReplyToId = decoded['replyToId'] as String?;
       if (receivedReplyToId != null &&
           receivedReplyToId.trim().isNotEmpty) {
@@ -1748,7 +1925,10 @@ class ChatRepository {
       );
     }
 
-    final ttl = chatRow['default_ttl_sec'] as int;
+    final localTtl = chatRow['default_ttl_sec'] as int;
+    final ttl = chatRow['chat_type'] == 'group'
+        ? (authenticatedTtlSeconds ?? localTtl)
+        : localTtl;
 
     await db.messageDao.insert(
       messageId: messageId,
@@ -1886,6 +2066,16 @@ class ChatRepository {
       throw StateError('Reaction chat does not exist: $chatId');
     }
 
+    final isGroup = chatRow['chat_type'] == 'group';
+    final groupState = isGroup ? await db.chatDao.groupMembershipState(chatId) : null;
+    if (isGroup &&
+        ((groupState?['active'] as int? ?? 1) != 1 ||
+         !await db.chatDao.isGroupMember(chatId, localNickname) ||
+         (groupState?['local_key_epoch'] as int? ?? 0) <
+             (groupState?['membership_epoch'] as int? ?? 1))) {
+      throw StateError('Group membership or encryption keys are not synchronized');
+    }
+
     // UPSERT means one reaction per sender per message; selecting another
     // emoji replaces the sender's previous reaction.
     await db.reactionDao.add(messageId, localNickname, emoji);
@@ -1905,8 +2095,6 @@ class ChatRepository {
     );
     final createdAt =
         DateTime.now().millisecondsSinceEpoch ~/ 1000;
-
-    final isGroup = chatRow['chat_type'] == 'group';
 
     if (isGroup) {
       final members = await db.chatDao.groupMembers(chatId);
@@ -1936,6 +2124,7 @@ class ChatRepository {
           'STELLAR_GROUP_MESSAGE_V1:'
           '${jsonEncode({
             'groupId': chatId,
+            'membershipEpoch': groupState?['membership_epoch'] as int? ?? 1,
             'payload': base64Encode(controlBytes),
           })}',
         ),
@@ -2059,6 +2248,7 @@ class ChatRepository {
           'STELLAR_GROUP_MESSAGE_V1:'
           '${jsonEncode({
             'groupId': chatId,
+            'membershipEpoch': membershipState?['membership_epoch'] as int? ?? 1,
             'payload': base64Encode(controlBytes),
           })}',
         ),
@@ -2252,7 +2442,278 @@ class ChatRepository {
   }
 
   Future<void> updateChatTtl(String chatId, int ttlSeconds) async {
+    if (!TtlPreset.all.contains(ttlSeconds)) {
+      throw ArgumentError.value(ttlSeconds, 'ttlSeconds', 'Unsupported TTL');
+    }
+    final chat = await db.chatDao.byId(chatId);
+    if (chat == null) throw StateError('Chat does not exist: $chatId');
+    if (chat['chat_type'] == 'group') {
+      final state = await db.chatDao.groupMembershipState(chatId);
+      if ((state?['active'] as int? ?? 1) != 1 ||
+          !await db.chatDao.isGroupMember(chatId, localNickname)) {
+        throw StateError('You are no longer an active member of this group');
+      }
+    }
     await db.chatDao.updateDefaultTtl(chatId, ttlSeconds);
+    if (chat['chat_type'] == 'group') {
+      final control = Uint8List.fromList(
+        utf8.encode(
+          'STELLAR_GROUP_TTL_V1:'
+          '${jsonEncode({'groupId': chatId, 'ttlSeconds': ttlSeconds})}',
+        ),
+      );
+      await _sendAuthenticatedControl(chatId: chatId, controlBytes: control);
+    }
+    onChatChanged?.call(chatId);
+  }
+
+  Future<void> _sendHistoryToNewGroupMembers({
+    required String groupId,
+    required String groupName,
+    required int membershipEpoch,
+    required List<String> memberNicknames,
+  }) async {
+    for (final peer in memberNicknames.where(
+      (name) => name.toLowerCase() != localNickname.toLowerCase(),
+    )) {
+      await _sendGroupHistoryToMember(
+        groupId: groupId,
+        peerName: peer,
+        membershipEpoch: membershipEpoch,
+        requestId: _uuid.v4(),
+      );
+    }
+  }
+
+  Future<void> _sendGroupHistoryToMember({
+    required String groupId,
+    required String peerName,
+    required int membershipEpoch,
+    required String requestId,
+  }) async {
+    const pageSize = 6;
+    final rows = await db.messageDao.forChat(groupId);
+    final history = <Map<String, Object?>>[];
+    for (final row in rows) {
+      final item = <String, Object?>{
+        'messageId': row['message_id'],
+        'senderId': row['sender_id'],
+        'plaintext': row['body_plaintext'] as String? ?? '',
+        'sentAt': row['sent_at'],
+        'expiresAt': row['expires_at'],
+        'replyToId': row['reply_to_id'],
+        'editedAt': row['edited_at'],
+        'editRevision': row['edit_revision'] as int? ?? 0,
+        'isDeleted': (row['is_deleted'] as int? ?? 0) == 1,
+        'reactions': (await db.reactionDao.forMessage(
+          row['message_id'] as String,
+        )).map((reaction) => {
+          'senderId': reaction['sender_id'],
+          'emoji': reaction['emoji'],
+        }).toList(growable: false),
+      };
+      final blobId = row['media_blob_id'] as String?;
+      final viewMode = row['attachment_view_mode'] as String? ?? 'normal';
+      if (blobId != null && viewMode == 'normal') {
+        try {
+          item['attachmentMimeType'] = row['media_mime_type'] as String?;
+          item['attachmentBytes'] = base64Encode(await loadAttachment(blobId));
+        } catch (error) {
+          print('GROUP_HISTORY_ATTACHMENT_OMITTED: messageId=${row['message_id']} error=$error');
+        }
+      }
+      history.add(item);
+    }
+
+    final pageCount = history.isEmpty ? 1 : (history.length + pageSize - 1) ~/ pageSize;
+    for (var pageIndex = 0; pageIndex < pageCount; pageIndex++) {
+      final start = pageIndex * pageSize;
+      final end = (start + pageSize).clamp(0, history.length);
+      final page = Uint8List.fromList(
+        utf8.encode(
+          'STELLAR_GROUP_HISTORY_PAGE_V1:'
+          '${jsonEncode({
+            'groupId': groupId,
+            'requestId': requestId,
+            'membershipEpoch': membershipEpoch,
+            'pageIndex': pageIndex,
+            'pageCount': pageCount,
+            'messages': history.sublist(start, end),
+          })}',
+        ),
+      );
+      await _enqueuePairwiseControl(peerName, page);
+    }
+    await transportOutbox.flush();
+  }
+
+  Future<void> _enqueuePairwiseControl(
+    String peerName,
+    Uint8List plaintext,
+  ) async {
+    final direct = await db.chatDao.directByPeer(peerName);
+    final deviceId = direct?['peer_device_id'] as int? ?? 1;
+    await _ensureDirectSession(peerName: peerName, peerDeviceId: deviceId);
+    final address = SignalProtocolAddress(peerName, deviceId);
+    final encrypted = await sessionManager.encryptForSend(address, plaintext);
+    final token = Uint8List.fromList(
+      utf8.encode(_uuid.v4()).take(16).toList(),
+    );
+    final transportId = _uuid.v4();
+    final envelope = Envelope(
+      deliveryToken: token,
+      recipientRoute: peerName,
+      ciphertext: Uint8List.fromList(encrypted.serialize()),
+    );
+    await db.transportOutboxDao.enqueue(
+      messageId: transportId,
+      transportId: transportId,
+      transportType: 'control',
+      deliveryToken: token,
+      recipientRoute: peerName,
+      envelopeBytes: envelope.encode(),
+      createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    );
+  }
+
+  Future<void> _importGroupHistoryPage({
+    required String groupId,
+    required String senderNickname,
+    required int membershipEpoch,
+    required List messages,
+  }) async {
+    final state = await db.chatDao.groupMembershipState(groupId);
+    if (state == null ||
+        (state['active'] as int? ?? 1) != 1 ||
+        (state['membership_epoch'] as int? ?? 1) != membershipEpoch ||
+        !await db.chatDao.isGroupMember(groupId, localNickname) ||
+        !await db.chatDao.isGroupMember(groupId, senderNickname) ||
+        messages.length > 6) {
+      throw StateError('Group history page is not authorized');
+    }
+
+    for (final raw in messages) {
+      if (raw is! Map<String, dynamic> ||
+          raw['messageId'] is! String ||
+          raw['senderId'] is! String ||
+          raw['plaintext'] is! String ||
+          raw['sentAt'] is! int ||
+          raw['expiresAt'] is! int) {
+        continue;
+      }
+      final messageId = (raw['messageId'] as String).trim();
+      final senderId = (raw['senderId'] as String).trim();
+      final sentAt = raw['sentAt'] as int;
+      final expiresAt = raw['expiresAt'] as int;
+      if (messageId.isEmpty || senderId.isEmpty || expiresAt <=
+          DateTime.now().millisecondsSinceEpoch ~/ 1000 ||
+          await db.messageDao.byId(messageId) != null) {
+        continue;
+      }
+      final replyTo = raw['replyToId'] is String
+          ? (raw['replyToId'] as String).trim()
+          : null;
+      final inserted = await db.messageDao.insertHistoryMessage(
+        messageId: messageId,
+        chatId: groupId,
+        senderId: senderId,
+        plaintext: raw['plaintext'] as String,
+        sentAt: sentAt,
+        expiresAt: expiresAt,
+        replyToId: replyTo == null || replyTo.isEmpty ? null : replyTo,
+        editedAt: raw['editedAt'] is int ? raw['editedAt'] as int : null,
+        editRevision: raw['editRevision'] is int ? raw['editRevision'] as int : 0,
+        isDeleted: raw['isDeleted'] == true,
+      );
+      if (!inserted) continue;
+
+      final encodedAttachment = raw['attachmentBytes'];
+      final mimeType = raw['attachmentMimeType'];
+      if (encodedAttachment is String && mimeType is String && mediaService != null) {
+        try {
+          final bytes = Uint8List.fromList(base64Decode(encodedAttachment));
+          final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+          final ttlSeconds = expiresAt >= 253402300799
+              ? 0
+              : (expiresAt - now).clamp(1, 0x7fffffff);
+          await mediaService!.storeAttachment(
+            rawBytes: bytes,
+            messageId: messageId,
+            mimeType: mimeType,
+            ttlSeconds: ttlSeconds,
+          );
+        } catch (error) {
+          print('GROUP_HISTORY_ATTACHMENT_IMPORT_FAILED: messageId=$messageId error=$error');
+        }
+      }
+
+      final reactions = raw['reactions'];
+      if (reactions is List) {
+        for (final reaction in reactions) {
+          if (reaction is Map<String, dynamic> &&
+              reaction['senderId'] is String && reaction['emoji'] is String) {
+            await db.reactionDao.add(
+              messageId,
+              reaction['senderId'] as String,
+              reaction['emoji'] as String,
+            );
+          }
+        }
+      }
+    }
+    onChatChanged?.call(groupId);
+  }
+
+  Future<void> _retryPendingGroupKeySyncs() async {
+    try {
+      for (final chat in await db.chatDao.all()) {
+        if (chat['chat_type'] != 'group') continue;
+        final groupId = chat['chat_id'] as String;
+        final state = await db.chatDao.groupMembershipState(groupId);
+        if (state == null || (state['active'] as int? ?? 1) != 1) continue;
+        final localEpoch = state['local_key_epoch'] as int? ?? 0;
+        final membershipEpoch = state['membership_epoch'] as int? ?? 1;
+        if (localEpoch < membershipEpoch) {
+          try {
+            await retryGroupKeySync(groupId);
+          } catch (error) {
+            print('GROUP_KEY_SYNC_RETRY_FAILED: groupId=$groupId error=$error');
+          }
+        }
+      }
+    } catch (error) {
+      print('GROUP_KEY_SYNC_SCAN_FAILED: $error');
+    }
+  }
+
+  Future<void> retryGroupKeySync(String groupId) async {
+    if (!_groupKeySyncsInFlight.add(groupId)) return;
+    try {
+      final group = await db.chatDao.byId(groupId);
+      final state = await db.chatDao.groupMembershipState(groupId);
+      if (group == null || group['chat_type'] != 'group' || state == null ||
+          (state['active'] as int? ?? 1) != 1 ||
+          !await db.chatDao.isGroupMember(groupId, localNickname)) {
+        throw StateError('Only an active group member can retry key sync');
+      }
+      final epoch = state['membership_epoch'] as int? ?? 1;
+      final localEpoch = state['local_key_epoch'] as int? ?? 0;
+      if (localEpoch >= epoch) return;
+      final owner = state['owner_nickname'] as String;
+      final members = (await db.chatDao.groupMembers(groupId))
+          .map((row) => row['nickname'] as String)
+          .toList(growable: false);
+      await _rotateAndPublishGroupKey(
+        groupId: groupId,
+        groupName: group['display_name'] as String? ?? groupId,
+        ownerNickname: owner,
+        membershipEpoch: epoch,
+        memberNicknames: members,
+      );
+      onChatChanged?.call(groupId);
+    } finally {
+      _groupKeySyncsInFlight.remove(groupId);
+    }
   }
 
   /// Sends a Sender Key distribution message individually over Signal.
@@ -2284,6 +2745,7 @@ class ChatRepository {
           'senderDeviceId': 1,
           'ownerNickname': ownerNickname,
           'membershipEpoch': membershipEpoch,
+          'defaultTtlSec': (await db.chatDao.byId(groupId))?['default_ttl_sec'] as int? ?? 3600,
           'members': memberNicknames,
           'removed': removed,
           if (distributionBytes != null)
@@ -2408,6 +2870,20 @@ class ChatRepository {
     }
 
     final roster = <String>[localNickname, ...remoteMembers];
+    final desiredMembers = roster.map((value) => value.trim().toLowerCase()).toSet();
+    for (final existing in await db.chatDao.all()) {
+      if (existing['chat_type'] != 'group' ||
+          (existing['display_name'] as String).trim().toLowerCase() != name.toLowerCase()) {
+        continue;
+      }
+      final existingMembers = (await db.chatDao.groupMembers(existing['chat_id'] as String))
+          .map((row) => (row['nickname'] as String).trim().toLowerCase())
+          .toSet();
+      if (existingMembers.length == desiredMembers.length &&
+          existingMembers.containsAll(desiredMembers)) {
+        throw StateError('A group with this name and members already exists');
+      }
+    }
     await db.chatDao.insert(
       chatId: chatId,
       chatType: 'group',
@@ -2494,6 +2970,11 @@ class ChatRepository {
     }
 
     final roster = current.values.toList(growable: false);
+    final addedMembers = roster
+        .where((name) => !currentRows.any((row) =>
+              (row['nickname'] as String).toLowerCase() == name.toLowerCase(),
+            ))
+        .toList(growable: false);
     final previousEpoch = state?['membership_epoch'] as int? ?? 1;
     final epoch = roster.length == currentRows.length
         ? previousEpoch
@@ -2516,6 +2997,14 @@ class ChatRepository {
       membershipEpoch: epoch,
       memberNicknames: roster,
     );
+    if (addedMembers.isNotEmpty) {
+      await _sendHistoryToNewGroupMembers(
+        groupId: groupId,
+        groupName: groupName,
+        membershipEpoch: epoch,
+        memberNicknames: addedMembers,
+      );
+    }
     onChatChanged?.call(groupId);
   }
 
