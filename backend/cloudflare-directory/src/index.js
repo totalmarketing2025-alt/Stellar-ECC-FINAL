@@ -544,10 +544,13 @@ async function handleGuardCaseAction(storage, fields, action, caseId = "", env =
           if ((await verifyGuardAudit(txn, active)).state === "corrupt") {
             return { error: "Guard audit integrity violation", httpStatus: 409 };
           }
-          const autoRevoked = env.GUARD_THEFT_AUTO_APPROVAL === "true" &&
-            active.reason === "theft" &&
+          if (env.GUARD_THEFT_AUTO_APPROVAL === "true" &&
+              active.reason === "theft") {
             await autoApproveGuardTheftCase(txn, active, now);
-          if (!autoRevoked) await txn.put(idempotencyIndex, activeId);
+          }
+          // Bind retries to the original case even when automatic revocation
+          // completed before the requester received the response.
+          await txn.put(idempotencyIndex, activeId);
           return guardCaseSubmissionResult(active);
         }
       }
