@@ -19,6 +19,7 @@ class _NewGroupScreenState extends ConsumerState<NewGroupScreen> {
   final _nameController = TextEditingController();
   final _members = <String>{};
   bool _creating = false;
+  String? _pendingGroupId;
 
   @override
   void dispose() {
@@ -124,7 +125,7 @@ class _NewGroupScreenState extends ConsumerState<NewGroupScreen> {
   Future<void> _createGroup() async {
     if (!_canCreate) return;
     setState(() => _creating = true);
-    final chatId = 'group_${const Uuid().v4()}';
+    final chatId = _pendingGroupId ??= 'group_${const Uuid().v4()}';
     try {
       final repo = ref.read(chatRepositoryProvider);
       await repo.createGroupChat(
