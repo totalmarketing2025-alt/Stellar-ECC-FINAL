@@ -184,10 +184,7 @@ class _GroupMemberPickerSheetState
                               Navigator.of(context).pop(nicknames);
                             },
                       child: Text(
-                        stellarText(context, 'Add') +
-                            ' (' +
-                            _selected.length.toString() +
-                            ')',
+                        "${stellarText(context, 'Add')} (${_selected.length})",
                       ),
                     ),
                   ),
