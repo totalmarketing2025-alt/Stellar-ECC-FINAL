@@ -2,40 +2,42 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/stellar_theme.dart';
-import '../../../l10n/stellar_translations.dart';
 import '../../../domain/models/contact.dart';
+import '../../../domain/models/chat.dart';
+import '../../../l10n/stellar_translations.dart';
+import '../../state/app_providers.dart';
 import '../../widgets/stellar_avatar.dart';
 import '../../widgets/ttl_picker_sheet.dart';
-import '../../../domain/models/chat.dart';
+import 'group_member_picker_sheet.dart';
 
-class GroupManagementScreen extends ConsumerStatefulWidget {
+class GroupManagementScreen extends ConsumerWidget {
   const GroupManagementScreen({super.key, required this.chatId});
   final String chatId;
 
   @override
-  ConsumerState<GroupManagementScreen> createState() => _GroupManagementScreenState();
-}
+  Widget build(BuildContext context, WidgetRef ref) {
+    final membersAsync = ref.watch(groupMembersProvider(chatId));
+    final stateAsync = ref.watch(groupMembershipStateProvider(chatId));
+    final localNickname =
+        ref.watch(localNicknameProvider)?.trim().toLowerCase() ?? '';
 
-class _GroupManagementScreenState extends ConsumerState<GroupManagementScreen> {
-  // Membership is loaded via a group repository (Module 7) — represented
-  // here with local state for the UI, since the crypto side (Sender Key
-  // rotation on membership change, Phase 3 §4) is what actually needs to
-  // run when these mutate, not just the UI list.
-  final List<GroupMember> _members = [];
-
-  @override
-  Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(stellarText(context, "Group Settings"))),
+      appBar: AppBar(title: Text(stellarText(context, 'Group Settings'))),
       body: ListView(
         children: [
           ListTile(
-            leading: const Icon(Icons.timer_outlined, color: StellarColors.accentPurple),
-            title: Text(stellarText(context, "Default disappearing timer")),
+            leading: const Icon(
+              Icons.timer_outlined,
+              color: StellarColors.accentPurple,
+            ),
+            title: Text(stellarText(context, 'Default disappearing timer')),
             onTap: () => showModalBottomSheet<int>(
               context: context,
               backgroundColor: StellarColors.bgElevated,
-              builder: (_) => TtlPickerSheet(current: TtlPreset.oneHour, title: stellarText(context, "Default disappearing timer")),
+              builder: (_) => TtlPickerSheet(
+                current: TtlPreset.oneHour,
+                title: stellarText(context, 'Default disappearing timer'),
+              ),
             ),
           ),
           const Divider(color: StellarColors.bgElevated),
@@ -44,53 +46,240 @@ class _GroupManagementScreenState extends ConsumerState<GroupManagementScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(stellarText(context, "Members"), style: TextStyle(color: StellarColors.textSecondary, fontSize: 12)),
-                TextButton.icon(
-                  onPressed: _addMember,
-                  icon: const Icon(Icons.person_add_alt_1, size: 16, color: StellarColors.accentBlue),
-                  label: Text(stellarText(context, "Add"), style: TextStyle(color: StellarColors.accentBlue)),
+                Text(
+                  stellarText(context, 'Members'),
+                  style: const TextStyle(
+                    color: StellarColors.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+                membersAsync.when(
+                  loading: () => const SizedBox.shrink(),
+                  error: (error, _) => const SizedBox.shrink(),
+                  data: (members) => stateAsync.when(
+                    loading: () => const SizedBox.shrink(),
+                    error: (error, _) => const SizedBox.shrink(),
+                    data: (state) {
+                      final ownerNames = state?['owner_nickname'] is String
+                          ? <String>[state!['owner_nickname'] as String]
+                          : members
+                              .where((member) => member.role == GroupRole.owner)
+                              .map((member) => member.nickname)
+                              .toList(growable: false);
+                      final owner = ownerNames.isEmpty ? '' : ownerNames.first;
+                      final active = (state?['active'] as int? ?? 1) == 1;
+                      final canManage = active &&
+                          owner.trim().toLowerCase() == localNickname;
+                      if (!canManage) return const SizedBox.shrink();
+                      return TextButton.icon(
+                        onPressed: () => _addMembers(context, ref, members),
+                        icon: const Icon(
+                          Icons.person_add_alt_1,
+                          size: 16,
+                          color: StellarColors.accentBlue,
+                        ),
+                        label: Text(
+                          stellarText(context, 'Add'),
+                          style: const TextStyle(
+                            color: StellarColors.accentBlue,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ],
             ),
           ),
-          if (_members.isEmpty)
-            Padding(
+          membersAsync.when(
+            loading: () => const Padding(
               padding: EdgeInsets.all(24),
-              child: Text(stellarText(context, "No other members yet"), style: TextStyle(color: StellarColors.textSecondary)),
+              child: Center(child: CircularProgressIndicator()),
             ),
-          ..._members.map((member) => ListTile(
-                leading: StellarAvatar(seed: member.nickname, label: member.nickname, size: 40),
-                title: Text(member.nickname),
-                subtitle: Text(member.role.name),
-                trailing: member.role != GroupRole.owner
-                    ? IconButton(
-                        icon: const Icon(Icons.remove_circle_outline, color: StellarColors.danger),
-                        onPressed: () => _removeMember(member),
+            error: (error, _) => Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                "${stellarText(context, 'Could not load group members')}: $error",
+                style: const TextStyle(color: StellarColors.danger),
+              ),
+            ),
+            data: (members) => stateAsync.when(
+              loading: () => const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: CircularProgressIndicator()),
+              ),
+              error: (error, _) => Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  "${stellarText(context, 'Could not load group members')}: $error",
+                  style: const TextStyle(color: StellarColors.danger),
+                ),
+              ),
+              data: (state) {
+                final ownerNames = state?['owner_nickname'] is String
+                    ? <String>[state!['owner_nickname'] as String]
+                    : members
+                        .where((member) => member.role == GroupRole.owner)
+                        .map((member) => member.nickname)
+                        .toList(growable: false);
+                final owner = ownerNames.isEmpty ? '' : ownerNames.first;
+                final active = (state?['active'] as int? ?? 1) == 1;
+                if (!active) {
+                  return Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      stellarText(context, 'You are no longer a group member'),
+                      style: const TextStyle(color: StellarColors.textSecondary),
+                    ),
+                  );
+                }
+                if (members.isEmpty) {
+                  return Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      stellarText(context, 'No other members yet'),
+                      style: const TextStyle(color: StellarColors.textSecondary),
+                    ),
+                  );
+                }
+                final canManage =
+                    owner.trim().toLowerCase() == localNickname;
+                return Column(
+                  children: members
+                      .map(
+                        (member) => ListTile(
+                          leading: StellarAvatar(
+                            seed: member.nickname,
+                            label: member.nickname,
+                            size: 40,
+                          ),
+                          title: Text(member.nickname),
+                          subtitle: Text(
+                            stellarText(
+                              context,
+                              member.role == GroupRole.owner
+                                  ? 'Owner'
+                                  : 'Member',
+                            ),
+                          ),
+                          trailing: canManage &&
+                                  member.role != GroupRole.owner
+                              ? IconButton(
+                                  tooltip: stellarText(context, 'Remove member'),
+                                  icon: const Icon(
+                                    Icons.remove_circle_outline,
+                                    color: StellarColors.danger,
+                                  ),
+                                  onPressed: () => _removeMember(
+                                    context,
+                                    ref,
+                                    member,
+                                  ),
+                                )
+                              : null,
+                        ),
                       )
-                    : null,
-              )),
+                      .toList(growable: false),
+                );
+              },
+            ),
+          ),
           const Divider(color: StellarColors.bgElevated),
           ListTile(
-            leading: const Icon(Icons.exit_to_app, color: StellarColors.danger),
-            title: Text(stellarText(context, "Leave group"), style: TextStyle(color: StellarColors.danger)),
-            onTap: () {},
+            leading: const Icon(
+              Icons.info_outline,
+              color: StellarColors.textSecondary,
+            ),
+            title: Text(stellarText(context, 'Group member changes are encrypted')),
           ),
         ],
       ),
     );
   }
 
-  void _addMember() {
-    setState(() {
-      // Adding here triggers a Sender Key rotation + redistribution to all
-      // members in the real flow (Module 7's GroupRepository), not shown
-      // as UI-only state.
-    });
+  Future<void> _addMembers(
+    BuildContext context,
+    WidgetRef ref,
+    List<GroupMember> currentMembers,
+  ) async {
+    final selected = await GroupMemberPickerSheet.show(
+      context,
+      excludedNicknames: currentMembers
+          .map((member) => member.nickname)
+          .toSet(),
+    );
+    if (selected == null || selected.isEmpty || !context.mounted) return;
+
+    try {
+      await ref.read(chatRepositoryProvider).addGroupMembers(
+            groupId: chatId,
+            memberNicknames: selected,
+          );
+      ref.invalidate(groupMembersProvider(chatId));
+      ref.invalidate(groupMembershipStateProvider(chatId));
+      ref.invalidate(chatListProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarText(context, 'Group members updated'))),
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              "${stellarText(context, 'Could not add group members')}: $error",
+            ),
+          ),
+        );
+      }
+    }
   }
 
-  void _removeMember(GroupMember member) {
-    setState(() => _members.remove(member));
-    // Same rotation requirement applies on removal — the removed member
-    // must lose access to the (still-live, unexpired) sender key chain.
+  Future<void> _removeMember(
+    BuildContext context,
+    WidgetRef ref,
+    GroupMember member,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(stellarText(dialogContext, 'Remove member?')),
+        content: Text(
+          stellarText(dialogContext, 'This member will lose access to new group messages.'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(stellarText(dialogContext, 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(stellarText(dialogContext, 'Remove')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    try {
+      await ref.read(chatRepositoryProvider).removeGroupMember(
+            groupId: chatId,
+            nickname: member.nickname,
+          );
+      ref.invalidate(groupMembersProvider(chatId));
+      ref.invalidate(groupMembershipStateProvider(chatId));
+      ref.invalidate(chatListProvider);
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              "${stellarText(context, 'Could not remove group member')}: $error",
+            ),
+          ),
+        );
+      }
+    }
   }
 }

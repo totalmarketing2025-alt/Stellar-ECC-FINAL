@@ -782,6 +782,16 @@ class ChatRepository {
       throw StateError('Group chat not found: $chatId');
     }
 
+    final membershipState = await db.chatDao.groupMembershipState(chatId);
+    if ((membershipState?['active'] as int? ?? 1) != 1 ||
+        !await db.chatDao.isGroupMember(chatId, localNickname)) {
+      throw StateError('You are no longer an active member of this group');
+    }
+    if (membershipState != null &&
+        (membershipState['local_key_epoch'] as int? ?? 0) <
+            (membershipState['membership_epoch'] as int? ?? 1)) {
+      throw StateError('Group encryption keys are still synchronizing');
+    }
     final members = await db.chatDao.groupMembers(chatId);
     final seen = <String>{};
     final remoteMembers = <String>[];
@@ -1241,166 +1251,219 @@ class ChatRepository {
     final senderAddress = decrypted.senderAddress;
     final plaintextBytes = decrypted.plaintextBytes;
 
-    // Group Sender Key distributions arrive inside an authenticated
-    // pairwise Signal message. Never treat them as ordinary chat text.
+    // Sender Key distributions are encrypted inside the authenticated
+    // pairwise Signal session. Roster changes are accepted only from the
+    // authenticated group owner and are versioned to reject stale updates.
     const groupDistributionPrefix = 'STELLAR_GROUP_DISTRIBUTION_V1:';
+    final decodedPayload = utf8.decode(plaintextBytes, allowMalformed: true);
+    if (decodedPayload.startsWith(groupDistributionPrefix)) {
+      final decoded = jsonDecode(
+        decodedPayload.substring(groupDistributionPrefix.length),
+      );
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Invalid group distribution payload');
+      }
+      final groupId = decoded['groupId'];
+      final groupName = decoded['groupName'];
+      final distribution = decoded['distribution'];
+      if (groupId is! String || groupId.trim().isEmpty ||
+          groupName is! String || groupName.trim().isEmpty) {
+        throw const FormatException('Missing group distribution fields');
+      }
 
-    if (plaintextBytes.length >= groupDistributionPrefix.length) {
-      final decodedPayload = utf8.decode(plaintextBytes, allowMalformed: true);
+      final authenticatedSender = senderAddress.getName().trim();
+      final groupRow = await db.chatDao.byId(groupId);
+      if (groupRow != null && groupRow['chat_type'] != 'group') {
+        throw StateError('Group ID conflicts with an existing non-group chat: $groupId');
+      }
+      final isNewGroup = groupRow == null;
+      if (isNewGroup && distribution is! String) {
+        throw const FormatException('Initial group invite must include a sender key');
+      }
 
-      if (decodedPayload.startsWith(groupDistributionPrefix)) {
-        final rawJson = decodedPayload.substring(
-          groupDistributionPrefix.length,
+      final membersValue = decoded['members'];
+      List<String>? incomingRoster;
+      if (membersValue != null) {
+        if (membersValue is! List ||
+            membersValue.any((value) => value is! String || value.trim().isEmpty)) {
+          throw const FormatException('Invalid group member roster');
+        }
+        final unique = <String, String>{};
+        for (final value in membersValue.cast<String>()) {
+          unique.putIfAbsent(value.trim().toLowerCase(), () => value.trim());
+        }
+        incomingRoster = unique.values.toList(growable: false);
+      }
+      final declaredOwner = decoded['ownerNickname'];
+      final incomingEpochValue = decoded['membershipEpoch'];
+      final incomingEpoch = incomingEpochValue is int ? incomingEpochValue : 1;
+      final removed = decoded['removed'] == true;
+
+      if (isNewGroup) {
+        await db.chatDao.insert(
+          chatId: groupId,
+          chatType: 'group',
+          displayName: groupName.trim(),
+          defaultTtlSec: 3600,
         );
-        final decoded = jsonDecode(rawJson);
+      }
 
-        if (decoded is! Map<String, dynamic>) {
-          throw const FormatException(
-            'Invalid group distribution payload',
-          );
+      var membersBefore = await db.chatDao.groupMembers(groupId);
+      var state = await db.chatDao.groupMembershipState(groupId);
+      String currentOwner;
+      if (state != null) {
+        currentOwner = (state['owner_nickname'] as String).trim();
+      } else {
+        final ownerRows = membersBefore.where((row) => row['role'] == 'owner');
+        currentOwner = ownerRows.isNotEmpty
+            ? (ownerRows.first['nickname'] as String).trim()
+            : authenticatedSender;
+        if (membersBefore.isEmpty && !isNewGroup) {
+          membersBefore = <Map<String, Object?>>[
+            {'nickname': authenticatedSender, 'role': 'owner'},
+            {'nickname': localNickname, 'role': 'member'},
+          ];
         }
-
-        final groupId = decoded['groupId'];
-        final groupName = decoded['groupName'];
-        final distribution = decoded['distribution'];
-
-        if (groupId is! String ||
-            groupId.trim().isEmpty ||
-            groupName is! String ||
-            groupName.trim().isEmpty ||
-            distribution is! String ||
-            distribution.isEmpty) {
-          throw const FormatException(
-            'Missing group distribution fields',
+        if (!isNewGroup && membersBefore.isNotEmpty) {
+          await db.chatDao.saveGroupRoster(
+            groupId: groupId,
+            ownerNickname: currentOwner,
+            membershipEpoch: 1,
+            members: membersBefore
+                .map((row) => row['nickname'] as String)
+                .toList(growable: false),
+            localKeyEpoch: 0,
           );
+          state = await db.chatDao.groupMembershipState(groupId);
         }
+      }
 
-        // The pairwise Signal session is the source of sender identity.
-        // Do not trust senderNickname or senderDeviceId in the JSON.
-        final authenticatedSender = senderAddress.getName();
-        final senderKeyName = SenderKeyName(
-          groupId,
-          senderAddress,
+      final ownerForInvite = declaredOwner is String && declaredOwner.trim().isNotEmpty
+          ? declaredOwner.trim()
+          : authenticatedSender;
+      if (isNewGroup) {
+        if (ownerForInvite.toLowerCase() != authenticatedSender.toLowerCase()) {
+          throw StateError('Only the authenticated sender can create a group invite');
+        }
+        final roster = incomingRoster ??
+            <String>[authenticatedSender, localNickname];
+        if (!roster.any((name) => name.toLowerCase() == authenticatedSender.toLowerCase()) ||
+            !roster.any((name) => name.toLowerCase() == localNickname.toLowerCase())) {
+          throw StateError('Initial group roster must include the owner and invitee');
+        }
+        await db.chatDao.saveGroupRoster(
+          groupId: groupId,
+          ownerNickname: authenticatedSender,
+          membershipEpoch: incomingEpoch < 1 ? 1 : incomingEpoch,
+          members: roster,
+          localKeyEpoch: 0,
         );
+        state = await db.chatDao.groupMembershipState(groupId);
+        currentOwner = authenticatedSender;
+      } else if (state == null) {
+        // Legacy groups bootstrap their owner from the stored owner role.
+        currentOwner = currentOwner.isEmpty ? authenticatedSender : currentOwner;
+      }
 
-        await groupCrypto.processIncomingDistributionMessage(
-          senderKeyName,
-          Uint8List.fromList(base64Decode(distribution)),
-        );
+      if (declaredOwner is String &&
+          declaredOwner.trim().toLowerCase() != currentOwner.toLowerCase()) {
+        throw StateError('Group owner identity cannot be changed by a roster update');
+      }
 
-        var groupRow = await db.chatDao.byId(groupId);
+      final currentEpoch = state?['membership_epoch'] as int? ?? 1;
+      final storedRosterRows = await db.chatDao.groupMembers(groupId);
+      final storedRoster = storedRosterRows
+          .map((row) => row['nickname'] as String)
+          .toList(growable: false);
+      final senderIsOwner =
+          authenticatedSender.toLowerCase() == currentOwner.toLowerCase();
 
-        if (groupRow != null && groupRow['chat_type'] != 'group') {
-          throw StateError(
-            'Group ID conflicts with an existing non-group chat: $groupId',
-          );
-        }
-
-        final createdFromDistribution = groupRow == null;
-
-        if (groupRow == null) {
-          await db.chatDao.insert(
-            chatId: groupId,
-            chatType: 'group',
-            displayName: groupName.trim(),
-            defaultTtlSec: 3600,
-          );
-          groupRow = await db.chatDao.byId(groupId);
-        }
-
-        final membersBefore = await db.chatDao.groupMembers(groupId);
-        final senderWasKnown = membersBefore.any((member) {
-          final nickname = member['nickname'];
-          return nickname is String &&
-              nickname.trim().toLowerCase() ==
-                  authenticatedSender.trim().toLowerCase();
-        });
-
-        final localSenderKeyRecord = await db.senderKeyDao.get(
-          groupId,
-          localNickname,
-          1,
-        );
-
-        final localMemberWasKnown = membersBefore.any((member) {
-          final nickname = member['nickname'];
-          return nickname is String &&
-              nickname.trim().toLowerCase() ==
-                  localNickname.trim().toLowerCase();
-        });
-
-        // Do not overwrite an existing member's role.
-        if (!localMemberWasKnown) {
-          await db.chatDao.addGroupMember(
-            groupId,
-            localNickname,
-            role: 'member',
-          );
-        }
-
-        // Only add the sender if not already present, preserving any
-        // previously assigned owner role.
-        if (!senderWasKnown) {
-          await db.chatDao.addGroupMember(
-            groupId,
-            authenticatedSender,
-            role: createdFromDistribution ? 'owner' : 'member',
-          );
-        }
-
-        final shouldPublishLocalKey =
-            localSenderKeyRecord == null || !senderWasKnown;
-
-        if (shouldPublishLocalKey) {
-          final localSenderKeyName = SenderKeyName(
-            groupId,
-            SignalProtocolAddress(localNickname, 1),
-          );
-
-          final localDistributionBytes =
-              await groupCrypto.createOrRotateSenderKey(
-            localSenderKeyName,
-          );
-
-          final currentMembers = await db.chatDao.groupMembers(groupId);
-          final publishedTo = <String>{};
-
-          for (final member in currentMembers) {
-            final value = member['nickname'];
-            if (value is! String || value.trim().isEmpty) continue;
-
-            final peerName = value.trim();
-            final normalizedPeer = peerName.toLowerCase();
-
-            if (normalizedPeer == localNickname.trim().toLowerCase()) {
-              continue;
-            }
-            if (!publishedTo.add(normalizedPeer)) continue;
-
-            try {
-              await _sendGroupDistributionToMember(
-                groupId: groupId,
-                groupName: groupName.trim(),
-                peerName: peerName,
-                distributionBytes: localDistributionBytes,
-              );
-            } catch (error) {
-              print(
-                'GROUP_KEY_DISTRIBUTION_SEND_FAILED: '
-                'groupId=$groupId peer=$peerName error=$error',
-              );
-            }
-          }
-        }
-
-        print(
-          'GROUP_DISTRIBUTION_PROCESSED: '
-          'groupId=$groupId sender=$authenticatedSender '
-          'senderWasKnown=$senderWasKnown '
-          'publishedLocalKey=$shouldPublishLocalKey',
-        );
+      if (incomingEpoch < currentEpoch) {
+        print('GROUP_DISTRIBUTION_STALE: groupId=$groupId epoch=$incomingEpoch current=$currentEpoch');
         return null;
       }
+
+      if (removed) {
+        if (!senderIsOwner || incomingRoster == null ||
+            incomingEpoch <= currentEpoch ||
+            incomingRoster.any((name) => name.toLowerCase() == localNickname.toLowerCase())) {
+          throw StateError('Invalid or unauthenticated group removal notice');
+        }
+        await db.chatDao.saveGroupRoster(
+          groupId: groupId,
+          ownerNickname: currentOwner,
+          membershipEpoch: incomingEpoch,
+          members: incomingRoster,
+          active: false,
+        );
+        onChatChanged?.call(groupId);
+        print('GROUP_MEMBER_REMOVED: groupId=$groupId epoch=$incomingEpoch');
+        return null;
+      }
+
+      var effectiveRoster = storedRoster;
+      if (incomingRoster != null) {
+        final sameRoster = incomingRoster.length == storedRoster.length &&
+            incomingRoster.every((name) => storedRoster.any(
+              (existing) => existing.toLowerCase() == name.toLowerCase(),
+            ));
+        if (incomingEpoch > currentEpoch) {
+          if (!senderIsOwner) {
+            throw StateError('Only the group owner can change group membership');
+          }
+          if (!incomingRoster.any((name) => name.toLowerCase() == currentOwner.toLowerCase())) {
+            throw StateError('Group roster must retain its owner');
+          }
+          effectiveRoster = incomingRoster;
+          await db.chatDao.saveGroupRoster(
+            groupId: groupId,
+            ownerNickname: currentOwner,
+            membershipEpoch: incomingEpoch,
+            members: effectiveRoster,
+            active: effectiveRoster.any(
+              (name) => name.toLowerCase() == localNickname.toLowerCase(),
+            ),
+          );
+          state = await db.chatDao.groupMembershipState(groupId);
+        } else if (!sameRoster) {
+          throw StateError('Roster changed without increasing its membership epoch');
+        }
+      }
+
+      if (!effectiveRoster.any((name) => name.toLowerCase() == authenticatedSender.toLowerCase())) {
+        throw StateError('Sender is not a member of this group');
+      }
+      final localIsMember = effectiveRoster.any(
+        (name) => name.toLowerCase() == localNickname.toLowerCase(),
+      );
+      if (!localIsMember || (state?['active'] as int? ?? 1) != 1) {
+        onChatChanged?.call(groupId);
+        return null;
+      }
+      if (distribution is! String || distribution.isEmpty) {
+        throw const FormatException('Missing group sender key distribution');
+      }
+
+      await groupCrypto.processIncomingDistributionMessage(
+        SenderKeyName(groupId, senderAddress),
+        Uint8List.fromList(base64Decode(distribution)),
+      );
+
+      final currentLocalKeyEpoch =
+          state?['local_key_epoch'] as int? ?? 0;
+      if (currentLocalKeyEpoch < incomingEpoch &&
+          localNickname.toLowerCase() != currentOwner.toLowerCase()) {
+        await _rotateAndPublishGroupKey(
+          groupId: groupId,
+          groupName: groupName.trim(),
+          ownerNickname: currentOwner,
+          membershipEpoch: incomingEpoch,
+          memberNicknames: effectiveRoster,
+        );
+      }
+      onChatChanged?.call(groupId);
+      print('GROUP_DISTRIBUTION_PROCESSED: groupId=$groupId sender=$authenticatedSender epoch=$incomingEpoch');
+      return null;
     }
 
     // Signal-encrypted delivery/read receipts are control messages,
@@ -1967,6 +2030,16 @@ class ChatRepository {
     final routes = <({String nickname, int deviceId})>[];
 
     if (chat['chat_type'] == 'group') {
+      final membershipState = await db.chatDao.groupMembershipState(chatId);
+      if ((membershipState?['active'] as int? ?? 1) != 1 ||
+          !await db.chatDao.isGroupMember(chatId, localNickname)) {
+        throw StateError('You are no longer an active member of this group');
+      }
+      if (membershipState != null &&
+          (membershipState['local_key_epoch'] as int? ?? 0) <
+              (membershipState['membership_epoch'] as int? ?? 1)) {
+        throw StateError('Group encryption keys are still synchronizing');
+      }
       final seen = <String>{};
       for (final member in await db.chatDao.groupMembers(chatId)) {
         final nickname = member['nickname'];
@@ -2188,10 +2261,14 @@ class ChatRepository {
     required String groupId,
     required String groupName,
     required String peerName,
-    required Uint8List distributionBytes,
+    required List<String> memberNicknames,
+    required String ownerNickname,
+    required int membershipEpoch,
+    Uint8List? distributionBytes,
+    bool removed = false,
   }) async {
-    final peerDeviceId = 1;
-
+    final directChat = await db.chatDao.directByPeer(peerName);
+    final peerDeviceId = directChat?['peer_device_id'] as int? ?? 1;
     await _ensureDirectSession(
       peerName: peerName,
       peerDeviceId: peerDeviceId,
@@ -2205,41 +2282,89 @@ class ChatRepository {
           'groupName': groupName,
           'senderNickname': localNickname,
           'senderDeviceId': 1,
-          'distribution': base64Encode(distributionBytes),
+          'ownerNickname': ownerNickname,
+          'membershipEpoch': membershipEpoch,
+          'members': memberNicknames,
+          'removed': removed,
+          if (distributionBytes != null)
+            'distribution': base64Encode(distributionBytes),
         })}',
       ),
     );
 
     final address = SignalProtocolAddress(peerName, peerDeviceId);
     final encrypted = await sessionManager.encryptForSend(address, payload);
-
     final token = Uint8List.fromList(
       utf8.encode(_uuid.v4()).take(16).toList(),
     );
-
     final envelope = Envelope(
       deliveryToken: token,
       recipientRoute: peerName,
       ciphertext: Uint8List.fromList(encrypted.serialize()),
     );
-
-    final encodedEnvelope = envelope.encode();
     final transportId = _uuid.v4();
-
-    // No message row exists for a Sender Key distribution. Use a unique
-    // synthetic reference; the callback branches on transport_type before
-    // trying to load a message.
     await db.transportOutboxDao.enqueue(
       messageId: 'group-distribution:$groupId:$transportId',
       transportId: transportId,
       transportType: 'group_distribution',
       deliveryToken: token,
       recipientRoute: peerName,
-      envelopeBytes: encodedEnvelope,
+      envelopeBytes: envelope.encode(),
       createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
-
     await transportOutbox.flush();
+  }
+
+  Future<void> _rotateAndPublishGroupKey({
+    required String groupId,
+    required String groupName,
+    required String ownerNickname,
+    required int membershipEpoch,
+    required List<String> memberNicknames,
+    String? removedNickname,
+  }) async {
+    final distribution = await groupCrypto.createOrRotateSenderKey(
+      SenderKeyName(groupId, SignalProtocolAddress(localNickname, 1)),
+    );
+    Object? firstError;
+    for (final peer in memberNicknames.where(
+      (name) => name.toLowerCase() != localNickname.toLowerCase(),
+    )) {
+      try {
+        await _sendGroupDistributionToMember(
+          groupId: groupId,
+          groupName: groupName,
+          peerName: peer,
+          memberNicknames: memberNicknames,
+          ownerNickname: ownerNickname,
+          membershipEpoch: membershipEpoch,
+          distributionBytes: distribution,
+        );
+      } catch (error) {
+        firstError ??= error;
+        print('GROUP_ROSTER_UPDATE_FAILED: groupId=$groupId peer=$peer error=$error');
+      }
+    }
+    if (removedNickname != null) {
+      try {
+        await _sendGroupDistributionToMember(
+          groupId: groupId,
+          groupName: groupName,
+          peerName: removedNickname,
+          memberNicknames: memberNicknames,
+          ownerNickname: ownerNickname,
+          membershipEpoch: membershipEpoch,
+          removed: true,
+        );
+      } catch (error) {
+        firstError ??= error;
+        print('GROUP_REMOVAL_NOTICE_FAILED: groupId=$groupId peer=$removedNickname error=$error');
+      }
+    }
+    if (firstError != null) {
+      throw StateError('Group key update could not reach every member: $firstError');
+    }
+    await db.chatDao.setGroupLocalKeyEpoch(groupId, membershipEpoch);
   }
 
   Future<void> createGroupChat({
@@ -2250,70 +2375,201 @@ class ChatRepository {
   }) async {
     final name = displayName.trim();
     if (name.isEmpty) throw ArgumentError('Group name is required');
+    if (await db.chatDao.byId(chatId) != null) {
+      throw StateError('Chat already exists: $chatId');
+    }
 
-    final members = memberNicknames
-        .map((value) => value.trim().replaceFirst(RegExp(r'^@'), ''))
-        .where((value) => value.isNotEmpty)
-        .toSet();
-
-    if (members.isEmpty) {
+    final membersByKey = <String, String>{};
+    for (final raw in memberNicknames) {
+      final requested = raw.trim().replaceFirst(RegExp(r'^@'), '');
+      if (requested.isEmpty ||
+          requested.toLowerCase() == localNickname.trim().toLowerCase()) {
+        continue;
+      }
+      final direct = await db.chatDao.directByPeer(requested);
+      // Group calls may invite a valid directory user who has no direct-chat
+      // row yet. The regular group UI still selects only from existing chats.
+      final peerName = (direct?['peer_name'] as String?)?.trim() ?? requested;
+      if (peerName.isEmpty) continue;
+      membersByKey.putIfAbsent(peerName.toLowerCase(), () => peerName);
+    }
+    if (membersByKey.isEmpty) {
       throw ArgumentError('At least one group member is required');
     }
 
-    final existing = await db.chatDao.byId(chatId);
-    if (existing != null) throw StateError('Chat already exists: $chatId');
+    final remoteMembers = membersByKey.values.toList(growable: false);
+    // Resolve every pairwise session before creating local group state.
+    for (final peerName in remoteMembers) {
+      final direct = await db.chatDao.directByPeer(peerName);
+      await _ensureDirectSession(
+        peerName: peerName,
+        peerDeviceId: direct?['peer_device_id'] as int? ?? 1,
+      );
+    }
 
+    final roster = <String>[localNickname, ...remoteMembers];
     await db.chatDao.insert(
       chatId: chatId,
       chatType: 'group',
       displayName: name,
       defaultTtlSec: defaultTtlSec,
     );
-
     try {
-      await db.chatDao.addGroupMember(chatId, localNickname, role: 'owner');
-      for (final nickname in members) {
-        if (nickname.toLowerCase() != localNickname.toLowerCase()) {
-          await db.chatDao.addGroupMember(chatId, nickname);
-        }
-      }
+      await db.chatDao.saveGroupRoster(
+        groupId: chatId,
+        ownerNickname: localNickname,
+        membershipEpoch: 1,
+        members: roster,
+      );
     } catch (_) {
       await db.chatDao.delete(chatId);
       rethrow;
     }
 
-    // Create the local Sender Key only after group membership is persisted.
-    final localAddress = SignalProtocolAddress(localNickname, 1);
-    final senderKeyName = SenderKeyName(chatId, localAddress);
-    final distributionBytes =
-        await groupCrypto.createOrRotateSenderKey(senderKeyName);
-
-    // Register metadata in the background. Server/network failures must not
-    // block local group creation or encrypted messaging.
-    unawaited(
-      moderationClient
-          .registerGroup(
-            groupId: chatId,
-            groupName: name,
-            nickname: localNickname,
-          )
-          .catchError((Object _) {}),
+    // Once an invite can have been transmitted, retain the local group state
+    // even if another recipient's session fails; deleting it would leave that
+    // recipient with an orphaned invitation.
+    await _rotateAndPublishGroupKey(
+      groupId: chatId,
+      groupName: name,
+      ownerNickname: localNickname,
+      membershipEpoch: 1,
+      memberNicknames: roster,
     );
-
-    // Distribute independently to every remote member. Do not send the
-    // distribution to the local account.
-    for (final nickname in members) {
-      if (nickname.toLowerCase() == localNickname.toLowerCase()) {
-        continue;
-      }
-
-      await _sendGroupDistributionToMember(
+    unawaited(
+      moderationClient.registerGroup(
         groupId: chatId,
         groupName: name,
-        peerName: nickname,
-        distributionBytes: distributionBytes,
-      );
+        nickname: localNickname,
+      ).catchError((Object _) {}),
+    );
+  }
+
+  String? _groupOwnerFromRows(List<Map<String, Object?>> rows) {
+    for (final row in rows) {
+      if (row['role'] == 'owner' && row['nickname'] is String) {
+        return (row['nickname'] as String).trim();
+      }
     }
+    return null;
+  }
+
+  Future<void> addGroupMembers({
+    required String groupId,
+    required List<String> memberNicknames,
+  }) async {
+    final group = await db.chatDao.byId(groupId);
+    if (group == null || group['chat_type'] != 'group') {
+      throw StateError('Group chat not found: $groupId');
+    }
+
+    final currentRows = await db.chatDao.groupMembers(groupId);
+    final current = <String, String>{
+      for (final row in currentRows)
+        (row['nickname'] as String).trim().toLowerCase():
+            (row['nickname'] as String).trim(),
+    };
+    final state = await db.chatDao.groupMembershipState(groupId);
+    final owner = (state?['owner_nickname'] as String?) ??
+        _groupOwnerFromRows(currentRows);
+    if (owner == null) {
+      throw StateError('Group owner is unknown; membership cannot be changed safely');
+    }
+    if (owner.toLowerCase() != localNickname.trim().toLowerCase() ||
+        (state?['active'] as int? ?? 1) != 1) {
+      throw StateError('Only the active group owner can add members');
+    }
+
+    for (final raw in memberNicknames) {
+      final requested = raw.trim().replaceFirst(RegExp(r'^@'), '');
+      if (requested.isEmpty || current.containsKey(requested.toLowerCase())) continue;
+      final direct = await db.chatDao.directByPeer(requested);
+      final peerName = direct?['peer_name'] as String?;
+      final deviceId = direct?['peer_device_id'] as int?;
+      if (peerName == null || deviceId == null) {
+        throw StateError('Group members must be selected from existing direct chats');
+      }
+      await _ensureDirectSession(peerName: peerName, peerDeviceId: deviceId);
+      current[peerName.toLowerCase()] = peerName;
+    }
+
+    final roster = current.values.toList(growable: false);
+    final previousEpoch = state?['membership_epoch'] as int? ?? 1;
+    final epoch = roster.length == currentRows.length
+        ? previousEpoch
+        : previousEpoch + 1;
+    if (roster.length != currentRows.length) {
+      await db.chatDao.saveGroupRoster(
+        groupId: groupId,
+        ownerNickname: owner,
+        membershipEpoch: epoch,
+        members: roster,
+      );
+    } else if ((state?['local_key_epoch'] as int? ?? 0) >= epoch) {
+      return;
+    }
+    final groupName = group['display_name'] as String? ?? groupId;
+    await _rotateAndPublishGroupKey(
+      groupId: groupId,
+      groupName: groupName,
+      ownerNickname: owner,
+      membershipEpoch: epoch,
+      memberNicknames: roster,
+    );
+    onChatChanged?.call(groupId);
+  }
+
+  Future<void> removeGroupMember({
+    required String groupId,
+    required String nickname,
+  }) async {
+    final group = await db.chatDao.byId(groupId);
+    if (group == null || group['chat_type'] != 'group') {
+      throw StateError('Group chat not found: $groupId');
+    }
+    final state = await db.chatDao.groupMembershipState(groupId);
+    final currentRows = await db.chatDao.groupMembers(groupId);
+    final owner = (state?['owner_nickname'] as String?) ??
+        _groupOwnerFromRows(currentRows);
+    if (owner == null) {
+      throw StateError('Group owner is unknown; membership cannot be changed safely');
+    }
+    if (owner.toLowerCase() != localNickname.trim().toLowerCase() ||
+        (state?['active'] as int? ?? 1) != 1) {
+      throw StateError('Only the active group owner can remove members');
+    }
+    final target = nickname.trim();
+    if (target.isEmpty ||
+        target.toLowerCase() == localNickname.trim().toLowerCase()) {
+      throw StateError('The group owner cannot remove themselves');
+    }
+    final roster = currentRows
+        .map((row) => row['nickname'] as String)
+        .where((member) => member.toLowerCase() != target.toLowerCase())
+        .toList(growable: false);
+    final previousEpoch = state?['membership_epoch'] as int? ?? 1;
+    final membershipChanged = roster.length != currentRows.length;
+    final epoch = membershipChanged ? previousEpoch + 1 : previousEpoch;
+    if (membershipChanged) {
+      await db.chatDao.saveGroupRoster(
+        groupId: groupId,
+        ownerNickname: owner,
+        membershipEpoch: epoch,
+        members: roster,
+      );
+    } else if ((state?['local_key_epoch'] as int? ?? 0) >= epoch) {
+      return;
+    }
+    final groupName = group['display_name'] as String? ?? groupId;
+    await _rotateAndPublishGroupKey(
+      groupId: groupId,
+      groupName: groupName,
+      ownerNickname: owner,
+      membershipEpoch: epoch,
+      memberNicknames: roster,
+      removedNickname: target,
+    );
+    onChatChanged?.call(groupId);
   }
 
   Future<void> createDirectChat({
