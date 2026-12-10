@@ -2421,26 +2421,28 @@ class ChatRepository {
         membershipEpoch: 1,
         members: roster,
       );
-      await _rotateAndPublishGroupKey(
-        groupId: chatId,
-        groupName: name,
-        ownerNickname: localNickname,
-        membershipEpoch: 1,
-        memberNicknames: roster,
-      );
-      unawaited(
-        moderationClient.registerGroup(
-          groupId: chatId,
-          groupName: name,
-          nickname: localNickname,
-        ).catchError((Object _) {}),
-      );
-
-
     } catch (_) {
       await db.chatDao.delete(chatId);
       rethrow;
     }
+
+    // Once an invite can have been transmitted, retain the local group state
+    // even if another recipient's session fails; deleting it would leave that
+    // recipient with an orphaned invitation.
+    await _rotateAndPublishGroupKey(
+      groupId: chatId,
+      groupName: name,
+      ownerNickname: localNickname,
+      membershipEpoch: 1,
+      memberNicknames: roster,
+    );
+    unawaited(
+      moderationClient.registerGroup(
+        groupId: chatId,
+        groupName: name,
+        nickname: localNickname,
+      ).catchError((Object _) {}),
+    );
   }
 
   String? _groupOwnerFromRows(List<Map<String, Object?>> rows) {
