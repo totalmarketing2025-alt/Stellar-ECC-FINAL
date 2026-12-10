@@ -346,7 +346,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
         content: Text(stellarText(
           context,
           chat.chatType == ChatType.group
-              ? "This removes the group and its messages only from this device. Other members keep the group."
+              ? "This clears the group messages on this device and hides the group until new activity. Your membership remains active."
               : "This removes the conversation only from this device. The other person keeps their copy.",
         )),
         actions: [
