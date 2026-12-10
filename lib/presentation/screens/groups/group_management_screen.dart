@@ -18,6 +18,7 @@ class GroupManagementScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final membersAsync = ref.watch(groupMembersProvider(chatId));
     final stateAsync = ref.watch(groupMembershipStateProvider(chatId));
+    final policyAsync = ref.watch(groupPolicyProvider(chatId));
     final chats = ref.watch(chatListProvider).asData?.value ?? const <Chat>[];
     var currentTtl = TtlPreset.oneHour;
     for (final chat in chats) {
@@ -72,6 +73,94 @@ class GroupManagementScreen extends ConsumerWidget {
             }),
             subtitle: Text(stellarText(context, TtlPreset.label(currentTtl))),
           ),
+          policyAsync.when(
+            loading: () => const SizedBox.shrink(),
+            error: (error, _) => Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                '${stellarText(context, 'Could not load group settings')}: $error',
+                style: const TextStyle(color: StellarColors.danger),
+              ),
+            ),
+            data: (policy) {
+              final isOwner =
+                  (groupState?['active'] as int? ?? 1) == 1 &&
+                  (groupState?['owner_nickname'] as String?)
+                          ?.trim()
+                          .toLowerCase() ==
+                      localNickname;
+              final canSend = (policy['members_can_send'] as int? ?? 1) == 1;
+              final canSendMedia =
+                  (policy['members_can_send_media'] as int? ?? 1) == 1;
+              final slowMode = policy['slow_mode_seconds'] as int? ?? 0;
+              return Column(
+                children: [
+                  SwitchListTile(
+                    secondary: const Icon(Icons.chat_bubble_outline),
+                    title: Text(stellarText(context, 'Members can send messages')),
+                    subtitle: Text(stellarText(
+                      context,
+                      'When off, only the owner and admins can post',
+                    )),
+                    value: canSend,
+                    onChanged: isOwner
+                        ? (value) => _updatePolicy(
+                              context,
+                              ref,
+                              policy,
+                              membersCanSend: value,
+                            )
+                        : null,
+                  ),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.attach_file),
+                    title: Text(stellarText(context, 'Members can send media')),
+                    value: canSendMedia,
+                    onChanged: isOwner
+                        ? (value) => _updatePolicy(
+                              context,
+                              ref,
+                              policy,
+                              membersCanSendMedia: value,
+                            )
+                        : null,
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.hourglass_bottom),
+                    title: Text(stellarText(context, 'Slow mode')),
+                    trailing: DropdownButton<int>(
+                      value: slowMode,
+                      items: [
+                        for (final seconds in const [0, 10, 30, 60, 300])
+                          DropdownMenuItem(
+                            value: seconds,
+                            child: Text(stellarText(context, switch (seconds) {
+                              0 => 'Off',
+                              10 => '10 seconds',
+                              30 => '30 seconds',
+                              60 => '1 minute',
+                              _ => '5 minutes',
+                            })),
+                          ),
+                      ],
+                      onChanged: isOwner
+                          ? (value) {
+                              if (value != null) {
+                                _updatePolicy(
+                                  context,
+                                  ref,
+                                  policy,
+                                  slowModeSeconds: value,
+                                );
+                              }
+                            }
+                          : null,
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
           if (needsKeySync)
             ListTile(
               leading: const Icon(Icons.sync, color: StellarColors.accentBlue),
@@ -80,6 +169,16 @@ class GroupManagementScreen extends ConsumerWidget {
                 onPressed: () => _retryGroupKeySync(context, ref),
                 child: Text(stellarText(context, 'Retry')),
               ),
+            ),
+          if ((groupState?['active'] as int? ?? 1) == 1)
+            ListTile(
+              leading: const Icon(Icons.history, color: StellarColors.accentBlue),
+              title: Text(stellarText(context, 'Sync group history')),
+              subtitle: Text(stellarText(
+                context,
+                'Ask current members to send available unexpired history',
+              )),
+              onTap: () => _syncHistory(context, ref),
             ),
           if ((groupState?['active'] as int? ?? 1) == 1)
             ListTile(
@@ -199,8 +298,12 @@ class GroupManagementScreen extends ConsumerWidget {
                     ),
                   );
                 }
-                final canManage =
+                final isOwner =
                     owner.trim().toLowerCase() == localNickname;
+                final isAdmin = members.any((member) =>
+                    member.nickname.toLowerCase() == localNickname &&
+                    member.role == GroupRole.admin);
+                final canManage = isOwner || isAdmin;
                 return Column(
                   children: members
                       .map(
@@ -214,26 +317,51 @@ class GroupManagementScreen extends ConsumerWidget {
                           subtitle: Text(
                             stellarText(
                               context,
-                              member.role == GroupRole.owner
-                                  ? 'Owner'
-                                  : 'Member',
+                              switch (member.role) {
+                                 GroupRole.owner => 'Owner',
+                                 GroupRole.admin => 'Admin',
+                                 GroupRole.member => 'Member',
+                               },
                             ),
                           ),
-                          trailing: canManage &&
-                                  member.role != GroupRole.owner
-                              ? IconButton(
-                                  tooltip: stellarText(context, 'Remove member'),
-                                  icon: const Icon(
-                                    Icons.remove_circle_outline,
-                                    color: StellarColors.danger,
-                                  ),
-                                  onPressed: () => _removeMember(
-                                    context,
-                                    ref,
-                                    member,
-                                  ),
-                                )
-                              : null,
+                          trailing: member.role == GroupRole.owner
+                              ? null
+                              : isOwner
+                                      ? PopupMenuButton<String>(
+                                          tooltip: stellarText(context, 'Member options'),
+                                          onSelected: (role) =>
+                                              _changeRole(context, ref, member, role),
+                                          itemBuilder: (context) => [
+                                            PopupMenuItem(
+                                              value: GroupRole.admin.name,
+                                              child: Text(stellarText(context, 'Make admin')),
+                                            ),
+                                            PopupMenuItem(
+                                              value: GroupRole.member.name,
+                                              child: Text(stellarText(context, 'Make member')),
+                                            ),
+                                            const PopupMenuDivider(),
+                                            PopupMenuItem(
+                                              value: 'remove',
+                                              child: Text(stellarText(context, 'Remove member')),
+                                            ),
+                                          ],
+                                          icon: const Icon(Icons.more_vert),
+                                        )
+                                      : canManage && member.role == GroupRole.member
+                                          ? IconButton(
+                                              tooltip: stellarText(context, 'Remove member'),
+                                              icon: const Icon(
+                                                Icons.remove_circle_outline,
+                                                color: StellarColors.danger,
+                                              ),
+                                              onPressed: () => _removeMember(
+                                                context,
+                                                ref,
+                                                member,
+                                              ),
+                                            )
+                                          : null,
                         ),
                       )
                       .toList(growable: false),
@@ -252,6 +380,94 @@ class GroupManagementScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _updatePolicy(
+    BuildContext context,
+    WidgetRef ref,
+    Map<String, Object?> current, {
+    bool? membersCanSend,
+    bool? membersCanSendMedia,
+    int? slowModeSeconds,
+  }) async {
+    try {
+      await ref.read(chatRepositoryProvider).updateGroupPolicy(
+        groupId: chatId,
+        membersCanSend: membersCanSend ??
+            ((current['members_can_send'] as int? ?? 1) == 1),
+        membersCanSendMedia: membersCanSendMedia ??
+            ((current['members_can_send_media'] as int? ?? 1) == 1),
+        slowModeSeconds:
+            slowModeSeconds ?? current['slow_mode_seconds'] as int? ?? 0,
+      );
+      ref.invalidate(groupPolicyProvider(chatId));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarText(context, 'Group settings updated'))),
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(
+            '${stellarText(context, 'Could not update group settings')}: $error',
+          )),
+        );
+      }
+    }
+  }
+
+  Future<void> _syncHistory(BuildContext context, WidgetRef ref) async {
+    try {
+      await ref.read(chatRepositoryProvider).syncGroupHistory(chatId);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarText(
+            context,
+            'History request sent to current members',
+          ))),
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(
+            '${stellarText(context, 'Could not request group history')}: $error',
+          )),
+        );
+      }
+    }
+  }
+
+  Future<void> _changeRole(
+    BuildContext context,
+    WidgetRef ref,
+    GroupMember member,
+    String role,
+  ) async {
+    if (role == 'remove') {
+      await _removeMember(context, ref, member);
+      return;
+    }
+    try {
+      await ref.read(chatRepositoryProvider).updateGroupMemberRole(
+        groupId: chatId,
+        nickname: member.nickname,
+        role: role,
+      );
+      ref.invalidate(groupMembersProvider(chatId));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarText(context, 'Group role updated'))),
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${stellarText(context, 'Could not update group role')}: $error')),
+        );
+      }
+    }
   }
 
   Future<void> _closeGroup(BuildContext context, WidgetRef ref) async {
