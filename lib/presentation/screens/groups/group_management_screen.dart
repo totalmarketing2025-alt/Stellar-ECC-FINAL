@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/stellar_theme.dart';
 import '../../../domain/models/contact.dart';
+import '../../../domain/models/chat.dart';
 import '../../../l10n/stellar_translations.dart';
 import '../../state/app_providers.dart';
 import '../../widgets/stellar_avatar.dart';
