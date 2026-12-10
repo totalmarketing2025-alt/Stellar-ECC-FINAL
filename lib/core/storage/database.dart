@@ -874,7 +874,9 @@ class ChatDao {
             entry.value,
             entry.key == ownerKey
                 ? 'owner'
-                : (old?['role'] as String? == 'admin' ? 'admin' : 'member'),
+                : ((old?['role'] as String?) == 'admin'
+                    ? 'admin'
+                    : 'member'),
             old?['joined_at'] as int? ?? now,
           ],
         );
