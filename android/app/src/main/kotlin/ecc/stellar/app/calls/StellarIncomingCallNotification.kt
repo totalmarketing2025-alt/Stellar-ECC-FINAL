@@ -14,7 +14,7 @@ import android.util.Log
 
 object StellarIncomingCallNotification {
 
-    private const val CHANNEL_ID = "stellar_incoming_calls_v2"
+    const val CHANNEL_ID = "stellar_incoming_calls_v2"
 
     private fun id(callId: String): Int =
         200000 + kotlin.math.abs(callId.hashCode() % 100000)
