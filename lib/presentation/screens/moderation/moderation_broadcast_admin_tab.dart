@@ -103,9 +103,9 @@ class _ModerationBroadcastAdminTabState
         _error = null;
         _notice = null;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      setState(() => _error = 'File selection failed: $e');
+      setState(() => _error = stellarFriendlyError(context));
     }
   }
 
@@ -222,12 +222,18 @@ class _ModerationBroadcastAdminTabState
       });
 
       await _refresh();
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
 
       final failureMessage = created
-          ? 'The message was published, but the attachment upload failed: $e'
-          : 'Broadcast could not be published: $e';
+          ? stellarText(
+              context,
+              'The broadcast was published, but its attachment could not be uploaded.',
+            )
+          : stellarText(
+              context,
+              'The broadcast could not be published. Please try again.',
+            );
 
       setState(() {
         _loading = false;

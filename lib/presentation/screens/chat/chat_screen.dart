@@ -566,7 +566,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         const Center(child: CircularProgressIndicator()),
                     error: (err, st) => Center(
                       child: Text(
-                        'Failed to load messages: $err',
+                        stellarText(context, 'Could not load messages.'),
                         style: const TextStyle(color: StellarColors.danger),
                       ),
                     ),
@@ -711,7 +711,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 if (!mounted) return;
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
-                                    content: Text('Reaction failed: $error'),
+                                    content: Text(stellarFriendlyError(context)),
                                   ),
                                 );
                               });
@@ -725,10 +725,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                       !message.isPinned,
                                     );
                                 ref.invalidate(chatMessagesProvider(widget.chatId));
-                              } catch (error) {
+                              } catch (_) {
                                 if (mounted) {
                                   ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('$error')),
+                                    SnackBar(content: Text(stellarFriendlyError(context))),
                                   );
                                 }
                               }
@@ -932,12 +932,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       ref.invalidate(chatMessagesProvider(target.chatId));
       ref.invalidate(chatListProvider);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Message forwarded to ${target.displayName}')),
+        SnackBar(
+          content: Text(
+            '${stellarText(context, 'Message forwarded to')} ${target.displayName}',
+          ),
+        ),
       );
-    } catch (error) {
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Forward failed: $error')),
+        SnackBar(content: Text(stellarFriendlyError(context))),
       );
     }
   }
@@ -970,7 +974,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Attachment is too large. Maximum size is 8 MB.'),
+            content: Text(
+              stellarText(context, 'Attachment is too large. Maximum size is 8 MB.'),
+            ),
             duration: Duration(seconds: 4),
           ),
         );
@@ -1016,11 +1022,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       if (mounted && _replyingTo != null) {
         setState(() => _replyingTo = null);
       }
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Attachment could not be sent: $error'),
+            content: Text(stellarFriendlyError(context)),
             duration: const Duration(seconds: 6),
           ),
         );
@@ -1106,7 +1112,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Voice message exceeds the 8 MB limit.'),
+              content: Text(
+                stellarText(context, 'Voice message exceeds the 8 MB limit.'),
+              ),
             ),
           );
         }
@@ -1117,10 +1125,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       if (!mounted) return;
 
       await _sendVoiceMessage(bytes);
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not record voice message: $error')),
+          SnackBar(content: Text(stellarFriendlyError(context))),
         );
       }
     } finally {
@@ -1247,8 +1255,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     try {
       await ref.read(chatRepositoryProvider).editMessage(message.messageId, value);
       ref.invalidate(chatMessagesProvider(widget.chatId));
-    } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(stellarFriendlyError(context))),
+      );
     }
   }
 
@@ -1264,8 +1274,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       await ref.read(chatRepositoryProvider).deleteMessageForEveryone(message.messageId);
       ref.invalidate(chatMessagesProvider(widget.chatId));
       ref.invalidate(chatListProvider);
-    } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(stellarFriendlyError(context))),
+      );
     }
   }
 
@@ -1292,14 +1304,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ttlSeconds: ttl,
             replyToId: replyId,
           );
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         // Keep the draft and reply context when a group policy blocks sending.
         await _refreshLocalMessages();
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('${stellarText(context, 'Could not send message')}: $e'),
+            content: Text(stellarText(context, 'Could not send message')),
             duration: const Duration(seconds: 8),
           ),
         );

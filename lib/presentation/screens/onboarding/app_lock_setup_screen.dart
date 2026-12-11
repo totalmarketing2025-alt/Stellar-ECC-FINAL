@@ -125,8 +125,8 @@ class _AppLockSetupScreenState extends ConsumerState<AppLockSetupScreen> {
                       keyboardType: TextInputType.number,
                       maxLength: 6,
                       scrollPadding: const EdgeInsets.all(24),
-                      decoration: const InputDecoration(
-                        labelText: 'PIN',
+                      decoration: InputDecoration(
+                        labelText: stellarText(context, 'PIN'),
                         border: OutlineInputBorder(),
                       ),
                     ),
@@ -138,8 +138,8 @@ class _AppLockSetupScreenState extends ConsumerState<AppLockSetupScreen> {
                       maxLength: 6,
                       scrollPadding: const EdgeInsets.all(24),
                       onSubmitted: (_) => _savePin(),
-                      decoration: const InputDecoration(
-                        labelText: 'Confirm PIN',
+                      decoration: InputDecoration(
+                        labelText: stellarText(context, 'Confirm PIN'),
                         border: OutlineInputBorder(),
                       ),
                     ),

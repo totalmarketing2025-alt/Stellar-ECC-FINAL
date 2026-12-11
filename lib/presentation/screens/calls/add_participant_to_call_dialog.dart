@@ -121,10 +121,10 @@ Future<void> addParticipantToActiveCall({
       '/group/call/${Uri.encodeComponent(groupChatId)}'
       '${choice.video ? '?video=1' : ''}',
     );
-  } catch (error) {
+  } catch (_) {
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('${stellarText(context, 'Could not add participant:')} $error')),
+      SnackBar(content: Text(stellarFriendlyError(context))),
     );
   }
 }

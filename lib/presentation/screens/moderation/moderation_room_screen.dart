@@ -475,10 +475,10 @@ class _ModerationRoomScreenState
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text("Saved in app documents: ${file.path}")),
                   );
-                } catch (error) {
+                } catch (_) {
                   if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text("Save failed: $error")),
+                    SnackBar(content: Text(stellarFriendlyError(context))),
                   );
                 }
               },
@@ -492,10 +492,10 @@ class _ModerationRoomScreenState
           ],
         ),
       );
-    } catch (error) {
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Attachment error: $error")),
+        SnackBar(content: Text(stellarFriendlyError(context))),
       );
     }
   }
@@ -667,8 +667,8 @@ class _ModerationAudioPlayerState extends State<_ModerationAudioPlayer> {
         await _player.play(BytesSource(widget.bytes));
       }
       if (mounted) setState(() => _playing = !_playing);
-    } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+    } catch (_) {
+      if (mounted) setState(() => _error = stellarFriendlyError(context));
     }
   }
 

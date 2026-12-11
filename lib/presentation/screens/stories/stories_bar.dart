@@ -192,8 +192,8 @@ class _StoriesBarState extends ConsumerState<StoriesBar> {
       );
       await _loadStories();
       if (mounted) _message(stellarText(context, 'Story shared for 24 hours.'));
-    } catch (error) {
-      if (mounted) _message('${stellarText(context, 'Could not share Story:')} $error');
+    } catch (_) {
+      if (mounted) _message(stellarFriendlyError(context));
     } finally {
       if (mounted) setState(() => _working = false);
     }
@@ -402,9 +402,12 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
       if (mounted && generation == _openGeneration) {
         setState(() { _bytes = bytes; _loading = false; });
       }
-    } catch (error) {
+    } catch (_) {
       if (mounted && generation == _openGeneration) {
-        setState(() { _error = error.toString(); _loading = false; });
+        setState(() {
+          _error = stellarFriendlyError(context);
+          _loading = false;
+        });
       }
     }
   }
@@ -521,8 +524,10 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
           SnackBar(content: Text(stellarText(context, 'Reaction sent.'))),
         );
       }
-    } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(stellarFriendlyError(context))),
+      );
     } finally {
       if (mounted) setState(() => _reacting = false);
     }
@@ -534,8 +539,10 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
     try {
       await ref.read(storiesServiceProvider).delete(nickname: nickname, storyId: _story.id);
       if (mounted) Navigator.pop(context);
-    } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(stellarFriendlyError(context))),
+      );
     }
   }
 

@@ -197,10 +197,10 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     setState(() => _cameraSwitching = true);
     try {
       await coordinator.setVideoEnabled(!session!.localVideoEnabled);
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${stellarText(context, 'Could not update camera:')} $error')),
+          SnackBar(content: Text(stellarFriendlyError(context))),
         );
       }
     } finally {
@@ -447,10 +447,10 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
                       try {
                         await _callCoordinator?.switchCamera();
                         if (mounted) setState(() => _frontCamera = !_frontCamera);
-                      } catch (error) {
+                      } catch (_) {
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('${stellarText(context, 'Could not switch camera:')} $error')),
+                            SnackBar(content: Text(stellarFriendlyError(context))),
                           );
                         }
                       }

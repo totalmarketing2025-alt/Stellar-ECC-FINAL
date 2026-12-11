@@ -1015,7 +1015,27 @@ class MessageBubble extends StatelessWidget {
                       ),
                     ),
                   if (message.isPinned)
-                    Padding(padding: const EdgeInsets.only(bottom: 5), child: Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.push_pin, size: 12, color: StellarColors.accentPurple), const SizedBox(width: 4), Text(stellarText(context, "Pinned"), style: const TextStyle(fontSize: 10, color: StellarColors.accentPurple))])),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 5),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.push_pin,
+                            size: 12,
+                            color: StellarColors.accentPurple,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            stellarText(context, 'Pinned'),
+                            style: const TextStyle(
+                              fontSize: 10,
+                              color: StellarColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   if (message.isDeleted)
                     Text(stellarText(context, "This message was deleted"), style: const TextStyle(fontSize: 14, fontStyle: FontStyle.italic, color: StellarColors.textSecondary))
                   else if (message.mediaBlobId != null)
@@ -1062,16 +1082,16 @@ class MessageBubble extends StatelessWidget {
                           );
                           if (!opened && context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Unable to open link'),
+                              SnackBar(
+                                content: Text(stellarText(context, 'Unable to open link')),
                               ),
                             );
                           }
                         } catch (_) {
                           if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Unable to open link'),
+                            SnackBar(
+                              content: Text(stellarText(context, 'Unable to open link')),
                             ),
                           );
                         }
@@ -1096,11 +1116,11 @@ class MessageBubble extends StatelessWidget {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Uploading ${(((uploadReceivedBytes ?? 0) / uploadTotalBytes!) * 100).floor()}% · '
+                            '${stellarText(context, 'Uploading')} ${(((uploadReceivedBytes ?? 0) / uploadTotalBytes!) * 100).floor()}% · '
                             '${_formatBytes(uploadReceivedBytes ?? 0)} / '
                             '${_formatBytes(uploadTotalBytes!)}',
                             style: const TextStyle(
-                              fontSize: 10,
+                              fontSize: 11,
                               color: StellarColors.textSecondary,
                             ),
                           ),
@@ -1112,9 +1132,9 @@ class MessageBubble extends StatelessWidget {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (message.editRevision > 0) Text('${stellarText(context, "Edited")} · ', style: const TextStyle(fontSize: 10, color: StellarColors.textSecondary)),
+                      if (message.editRevision > 0) Text('${stellarText(context, "Edited")} · ', style: const TextStyle(fontSize: 11, color: StellarColors.textSecondary)),
                       Text(_formatTime(message.sentAt),
-                          style: const TextStyle(fontSize: 10, color: StellarColors.textSecondary)),
+                          style: const TextStyle(fontSize: 11, color: StellarColors.textSecondary)),
                       const SizedBox(width: 6),
                       ExpiryRing(expiresAt: message.expiresAt, size: 12),
                       if (isOutgoing) ...[

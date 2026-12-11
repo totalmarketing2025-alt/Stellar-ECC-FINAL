@@ -462,7 +462,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             onTap: () {
               if (nickname == '—' || nickname.trim().isEmpty) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Your profile is not ready yet.')),
+                  SnackBar(
+                    content: Text(
+                      stellarText(context, 'Your profile is not ready yet.'),
+                    ),
+                  ),
                 );
                 return;
               }
@@ -498,7 +502,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           ListTile(
             leading: const Icon(Icons.shield_outlined, color: StellarColors.accentBlue),
             title: Text(stellarText(context, "Security Center")),
-            subtitle: Text('Score: ${ref.watch(securityScoreProvider)}/100'),
+            subtitle: Text(
+              '${stellarText(context, 'Score')}: ${ref.watch(securityScoreProvider)}/100',
+            ),
             trailing: const Icon(Icons.chevron_right, color: StellarColors.textSecondary),
             onTap: () => context.push('/security'),
           ),
@@ -792,10 +798,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       ref.read(isUnlockedProvider.notifier).state = false;
 
       if (context.mounted) context.go('/onboarding/welcome');
-    } catch (error) {
+    } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Reset failed: $error')),
+          SnackBar(content: Text(stellarFriendlyError(context))),
         );
       }
     } finally {

@@ -39,12 +39,12 @@ class _IdentityCreationScreenState
 
       if (!mounted) return;
       context.go('/onboarding/nickname');
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('${stellarText(context, "Identity creation failed:")} $e'),
+          content: Text(stellarFriendlyError(context)),
         ),
       );
     }

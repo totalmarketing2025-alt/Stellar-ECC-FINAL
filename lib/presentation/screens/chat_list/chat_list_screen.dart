@@ -149,6 +149,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
             },
           ),
           IconButton(
+            tooltip: stellarText(context, 'Settings'),
             icon: const Icon(Icons.settings_outlined),
             onPressed: () => context.push('/settings'),
           ),
@@ -201,8 +202,30 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
             child: chatsAsync.when(
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (err, st) => Center(
-                child: Text('${l10n.couldNotLoadChats}: $err',
-                    style: const TextStyle(color: StellarColors.danger)),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.cloud_off_outlined,
+                        color: StellarColors.textSecondary,
+                        size: 36,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        l10n.couldNotLoadChats,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: () => ref.invalidate(chatListProvider),
+                        icon: const Icon(Icons.refresh),
+                        label: Text(stellarText(context, 'Try again')),
+                      ),
+                    ],
+                  ),
+                ),
               ),
               data: (chats) {
                 _scheduleChatExpiryRefresh(chats);
@@ -213,9 +236,42 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
                       'Replies' => chat.unreadReplyCount > 0,
                       _ => true,
                     }).toList();
-                final visibleBroadcasts = _chatFilter == 'All' ? _broadcasts : <StellarBroadcast>[];
+                final visibleBroadcasts =
+                    _chatFilter == 'All' &&
+                            _searchController.text.trim().isEmpty
+                        ? _broadcasts
+                        : <StellarBroadcast>[];
                 if (filtered.isEmpty && visibleBroadcasts.isEmpty) {
-                  return const _EmptyState();
+                  final searchOrFilterActive =
+                      _searchController.text.trim().isNotEmpty ||
+                          _chatFilter != 'All';
+                  return _EmptyState(
+                    title: searchOrFilterActive
+                        ? stellarText(
+                            context,
+                            'No chats match this search or filter.',
+                          )
+                        : l10n.noChatsYet,
+                    hint: searchOrFilterActive
+                        ? stellarText(
+                            context,
+                            'Clear search and filters to see all chats.',
+                          )
+                        : l10n.emptyChatsHint,
+                    actionLabel: stellarText(
+                      context,
+                      searchOrFilterActive
+                          ? 'Clear filters'
+                          : 'Start a conversation',
+                    ),
+                    onAction: searchOrFilterActive
+                        ? () => setState(() {
+                            _searchController.clear();
+                            _searchExpanded = false;
+                            _chatFilter = 'All';
+                          })
+                        : () => _showNewChatSheet(context),
+                  );
                 }
                 return ListView.separated(
                   itemCount: visibleBroadcasts.length + filtered.length,
@@ -316,10 +372,10 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
               try {
                 await ref.read(chatRepositoryProvider).setChatPinned(chat.chatId, !chat.isPinned);
                 ref.invalidate(chatListProvider);
-              } catch (error) {
+              } catch (_) {
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('$error')),
+                    SnackBar(content: Text(stellarFriendlyError(context))),
                   );
                 }
               }
@@ -361,10 +417,10 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
     try {
       await ref.read(chatRepositoryProvider).deleteLocalChat(chat.chatId);
       ref.invalidate(chatListProvider);
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${stellarText(context, "Could not delete chat")}: $error')),
+          SnackBar(content: Text(stellarFriendlyError(context))),
         );
       }
     }
@@ -544,7 +600,17 @@ class _ChatListTile extends ConsumerWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState();
+  const _EmptyState({
+    required this.title,
+    required this.hint,
+    required this.actionLabel,
+    required this.onAction,
+  });
+
+  final String title;
+  final String hint;
+  final String actionLabel;
+  final VoidCallback onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -564,12 +630,22 @@ class _EmptyState extends StatelessWidget {
               child: const Icon(Icons.chat_bubble_outline, color: Colors.white),
             ),
             const SizedBox(height: 16),
-            Text(AppLocalizations.of(context).noChatsYet, style: const TextStyle(fontWeight: FontWeight.w600)),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
             const SizedBox(height: 8),
             Text(
-              AppLocalizations.of(context).emptyChatsHint,
+              hint,
               textAlign: TextAlign.center,
               style: TextStyle(color: StellarColors.textSecondary),
+            ),
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              onPressed: onAction,
+              icon: const Icon(Icons.add),
+              label: Text(actionLabel),
             ),
           ],
         ),
@@ -659,10 +735,10 @@ class _BroadcastAnnouncementCardState
           ],
         ),
       );
-    } catch (error) {
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not open attachment: $error')),
+        SnackBar(content: Text(stellarFriendlyError(context))),
       );
     }
   }

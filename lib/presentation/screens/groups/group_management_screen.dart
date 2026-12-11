@@ -63,10 +63,10 @@ class GroupManagementScreen extends ConsumerWidget {
                     SnackBar(content: Text(stellarText(context, 'Group timer updated'))),
                   );
                 }
-              } catch (error) {
+              } catch (_) {
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('${stellarText(context, 'Could not update group timer')}: $error')),
+                    SnackBar(content: Text(stellarText(context, 'Could not update group timer'))),
                   );
                 }
               }
@@ -78,7 +78,7 @@ class GroupManagementScreen extends ConsumerWidget {
             error: (error, _) => Padding(
               padding: const EdgeInsets.all(16),
               child: Text(
-                '${stellarText(context, 'Could not load group settings')}: $error',
+                stellarText(context, 'Could not load group settings'),
                 style: const TextStyle(color: StellarColors.danger),
               ),
             ),
@@ -255,7 +255,7 @@ class GroupManagementScreen extends ConsumerWidget {
             error: (error, _) => Padding(
               padding: const EdgeInsets.all(24),
               child: Text(
-                "${stellarText(context, 'Could not load group members')}: $error",
+                stellarText(context, 'Could not load group members'),
                 style: const TextStyle(color: StellarColors.danger),
               ),
             ),
@@ -267,7 +267,7 @@ class GroupManagementScreen extends ConsumerWidget {
               error: (error, _) => Padding(
                 padding: const EdgeInsets.all(24),
                 child: Text(
-                  "${stellarText(context, 'Could not load group members')}: $error",
+                  stellarText(context, 'Could not load group members'),
                   style: const TextStyle(color: StellarColors.danger),
                 ),
               ),
@@ -406,11 +406,11 @@ class GroupManagementScreen extends ConsumerWidget {
           SnackBar(content: Text(stellarText(context, 'Group settings updated'))),
         );
       }
-    } catch (error) {
+    } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(
-            '${stellarText(context, 'Could not update group settings')}: $error',
+            stellarText(context, 'Could not update group settings'),
           )),
         );
       }
@@ -428,11 +428,11 @@ class GroupManagementScreen extends ConsumerWidget {
           ))),
         );
       }
-    } catch (error) {
+    } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(
-            '${stellarText(context, 'Could not request group history')}: $error',
+            stellarText(context, 'Could not request group history'),
           )),
         );
       }
@@ -461,10 +461,10 @@ class GroupManagementScreen extends ConsumerWidget {
           SnackBar(content: Text(stellarText(context, 'Group role updated'))),
         );
       }
-    } catch (error) {
+    } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${stellarText(context, 'Could not update group role')}: $error')),
+          SnackBar(content: Text(stellarText(context, 'Could not update group role'))),
         );
       }
     }
@@ -501,10 +501,10 @@ class GroupManagementScreen extends ConsumerWidget {
           SnackBar(content: Text(stellarText(context, 'Group closed for everyone'))),
         );
       }
-    } catch (error) {
+    } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${stellarText(context, 'Could not close group')}: $error')),
+          SnackBar(content: Text(stellarText(context, 'Could not close group'))),
         );
       }
     }
@@ -589,13 +589,13 @@ class GroupManagementScreen extends ConsumerWidget {
         );
         Navigator.of(context).maybePop();
       }
-    } catch (error) {
+    } catch (_) {
       ref.invalidate(groupMembersProvider(chatId));
       ref.invalidate(groupMembershipStateProvider(chatId));
       ref.invalidate(chatListProvider);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${stellarText(context, 'Could not leave group')}: $error')),
+          SnackBar(content: Text(stellarText(context, 'Could not leave group'))),
         );
       }
     }
@@ -611,10 +611,10 @@ class GroupManagementScreen extends ConsumerWidget {
           SnackBar(content: Text(stellarText(context, 'Group encryption synchronized'))),
         );
       }
-    } catch (error) {
+    } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${stellarText(context, 'Could not synchronize group encryption')}: $error')),
+          SnackBar(content: Text(stellarText(context, 'Could not synchronize group encryption'))),
         );
       }
     }
@@ -646,7 +646,7 @@ class GroupManagementScreen extends ConsumerWidget {
           SnackBar(content: Text(stellarText(context, 'Group members updated'))),
         );
       }
-    } catch (error) {
+    } catch (_) {
       ref.invalidate(groupMembersProvider(chatId));
       ref.invalidate(groupMembershipStateProvider(chatId));
       ref.invalidate(chatListProvider);
@@ -654,7 +654,7 @@ class GroupManagementScreen extends ConsumerWidget {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              "${stellarText(context, 'Could not add group members')}: $error",
+              stellarText(context, 'Could not add group members'),
             ),
           ),
         );
@@ -696,7 +696,7 @@ class GroupManagementScreen extends ConsumerWidget {
       ref.invalidate(groupMembersProvider(chatId));
       ref.invalidate(groupMembershipStateProvider(chatId));
       ref.invalidate(chatListProvider);
-    } catch (error) {
+    } catch (_) {
       ref.invalidate(groupMembersProvider(chatId));
       ref.invalidate(groupMembershipStateProvider(chatId));
       ref.invalidate(chatListProvider);
@@ -704,7 +704,7 @@ class GroupManagementScreen extends ConsumerWidget {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              "${stellarText(context, 'Could not remove group member')}: $error",
+              stellarText(context, 'Could not remove group member'),
             ),
           ),
         );

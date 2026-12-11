@@ -77,9 +77,9 @@ class _RecoverySetupScreenState extends ConsumerState<RecoverySetupScreen> {
       _showMessage(stellarText(context,
           'Recovery file saved. Store the file and passphrase in separate safe places.'));
       _continue();
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
-        _showMessage('${stellarText(context, 'Could not create recovery file:')} $error');
+        _showMessage(stellarText(context, 'Could not create recovery file:'));
       }
     } finally {
       if (mounted) setState(() => _working = false);

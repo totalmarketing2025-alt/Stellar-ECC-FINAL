@@ -99,8 +99,8 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
         chatId: widget.chatId,
         video: widget.video,
       );
-    } catch (error) {
-      _showError('${stellarText(context, 'Could not start group call:')} $error');
+    } catch (_) {
+      _showError(stellarFriendlyError(context));
     }
   }
 
@@ -177,8 +177,8 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
     setState(() => _busyCamera = true);
     try {
       await _coordinator?.setVideoEnabled(!room.localVideo);
-    } catch (error) {
-      _showError('${stellarText(context, 'Camera switch failed:')} $error');
+    } catch (_) {
+      _showError(stellarFriendlyError(context));
     } finally {
       if (mounted) setState(() => _busyCamera = false);
     }
@@ -187,8 +187,8 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
   Future<void> _accept() async {
     try {
       await _coordinator?.acceptInvitation();
-    } catch (error) {
-      _showError('${stellarText(context, 'Could not join call:')} $error');
+    } catch (_) {
+      _showError(stellarFriendlyError(context));
       await _endCall();
     }
   }
@@ -352,8 +352,8 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
                     try {
                       await _coordinator?.switchCamera();
                       if (mounted) setState(() => _frontCamera = !_frontCamera);
-                    } catch (error) {
-                      _showError('${stellarText(context, 'Could not switch camera:')} $error');
+                    } catch (_) {
+                      _showError(stellarFriendlyError(context));
                     }
                   },
                   onEndCall: _endCall,

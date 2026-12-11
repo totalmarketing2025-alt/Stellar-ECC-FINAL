@@ -329,7 +329,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           backgroundColor: StellarColors.bgElevated,
-          title: Text('Report @$target'),
+          title: Text('${stellarText(context, 'Report')} @$target'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -358,7 +358,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   maxLength: 2000,
                   maxLines: 4,
                   decoration: InputDecoration(
-                    labelText: 'Additional details (optional)',
+                    labelText: stellarText(context, 'Additional details (optional)'),
                     hintText: stellarText(context, "Describe what happened"),
                     border: OutlineInputBorder(),
                   ),
@@ -400,9 +400,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       if (mounted) {
         _showMessage('Report submitted to Stellar Moderator.');
       }
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
-        _showMessage('Could not submit report. $error');
+        _showMessage(stellarFriendlyError(context));
       }
     } finally {
       descriptionController.dispose();

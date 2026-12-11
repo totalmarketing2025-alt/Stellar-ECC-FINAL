@@ -79,9 +79,9 @@ class _RecoveryRestoreScreenState extends ConsumerState<RecoveryRestoreScreen> {
       ref.read(pinSetupRequiredProvider.notifier).state = true;
       _passphrase.clear();
       if (mounted) context.go('/onboarding/app-lock');
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
-        _showMessage('${stellarText(context, 'Could not restore account:')} $error');
+        _showMessage(stellarText(context, 'Could not restore account:'));
       }
     } finally {
       if (mounted) setState(() => _working = false);

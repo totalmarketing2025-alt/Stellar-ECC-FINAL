@@ -79,13 +79,13 @@ class _BroadcastInboxScreenState
         _broadcasts = active.isEmpty ? [] : [active.first];
         _loading = false;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
 
       _expireBroadcastsLocally();
       setState(() {
         _loading = false;
-        _error = 'Could not load broadcasts: $e';
+        _error = stellarFriendlyError(context);
       });
     }
   }
@@ -197,9 +197,9 @@ class _BroadcastInboxScreenState
           ),
         );
       }
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      _showMessage('Could not open attachment: $e');
+      _showMessage(stellarFriendlyError(context));
     }
   }
 

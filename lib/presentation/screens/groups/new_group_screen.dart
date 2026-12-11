@@ -134,13 +134,13 @@ class _NewGroupScreenState extends ConsumerState<NewGroupScreen> {
       );
       ref.invalidate(chatListProvider);
       if (mounted) context.go('/chat/$chatId');
-    } catch (error) {
+    } catch (_) {
       ref.invalidate(chatListProvider);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              "${stellarText(context, 'Could not create group')}: $error",
+              stellarText(context, 'Could not create group'),
             ),
           ),
         );

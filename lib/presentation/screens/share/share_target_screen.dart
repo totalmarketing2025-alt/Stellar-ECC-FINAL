@@ -140,12 +140,12 @@ class _ShareTargetScreenState extends ConsumerState<ShareTargetScreen> {
       if (sent == validItems.length) {
         context.go('/chat/${Uri.encodeComponent(target.chatId)}');
       }
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '${stellarText(context, 'Could not send shared content:')} $error',
+              stellarFriendlyError(context),
             ),
           ),
         );
@@ -212,7 +212,7 @@ class _ShareTargetScreenState extends ConsumerState<ShareTargetScreen> {
             child: chatsAsync.when(
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (error, _) => Center(
-                child: Text('${stellarText(context, 'Could not load chats:')} $error'),
+                child: Text(stellarText(context, 'Could not load chats')),
               ),
               data: (chats) {
                 if (chats.isEmpty) {

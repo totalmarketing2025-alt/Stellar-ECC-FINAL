@@ -87,7 +87,7 @@ class _PinUnlockScreenState extends ConsumerState<PinUnlockScreen> {
       setState(() {
         _checking = false;
         _error =
-            'Incorrect PIN. Attempts remaining: ${4 - attempts}.';
+            '${stellarText(context, 'Incorrect PIN. Attempts remaining:')} ${4 - attempts}.';
       });
       _pinController.clear();
     }
@@ -115,16 +115,16 @@ class _PinUnlockScreenState extends ConsumerState<PinUnlockScreen> {
                 size: 48,
               ),
               const SizedBox(height: 20),
-              const Text(
-                'Unlock Stellar ECC',
+              Text(
+                stellarText(context, 'Unlock Stellar ECC'),
                 style: TextStyle(
                   fontSize: 26,
                   fontWeight: FontWeight.w700,
                 ),
               ),
               const SizedBox(height: 10),
-              const Text(
-                'Enter your PIN to access your messages.',
+              Text(
+                stellarText(context, 'Enter your PIN to access your messages.'),
                 style: TextStyle(
                   color: StellarColors.textSecondary,
                 ),
@@ -138,7 +138,7 @@ class _PinUnlockScreenState extends ConsumerState<PinUnlockScreen> {
                 autofocus: true,
                 onSubmitted: (_) => _unlock(),
                 decoration: InputDecoration(
-                  labelText: 'PIN',
+                  labelText: stellarText(context, 'PIN'),
                   errorText: _error,
                   border: const OutlineInputBorder(),
                 ),

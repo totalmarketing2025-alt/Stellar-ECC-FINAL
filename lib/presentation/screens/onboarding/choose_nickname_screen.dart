@@ -107,14 +107,14 @@ class _ChooseNicknameScreenState
           ),
         ),
       );
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
 
       setState(() => _checking = false);
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Registration failed: $e'),
+          content: Text(stellarFriendlyError(context)),
         ),
       );
     }

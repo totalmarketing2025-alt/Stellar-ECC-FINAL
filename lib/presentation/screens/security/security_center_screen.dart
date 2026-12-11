@@ -50,7 +50,10 @@ class SecurityCenterScreen extends ConsumerWidget {
             subtitle: Consumer(
               builder: (context, ref, _) {
                 final devices = ref.watch(linkedDevicesProvider);
-                return Text('${devices.length} device${devices.length == 1 ? '' : 's'} linked');
+                final linkedLabel = devices.length == 1
+                    ? stellarText(context, 'device linked')
+                    : stellarText(context, 'devices linked');
+                return Text('${devices.length} $linkedLabel');
               },
             ),
             trailing: const Icon(Icons.chevron_right, color: StellarColors.textSecondary),
@@ -654,7 +657,7 @@ class _WantedModeSheetState extends ConsumerState<_WantedModeSheet>
             enableSuggestions: false,
             autocorrect: false,
             decoration: InputDecoration(
-              labelText: 'Existing app PIN',
+              labelText: stellarText(context, 'Existing app PIN'),
               helperText:
                   '${challenge['category']} — ${challenge['action']}',
             ),
@@ -754,7 +757,7 @@ class _WantedModeSheetState extends ConsumerState<_WantedModeSheet>
               enableSuggestions: false,
               autocorrect: false,
               decoration: InputDecoration(
-                labelText: 'Existing app PIN',
+                labelText: stellarText(context, 'Existing app PIN'),
               ),
               onSubmitted: (value) {
                 Navigator.of(dialogContext).pop(value);
