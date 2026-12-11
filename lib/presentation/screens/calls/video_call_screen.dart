@@ -161,7 +161,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
       } else if (context.canPop()) {
         context.pop();
       } else {
-        context.go('/chat/${Uri.encodeComponent(widget.chatId)}');
+        context.go('/chats');
       }
     });
   }

@@ -163,7 +163,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
       } else if (context.canPop()) {
         context.pop();
       } else {
-        context.go('/chat/${Uri.encodeComponent(widget.chatId)}');
+        context.go('/chats');
       }
     });
   }

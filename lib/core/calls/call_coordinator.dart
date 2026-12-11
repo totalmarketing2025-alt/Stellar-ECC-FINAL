@@ -123,6 +123,15 @@ class CallCoordinator {
       return;
     }
 
+    // WebRTC can report a delayed failure after the user already ended the
+    // call. Do not turn a terminal session back into "reconnecting"; still
+    // allow the Closed event below to finish resource cleanup.
+    if ((session.state == CallState.ended ||
+            session.state == CallState.failed) &&
+        state != RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
+      return;
+    }
+
     final remote = session.remoteNickname?.trim().toLowerCase();
     if ((state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
             state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) &&

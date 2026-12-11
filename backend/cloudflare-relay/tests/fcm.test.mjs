@@ -472,15 +472,16 @@ test("ordinary Android wake includes a generic background notification", async (
   assert.deepEqual(fcmMessages[0].android.notification, {
     title_loc_key: "app_name",
     body_loc_key: "notification_new_message",
-    tag: `stellar.message.${stableEnvelopeId}`,
+    tag: "stellar.messages.inbox",
     channel_id: "stellar_messages",
     visibility: "PRIVATE",
   });
   assert.equal("collapse_key" in fcmMessages[0].android, false);
 });
 
-test("separate message wakes receive different notification deduplication IDs", async () => {
+test("separate message wakes retain unique IDs and share one inbox notification", async () => {
   const wakeIds = [];
+  const notificationTags = [];
   const room = configuredRoom(async (url, options = {}) => {
     const hostname = new URL(url).hostname;
     if (hostname === "directory.test") {
@@ -494,7 +495,9 @@ test("separate message wakes receive different notification deduplication IDs", 
       return jsonResponse({ access_token: "mock-access-token" });
     }
     if (hostname === "fcm.googleapis.com") {
-      wakeIds.push(JSON.parse(options.body).message.data.wakeId);
+      const message = JSON.parse(options.body).message;
+      wakeIds.push(message.data.wakeId);
+      notificationTags.push(message.android.notification.tag);
       return jsonResponse({ name: "mock-message-id" });
     }
     throw new Error(`Unexpected request: ${url}`);
@@ -505,6 +508,10 @@ test("separate message wakes receive different notification deduplication IDs", 
 
   assert.equal(wakeIds.length, 2);
   assert.notEqual(wakeIds[0], wakeIds[1]);
+  assert.deepEqual(notificationTags, [
+    "stellar.messages.inbox",
+    "stellar.messages.inbox",
+  ]);
 });
 
 
