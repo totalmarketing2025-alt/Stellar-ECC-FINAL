@@ -270,6 +270,11 @@ class MainActivity : FlutterFragmentActivity() {
                         result = result,
                     )
                     "requestFullScreenCallAccess" -> requestFullScreenCallAccess(result)
+                    "getIncomingCallUiAccessState" -> result.success(
+                        incomingCallUiAccessState()
+                    )
+                    "openIncomingCallUiAccessSettings" ->
+                        openIncomingCallUiAccessSettings(result)
                     "isExternalCallActive" -> {
                         result.success(
                             ecc.stellar.app.calls.StellarExternalCallPolicy
@@ -727,6 +732,88 @@ class MainActivity : FlutterFragmentActivity() {
             pendingSystemPermissionResult = null
             pendingNotificationPermission = false
             result.error("NOTIFICATION_PERMISSION_REQUEST_FAILED", error.message, null)
+        }
+    }
+
+    private fun incomingCallUiAccessState(): Map<String, Boolean> {
+        val notificationManager = getSystemService(NotificationManager::class.java)
+        val fullScreenSupported = Build.VERSION.SDK_INT >= 34
+        val fullScreenAllowed = !fullScreenSupported ||
+            notificationManager.canUseFullScreenIntent()
+        val callChannelImportance =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                notificationManager.getNotificationChannel(
+                    ecc.stellar.app.calls.StellarIncomingCallNotification.CHANNEL_ID
+                )?.importance
+            } else {
+                null
+            }
+        val callChannelEnabled = callChannelImportance == null ||
+            callChannelImportance >= NotificationManager.IMPORTANCE_HIGH
+        val notificationsEnabled = notificationManager.areNotificationsEnabled()
+
+        return mapOf(
+            "notificationsEnabled" to notificationsEnabled,
+            "callChannelEnabled" to callChannelEnabled,
+            "fullScreenIntentAllowed" to fullScreenAllowed,
+            "ready" to (
+                notificationsEnabled &&
+                    callChannelEnabled &&
+                    fullScreenAllowed
+                ),
+        )
+    }
+
+    private fun openIncomingCallUiAccessSettings(result: MethodChannel.Result) {
+        val notificationManager = getSystemService(NotificationManager::class.java)
+        val fullScreenSupported = Build.VERSION.SDK_INT >= 34
+        val fullScreenAllowed = !fullScreenSupported ||
+            notificationManager.canUseFullScreenIntent()
+        val callChannelImportance =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                notificationManager.getNotificationChannel(
+                    ecc.stellar.app.calls.StellarIncomingCallNotification.CHANNEL_ID
+                )?.importance
+            } else {
+                null
+            }
+        val callChannelEnabled = callChannelImportance == null ||
+            callChannelImportance >= NotificationManager.IMPORTANCE_HIGH
+
+        val settingsIntent = when {
+            !notificationManager.areNotificationsEnabled() ->
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            !callChannelEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
+                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    putExtra(
+                        Settings.EXTRA_CHANNEL_ID,
+                        ecc.stellar.app.calls.StellarIncomingCallNotification.CHANNEL_ID,
+                    )
+                }
+            !fullScreenAllowed && Build.VERSION.SDK_INT >= 34 ->
+                Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+            else -> null
+        }
+
+        if (settingsIntent == null) {
+            result.success(true)
+            return
+        }
+
+        try {
+            startActivity(settingsIntent)
+            result.success(true)
+        } catch (error: Exception) {
+            result.error(
+                "INCOMING_CALL_SETTINGS_FAILED",
+                error.message,
+                null,
+            )
         }
     }
 

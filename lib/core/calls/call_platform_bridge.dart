@@ -118,6 +118,44 @@ class CallPlatformBridge {
     }
   }
 
+  /// Reads whether Android allows the lock-screen incoming-call experience.
+  Future<Map<String, bool>> getIncomingCallUiAccessState() async {
+    if (!Platform.isAndroid) return const <String, bool>{'ready': true};
+    try {
+      final state = await _channel.invokeMapMethod<String, dynamic>(
+        'getIncomingCallUiAccessState',
+      );
+      return <String, bool>{
+        'ready': state?['ready'] == true,
+        'notificationsEnabled': state?['notificationsEnabled'] == true,
+        'callChannelEnabled': state?['callChannelEnabled'] == true,
+        'fullScreenIntentAllowed': state?['fullScreenIntentAllowed'] == true,
+      };
+    } on PlatformException catch (error) {
+      print('CALL_UI_ACCESS_STATE_FAILED: ${error.code}');
+      return const <String, bool>{'ready': false};
+    } on MissingPluginException {
+      return const <String, bool>{'ready': false};
+    }
+  }
+
+  /// Opens the specific Android settings page for whichever call-screen
+  /// permission is currently blocking lock-screen presentation.
+  Future<bool> openIncomingCallUiAccessSettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>(
+            'openIncomingCallUiAccessSettings',
+          ) ??
+          false;
+    } on PlatformException catch (error) {
+      print('CALL_UI_SETTINGS_OPEN_FAILED: ${error.code}');
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// Requests Android to blank the display while an active call is at the ear.
   /// Unsupported platforms/devices safely return false.
   Future<bool> setCallProximityEnabled(bool enabled) async {

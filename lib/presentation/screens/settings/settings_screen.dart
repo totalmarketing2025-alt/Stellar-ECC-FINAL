@@ -39,18 +39,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   bool _edgeLoading = false;
   bool _edgePendingEnable = false;
   bool _accountDeletionInProgress = false;
+  bool _incomingCallUiAccessReady = false;
+  bool _incomingCallUiAccessLoading = true;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_refreshEdgeLighting());
+    unawaited(_refreshIncomingCallUiAccess());
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshEdgeLighting());
+      unawaited(_refreshIncomingCallUiAccess());
     }
   }
 
@@ -58,6 +62,45 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  Future<void> _refreshIncomingCallUiAccess() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final state = await ref
+          .read(callPlatformBridgeProvider)
+          .getIncomingCallUiAccessState();
+      if (!mounted) return;
+      setState(() {
+        _incomingCallUiAccessReady = state['ready'] == true;
+        _incomingCallUiAccessLoading = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _incomingCallUiAccessReady = false;
+          _incomingCallUiAccessLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _openIncomingCallUiAccessSettings() async {
+    final opened = await ref
+        .read(callPlatformBridgeProvider)
+        .openIncomingCallUiAccessSettings();
+    if (!mounted) return;
+    if (!opened) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            stellarText(context, 'Could not open Android call settings'),
+          ),
+        ),
+      );
+      return;
+    }
+    await _refreshIncomingCallUiAccess();
   }
 
   Future<void> _refreshEdgeLighting() async {
@@ -448,6 +491,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               )}',
             ),
           ),
+          if (Platform.isAndroid) ...[
+            _SectionHeader(stellarText(context, "Calls")),
+            ListTile(
+              leading: const Icon(
+                Icons.phone_in_talk_outlined,
+                color: StellarColors.accentBlue,
+              ),
+              title: Text(stellarText(context, "Lock-screen call screen")),
+              subtitle: Text(stellarText(
+                context,
+                _incomingCallUiAccessLoading
+                    ? "Checking incoming-call access…"
+                    : _incomingCallUiAccessReady
+                        ? "Allowed — calls can open on the lock screen"
+                        : "Tap to allow lock-screen call alerts",
+              )),
+              trailing: Icon(
+                _incomingCallUiAccessReady
+                    ? Icons.check_circle_outline
+                    : Icons.chevron_right,
+                color: _incomingCallUiAccessReady
+                    ? StellarColors.accentBlue
+                    : StellarColors.textSecondary,
+              ),
+              onTap: _openIncomingCallUiAccessSettings,
+            ),
+          ],
           _SectionHeader(l10n.accountSection),
           ListTile(
             leading: const Icon(Icons.alternate_email, color: StellarColors.accentBlue),
