@@ -1643,6 +1643,12 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Only group admins can send attachments right now": "Только администраторы группы могут отправлять вложения",
     "Could not send message": "Не удалось отправить сообщение",
     "Could not load messages.": "Не удалось загрузить сообщения.",
+    "Confirm PIN": "Подтвердите PIN-код",
+    "Existing app PIN": "Текущий PIN приложения",
+    "device linked": "подключённое устройство",
+    "devices linked": "подключённых устройств",
+    "Unable to open link": "Не удалось открыть ссылку",
+    "Uploading": "Загрузка",
   }
 };
 
@@ -1653,9 +1659,3 @@ String stellarText(BuildContext context, String source) {
 
 String stellarFriendlyError(BuildContext context) =>
     stellarText(context, 'Something went wrong. Please try again.');
-    "Confirm PIN": "Подтвердите PIN-код",
-    "Existing app PIN": "Текущий PIN приложения",
-    "device linked": "подключённое устройство",
-    "devices linked": "подключённых устройств",
-    "Unable to open link": "Не удалось открыть ссылку",
-    "Uploading": "Загрузка",
