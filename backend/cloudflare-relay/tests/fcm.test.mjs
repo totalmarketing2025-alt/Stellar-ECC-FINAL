@@ -479,8 +479,9 @@ test("ordinary Android wake includes a generic background notification", async (
   assert.equal("collapse_key" in fcmMessages[0].android, false);
 });
 
-test("separate message wakes update the same inbox notification", async () => {
+test("separate message wakes retain unique IDs and share one inbox notification", async () => {
   const wakeIds = [];
+  const notificationTags = [];
   const room = configuredRoom(async (url, options = {}) => {
     const hostname = new URL(url).hostname;
     if (hostname === "directory.test") {
@@ -494,7 +495,9 @@ test("separate message wakes update the same inbox notification", async () => {
       return jsonResponse({ access_token: "mock-access-token" });
     }
     if (hostname === "fcm.googleapis.com") {
-      wakeIds.push(JSON.parse(options.body).message.data.wakeId);
+      const message = JSON.parse(options.body).message;
+      wakeIds.push(message.data.wakeId);
+      notificationTags.push(message.android.notification.tag);
       return jsonResponse({ name: "mock-message-id" });
     }
     throw new Error(`Unexpected request: ${url}`);
@@ -504,7 +507,11 @@ test("separate message wakes update the same inbox notification", async () => {
   await room.sendPushWake("alice");
 
   assert.equal(wakeIds.length, 2);
-  assert.equal(wakeIds[0], wakeIds[1]);
+  assert.notEqual(wakeIds[0], wakeIds[1]);
+  assert.deepEqual(notificationTags, [
+    "stellar.messages.inbox",
+    "stellar.messages.inbox",
+  ]);
 });
 
 
