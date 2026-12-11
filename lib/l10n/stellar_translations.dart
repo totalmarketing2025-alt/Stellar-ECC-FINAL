@@ -2,6 +2,12 @@ import 'package:flutter/widgets.dart';
 
 const Map<String, Map<String, String>> _stellarTranslations = {
   "en": {
+    "Calls": "Calls",
+    "Lock-screen call screen": "Lock-screen call screen",
+    "Checking incoming-call access…": "Checking incoming-call access…",
+    "Allowed — calls can open on the lock screen": "Allowed — calls can open on the lock screen",
+    "Tap to allow lock-screen call alerts": "Tap to allow lock-screen call alerts",
+    "Could not open Android call settings": "Could not open Android call settings",
     "Enter full screen": "Enter full screen",
     "Exit full screen": "Exit full screen",
     "Start a chat": "Start a chat",
@@ -135,6 +141,12 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Uploading": "Uploading",
   },
   "mk": {
+    "Calls": "Повиците",
+    "Lock-screen call screen": "Екран за повик на заклучен телефон",
+    "Checking incoming-call access…": "Се проверува пристапот за дојдовни повици…",
+    "Allowed — calls can open on the lock screen": "Дозволено — повиците може да се прикажат на заклучен екран",
+    "Tap to allow lock-screen call alerts": "Допрете за да дозволите повици на заклучен екран",
+    "Could not open Android call settings": "Не може да се отворат Android поставките за повици",
     "Enter full screen": "Вклучи цел екран",
     "Exit full screen": "Излези од цел екран",
     "Delete account": "Избриши сметка",
@@ -651,6 +663,12 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Uploading": "Се испраќа",
   },
   "sq": {
+    "Calls": "Telefonatat",
+    "Lock-screen call screen": "Ekrani i thirrjes në ekranin e kyçur",
+    "Checking incoming-call access…": "Po kontrollohet qasja për thirrjet hyrëse…",
+    "Allowed — calls can open on the lock screen": "Lejohet — thirrjet mund të hapen në ekranin e kyçur",
+    "Tap to allow lock-screen call alerts": "Prekni për të lejuar njoftimet e thirrjeve në ekranin e kyçur",
+    "Could not open Android call settings": "Nuk u hapën cilësimet e thirrjeve në Android",
     "Enter full screen": "Hap ekranin e plotë",
     "Exit full screen": "Dil nga ekrani i plotë",
     "Delete account": "Fshi llogarinë",
@@ -1151,6 +1169,12 @@ const Map<String, Map<String, String>> _stellarTranslations = {
     "Uploading": "Duke u ngarkuar",
   },
   "ru": {
+    "Calls": "Звонки",
+    "Lock-screen call screen": "Экран вызова на заблокированном экране",
+    "Checking incoming-call access…": "Проверка доступа для входящих вызовов…",
+    "Allowed — calls can open on the lock screen": "Разрешено — экран вызова может открываться при заблокированном телефоне",
+    "Tap to allow lock-screen call alerts": "Нажмите, чтобы разрешить уведомления о вызовах на заблокированном экране",
+    "Could not open Android call settings": "Не удалось открыть настройки вызовов Android",
     "Enter full screen": "Включить полный экран",
     "Exit full screen": "Выйти из полноэкранного режима",
     "Delete account": "Удалить аккаунт",
