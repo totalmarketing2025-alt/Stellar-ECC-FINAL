@@ -740,10 +740,16 @@ class MainActivity : FlutterFragmentActivity() {
         val fullScreenSupported = Build.VERSION.SDK_INT >= 34
         val fullScreenAllowed = !fullScreenSupported ||
             notificationManager.canUseFullScreenIntent()
-        val callChannelEnabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-            notificationManager.getNotificationChannel(
-                ecc.stellar.app.calls.StellarIncomingCallNotification.CHANNEL_ID
-            )?.importance != NotificationManager.IMPORTANCE_NONE
+        val callChannelImportance =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                notificationManager.getNotificationChannel(
+                    ecc.stellar.app.calls.StellarIncomingCallNotification.CHANNEL_ID
+                )?.importance
+            } else {
+                null
+            }
+        val callChannelEnabled = callChannelImportance == null ||
+            callChannelImportance >= NotificationManager.IMPORTANCE_HIGH
         val notificationsEnabled = notificationManager.areNotificationsEnabled()
 
         return mapOf(
