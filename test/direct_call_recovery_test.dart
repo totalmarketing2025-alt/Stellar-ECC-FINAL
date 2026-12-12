@@ -1,0 +1,161 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:stellar_ecc/core/calls/call_coordinator.dart';
+import 'package:stellar_ecc/core/calls/call_platform_bridge.dart';
+import 'package:stellar_ecc/core/calls/call_service.dart';
+import 'package:stellar_ecc/core/calls/call_signal_router.dart';
+import 'package:stellar_ecc/domain/models/call_session.dart';
+
+class _Bridge extends Fake implements CallPlatformBridge {
+  final accepted = Completer<bool>();
+  @override
+  Future<bool> setCallActive(String callId) => accepted.future;
+  @override
+  Future<bool> isExternalCallActive() async => false;
+  @override
+  Future<bool> requestCallPermissions({required bool video}) async => true;
+  @override
+  Future<void> requestFullScreenCallAccess() async {}
+  @override
+  Future<void> startOutgoingRingback(String callId) async {}
+  @override
+  Future<void> stopCallRingtone(String callId) async {}
+}
+
+class _Service extends Fake implements CallService {
+  int starts = 0;
+  int restarts = 0;
+  int answers = 0;
+  @override
+  void Function(RTCPeerConnectionState state)? onConnectionStateChanged;
+  @override
+  void Function(bool enabled)? onRemoteVideoChanged;
+  @override
+  Future<void> start({
+    required String remoteNickname,
+    required CallDirection direction,
+    required bool video,
+    String? callId,
+    String? chatId,
+  }) async {
+    starts++;
+  }
+
+  @override
+  Future<void> handleSignal({
+    required String remoteNickname,
+    required Map<String, dynamic> signal,
+  }) async {
+    if (signal['type'] == 'answer') answers++;
+    if (signal['type'] == 'ice-candidate') throw StateError('stale path');
+  }
+
+  @override
+  Future<void> startIceRestart({required String remoteNickname}) async {
+    restarts++;
+  }
+
+  @override
+  Future<void> end({String? expectedCallId, bool preserveMedia = false}) async {}
+}
+
+void main() {
+  const incoming = CallSession(
+    callId: 'one',
+    chatId: 'direct_recipient',
+    remoteNickname: 'Caller',
+    kind: CallKind.voice,
+    state: CallState.ringing,
+  );
+  late CallCoordinator calls;
+  late CallSignalRouter router;
+  late _Bridge bridge;
+  late _Service service;
+
+  Future<void> deliver(CallSession session, String type) async {
+    router.dispatch(session: session, type: type, payload: {'type': type});
+    await Future<void>.delayed(Duration.zero);
+  }
+
+  setUp(() {
+    router = CallSignalRouter();
+    bridge = _Bridge();
+    service = _Service();
+    calls = CallCoordinator(
+      signalRouter: router,
+      callService: service,
+      platformBridge: bridge,
+      resolveDirectChat: (peer) async => 'saved_$peer',
+    )..start();
+  });
+
+  tearDown(() async {
+    await calls.dispose();
+    await router.dispose();
+  });
+
+  test('local chat follows the caller and preserves the signed wire ID', () async {
+    expect(incoming.localChatId, 'direct_caller');
+    await deliver(incoming, 'offer');
+    final session = calls.activeSession!.copyWith(state: CallState.connected);
+    expect(session.localChatId, 'saved_caller');
+    expect(session.chatId, 'direct_recipient');
+  });
+
+  test('wrong chat or call kind cannot terminate a ringing call', () async {
+    await deliver(incoming, 'offer');
+    for (final wrong in [
+      const CallSession(
+        callId: 'one', chatId: 'direct_caller', remoteNickname: 'Caller',
+        kind: CallKind.voice, state: CallState.ringing,
+      ),
+      const CallSession(
+        callId: 'one', chatId: 'direct_recipient', remoteNickname: 'Caller',
+        kind: CallKind.video, state: CallState.ringing,
+      ),
+    ]) {
+      await deliver(wrong, 'end');
+      expect(calls.activeSession?.state, CallState.ringing);
+    }
+  });
+
+  test('hangup during native answer cannot resurrect media', () async {
+    await deliver(incoming, 'offer');
+    final answer = calls.answerIncomingCall();
+    await deliver(incoming, 'end');
+    bridge.accepted.complete(true);
+    await answer;
+    expect(service.starts, 0);
+    expect(calls.activeSession, isNull);
+  });
+
+  test('duplicate answer, stale screen and remote retry preserve call', () async {
+    await calls.startOutgoing(
+      remoteNickname: 'caller',
+      chatId: 'direct_caller',
+      video: false,
+    );
+    final session = calls.activeSession!;
+    await deliver(session, 'answer');
+    await deliver(session, 'answer');
+    expect(service.answers, 1);
+    service.onConnectionStateChanged!(
+      RTCPeerConnectionState.RTCPeerConnectionStateConnected,
+    );
+    await deliver(session, 'ice-candidate');
+    await deliver(const CallSession(
+      callId: 'previous',
+      chatId: 'direct_caller',
+      remoteNickname: 'caller',
+      kind: CallKind.voice,
+      state: CallState.connected,
+    ), 'end');
+    await calls.endActiveCall(expectedCallId: 'previous');
+    await deliver(session, 'ice-restart-request');
+    expect(service.restarts, 1);
+    expect(calls.activeSession?.state, CallState.connected);
+    expect(calls.activeSession?.callId, session.callId);
+  });
+}

@@ -180,6 +180,8 @@ final Provider<CallCoordinator> callCoordinatorProvider = Provider<CallCoordinat
         ref.read(groupCallCoordinatorProvider).groupUpgradeRoomForPeer(peer),
     isGroupUpgradeReady: (roomId) =>
         ref.read(groupCallCoordinatorProvider).isGroupUpgradeReady(roomId),
+    resolveDirectChat: (peer) => ref.read(chatRepositoryProvider)
+        .findDirectChatId(peerName: peer, peerDeviceId: 1),
     onCallHistoryEvent: (event) async {
       final repo = ref.read(chatRepositoryProvider);
 

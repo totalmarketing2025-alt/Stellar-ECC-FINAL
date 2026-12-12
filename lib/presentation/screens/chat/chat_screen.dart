@@ -1256,9 +1256,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       await ref.read(chatRepositoryProvider).editMessage(message.messageId, value);
       ref.invalidate(chatMessagesProvider(widget.chatId));
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(stellarFriendlyError(context))),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarFriendlyError(context))),
+        );
+      }
     }
   }
 
@@ -1275,9 +1277,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       ref.invalidate(chatMessagesProvider(widget.chatId));
       ref.invalidate(chatListProvider);
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(stellarFriendlyError(context))),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarFriendlyError(context))),
+        );
+      }
     }
   }
 

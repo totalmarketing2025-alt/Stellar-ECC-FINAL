@@ -80,7 +80,7 @@ class CallService {
   final List<RTCIceCandidate> _pendingIceCandidates = [];
   final Map<String, List<RTCIceCandidate>> _pendingRestartIceCandidates = {};
   final Map<String, RTCSessionDescription> _completedIceRestartAnswers = {};
-  OutboundIceQueue<RTCIceCandidate>? _outboundIceQueue;
+  OutboundIceQueue<Map<String, dynamic>>? _outboundIceQueue;
   String? _localIceRestartId;
   String? _remoteIceRestartId;
   String? _iceRestartOfferPendingId;
@@ -233,24 +233,17 @@ class CallService {
     _cancelPendingMediaNegotiation();
     _resetIceRestartState();
     _resetOutboundIce();
-    _outboundIceQueue = OutboundIceQueue<RTCIceCandidate>(
-      keyOf: (candidate) => jsonEncode(candidate.toMap()),
-      // sendCallSignal waits for durable relay acceptance. Allow its
-      // acknowledgement timeout and bounded retries to complete.
+    _outboundIceQueue = OutboundIceQueue<Map<String, dynamic>>(
+      keyOf: (payload) => jsonEncode(payload),
       ttl: const Duration(seconds: 45),
       sendTimeout: const Duration(seconds: 8),
-      send: (candidate) => _sendSignal(remoteNickname, {
-        'type': 'ice-candidate',
-        'candidate': candidate.toMap(),
-        if (_localIceRestartId != null)
-          'restartId': _localIceRestartId,
-      }),
+      send: (payload) => _sendSignal(remoteNickname, payload),
     );
     var phase = 'initialize';
 
     try {
-      _callId ??= callId ?? _generateCallId();
-      _chatId ??= chatId;
+      _callId = callId ?? _generateCallId();
+      _chatId = chatId;
       _callKind = video ? CallKind.video : CallKind.voice;
       _isCallInitiator = direction == CallDirection.outgoing;
       _localVideoEnabled = video;
@@ -330,12 +323,13 @@ class CallService {
       phase = 'addLocalTracks';
       for (final track in _localStream!.getTracks()) {
         final sender = await _peerConnection!.addTrack(track, _localStream!);
-        if (track.kind == 'video') _videoSender = sender;
         if (!_isCurrentGeneration(generation)) return;
+        if (track.kind == 'video') _videoSender = sender;
       }
 
       if (video && _videoSender != null) {
         await _applyVideoEncoding(lowBandwidth: false);
+        if (!_isCurrentGeneration(generation)) return;
         _startVideoQualityMonitor(generation);
       }
 
@@ -381,7 +375,12 @@ class CallService {
           return;
         }
 
-        _outboundIceQueue?.enqueue(candidate);
+        // Snapshot the generation before queueing, including on relay retry.
+        _outboundIceQueue?.enqueue({
+          'type': 'ice-candidate',
+          'candidate': candidate.toMap(),
+          if (_localIceRestartId != null) 'restartId': _localIceRestartId,
+        });
       };
 
       _peerConnection!.onIceConnectionState = (RTCIceConnectionState state) {
@@ -741,6 +740,7 @@ class CallService {
           _peerConnection != peerConnection ||
           _callId != callId) return;
       await peerConnection.setConfiguration(refreshedIceConfiguration);
+      if (!_isCurrentGeneration(generation)) return;
       await peerConnection.restartIce();
       if (!_isCurrentGeneration(generation) ||
           _peerConnection != peerConnection ||
@@ -759,6 +759,8 @@ class CallService {
         'sdpType': offer.type,
       });
 
+      if (!_isCurrentGeneration(generation) ||
+          _iceRestartOfferPendingId != restartId) return;
       _iceRestartOfferTimeout?.cancel();
       _iceRestartOfferTimeout = Timer(const Duration(seconds: 12), () {
         if (_iceRestartOfferPendingId == restartId) {
@@ -767,11 +769,11 @@ class CallService {
       });
       print('CALL_ICE_RESTART_OFFER_SENT: callId=$callId id=$restartId');
     } catch (_) {
-      if (_iceRestartOfferPendingId == restartId) {
+      if (_isCurrentGeneration(generation) && _iceRestartOfferPendingId == restartId) {
         _iceRestartOfferPendingId = null;
+        _iceRestartOfferTimeout?.cancel();
+        _iceRestartOfferTimeout = null;
       }
-      _iceRestartOfferTimeout?.cancel();
-      _iceRestartOfferTimeout = null;
       rethrow;
     }
   }
@@ -792,14 +794,16 @@ class CallService {
     if (signalCallId is! String ||
         signalCallId.isEmpty ||
         signalCallId != activeCallId) {
-      throw StateError('Call signal callId mismatch');
+      print('CALL_SIGNAL_IGNORED: mismatched call ID');
+      return;
     }
 
     final signalKind = signal['kind'];
     final expectedKind = _callKind == CallKind.video ? 'video' : 'voice';
 
-    if (signalKind != expectedKind) {
-      throw StateError('Call signal kind mismatch');
+    if (signalKind != expectedKind || signal['chatId'] != _chatId) {
+      print('CALL_SIGNAL_IGNORED: mismatched call kind or chat');
+      return;
     }
 
     bool stillCurrent() =>
@@ -844,6 +848,7 @@ class CallService {
         break;
 
       case 'ice-restart-offer':
+        if (_isCallInitiator) return;
         final restartId = signal['restartId'];
         final restartSequence = signal['restartSequence'];
         final sdp = signal['sdp'];
@@ -871,31 +876,32 @@ class CallService {
         }
 
         _remoteIceRestartSequence = restartSequence;
-        _remoteIceRestartId = restartId;
         _localIceRestartId = restartId;
         _pendingRestartIceCandidates.removeWhere(
           (pendingId, _) => pendingId != restartId,
         );
         final refreshedIceConfiguration = await _buildIceConfiguration();
-        if (!stillCurrent()) return;
+        if (!stillCurrent() || restartSequence != _remoteIceRestartSequence) return;
         await peerConnection.setConfiguration(refreshedIceConfiguration);
+        if (!stillCurrent() || restartSequence != _remoteIceRestartSequence) return;
         await peerConnection.setRemoteDescription(
           RTCSessionDescription(sdp, sdpType),
         );
-        if (!stillCurrent()) return;
+        if (!stillCurrent() || restartSequence != _remoteIceRestartSequence) return;
 
+        _remoteIceRestartId = restartId;
         _remoteDescriptionSet = true;
         await _flushRestartIceCandidates(
           peerConnection,
           generation,
           restartId,
         );
-        if (!stillCurrent()) return;
+        if (!stillCurrent() || restartSequence != _remoteIceRestartSequence) return;
 
         final restartAnswer = await peerConnection.createAnswer();
-        if (!stillCurrent()) return;
+        if (!stillCurrent() || restartSequence != _remoteIceRestartSequence) return;
         await peerConnection.setLocalDescription(restartAnswer);
-        if (!stillCurrent()) return;
+        if (!stillCurrent() || restartSequence != _remoteIceRestartSequence) return;
 
         _completedIceRestartAnswers[restartId] = restartAnswer;
         while (_completedIceRestartAnswers.length > 4) {
@@ -1037,12 +1043,12 @@ class CallService {
         final restartId = signal['restartId'];
         if (restartId != null &&
             (restartId is! String || restartId.isEmpty)) {
-          throw StateError('Invalid ICE restart candidate id');
+          return;
         }
         final rawCandidate = signal['candidate'];
 
         if (rawCandidate is! Map) {
-          throw StateError('Invalid ICE candidate payload');
+          return;
         }
 
         final candidate = <String, dynamic>{
@@ -1052,9 +1058,12 @@ class CallService {
 
         final candidateValue = candidate['candidate'];
         if (candidateValue is! String || candidateValue.isEmpty) {
-          throw StateError('Invalid ICE candidate');
+          return;
         }
 
+        if ((candidate['sdpMid'] != null && candidate['sdpMid'] is! String) ||
+            (candidate['sdpMLineIndex'] != null &&
+                candidate['sdpMLineIndex'] is! int)) return;
         final iceCandidate = RTCIceCandidate(
           candidateValue,
           candidate['sdpMid'] as String?,
@@ -1065,8 +1074,10 @@ class CallService {
 
         if (restartId is String) {
           if (_remoteIceRestartId == restartId && _remoteDescriptionSet) {
-            await peerConnection.addCandidate(iceCandidate);
+            await _tryCandidate(peerConnection, iceCandidate);
           } else {
+            if (!_pendingRestartIceCandidates.containsKey(restartId) &&
+                _pendingRestartIceCandidates.length >= 4) return;
             final pending = _pendingRestartIceCandidates.putIfAbsent(
               restartId,
               () => <RTCIceCandidate>[],
@@ -1077,9 +1088,9 @@ class CallService {
           // Ignore delayed candidates from the pre-restart ICE generation.
           print('CALL_ICE_CANDIDATE_IGNORED: stale initial generation');
         } else if (!_remoteDescriptionSet) {
-          _pendingIceCandidates.add(iceCandidate);
+          if (_pendingIceCandidates.length < 128) _pendingIceCandidates.add(iceCandidate);
         } else {
-          await peerConnection.addCandidate(iceCandidate);
+          await _tryCandidate(peerConnection, iceCandidate);
         }
         break;
 
@@ -1107,6 +1118,19 @@ class CallService {
     }
   }
 
+  // Individual network paths can be stale or unsupported. Continue trying
+  // the other candidates and let the connection deadline decide the call.
+  Future<void> _tryCandidate(
+    RTCPeerConnection peerConnection,
+    RTCIceCandidate candidate,
+  ) async {
+    try {
+      await peerConnection.addCandidate(candidate);
+    } catch (_) {
+      print('CALL_ICE_CANDIDATE_SKIPPED');
+    }
+  }
+
   Future<void> _flushRestartIceCandidates(
     RTCPeerConnection peerConnection,
     int generation,
@@ -1123,7 +1147,7 @@ class CallService {
           _peerConnection != peerConnection) {
         return;
       }
-      await peerConnection.addCandidate(candidate);
+      await _tryCandidate(peerConnection, candidate);
     }
   }
 
@@ -1145,7 +1169,7 @@ class CallService {
           _peerConnection != peerConnection) {
         return;
       }
-      await peerConnection.addCandidate(candidate);
+      await _tryCandidate(peerConnection, candidate);
     }
   }
 
@@ -1507,7 +1531,8 @@ class CallService {
           localRenderer?.srcObject = capture;
           _lowBandwidthVideoMode = false;
           await _applyVideoEncoding(lowBandwidth: false);
-          _startVideoQualityMonitor(generation);
+          if (!_isCurrentGeneration(generation)) return;
+        _startVideoQualityMonitor(generation);
         } catch (_) {
           await capture.dispose();
           rethrow;

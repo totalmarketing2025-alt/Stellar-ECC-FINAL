@@ -41,12 +41,15 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
   bool _frontCamera = true;
   CallSession? _session;
   bool _closingCallScreen = false;
+  late final ProviderContainer _container;
+  bool _renderersReady = false;
   StreamSubscription<CallSession?>? _sessionSubscription;
   Timer? _elapsedTicker;
 
   @override
   void initState() {
     super.initState();
+    _container = ProviderScope.containerOf(context, listen: false);
     CallSystemUi.enter();
     _speakerOn = ref.read(restoredCallSpeakerOnProvider) ?? false;
     ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
@@ -54,12 +57,19 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
   }
 
   Future<void> _initCall() async {
-    await _localRenderer.initialize();
-    await _remoteRenderer.initialize();
+    try {
+      await _localRenderer.initialize();
+      await _remoteRenderer.initialize();
+      _renderersReady = true;
+    } catch (error) {
+      print('CALL_RENDERER_INIT_FAILED: $error');
+      await _releaseRenderers();
+      if (mounted) _closeCallScreen();
+      return;
+    }
 
     if (!mounted) {
-      await _localRenderer.dispose();
-      await _remoteRenderer.dispose();
+      await _releaseRenderers();
       return;
     }
 
@@ -82,7 +92,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
         return;
       }
 
-      if (session.chatId != widget.chatId ||
+      if (session.localChatId != widget.chatId ||
           session.kind != CallKind.voice) {
         return;
       }
@@ -102,7 +112,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
 
     final active = coordinator.activeSession;
     final hasExistingSession = active != null &&
-        active.chatId == widget.chatId && active.kind == CallKind.voice &&
+        active.localChatId == widget.chatId && active.kind == CallKind.voice &&
         active.state != CallState.ended && active.state != CallState.failed;
     if (hasExistingSession) {
       handleSession(active);
@@ -115,7 +125,11 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
       setState(() {});
     });
 
-    if (widget.incoming || hasExistingSession) {
+    if (widget.incoming && !hasExistingSession) {
+      _closeCallScreen();
+      return;
+    }
+    if (hasExistingSession) {
       return;
     }
 
@@ -156,12 +170,14 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
     ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
 
       if (!ref.read(isUnlockedProvider)) {
         context.go('/unlock');
       } else if (context.canPop()) {
         context.pop();
+      } else if (_session == null && widget.incoming) {
+        context.go('/chats');
       } else {
         context.go('/chat/${Uri.encodeComponent(widget.chatId)}');
       }
@@ -185,14 +201,14 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
     if (!_canMinimize || session == null || session.callId.isEmpty) return;
     ref.read(minimizedCallProvider.notifier).state = MinimizedCall(
       kind: MinimizedCallKind.voice,
-      chatId: session.chatId,
+      chatId: session.localChatId,
       callId: session.callId,
       title: session.remoteNickname ?? widget.chatId,
       speakerOn: _speakerOn,
     );
     unawaited(ref.read(callPlatformBridgeProvider)
         .setCallProximityEnabled(false));
-    context.go('/chat/${Uri.encodeComponent(session.chatId)}');
+    context.go('/chat/${Uri.encodeComponent(session.localChatId)}');
   }
 
   Future<void> _toggleVideo() async {
@@ -214,6 +230,16 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
     }
   }
 
+  Future<void> _releaseRenderers() async {
+    for (final renderer in [_localRenderer, _remoteRenderer]) {
+      try {
+        await renderer.dispose();
+      } catch (error) {
+        print('CALL_RENDERER_RELEASE_FAILED: $error');
+      }
+    }
+  }
+
   @override
   void dispose() {
     _elapsedTicker?.cancel();
@@ -223,25 +249,26 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
     final session = coordinator?.activeSession;
 
     final upgradingToGroup =
-        ref.read(groupCallCoordinatorProvider).isDirectUpgradeInProgress;
+        _container.read(groupCallCoordinatorProvider).isDirectUpgradeInProgress;
     if (coordinator != null &&
         session != null &&
-        session.chatId == widget.chatId &&
+        session.callId == _session?.callId &&
+        !session.isTerminal &&
+        session.localChatId == widget.chatId &&
         session.kind == CallKind.voice) {
       if (!upgradingToGroup &&
-          ref.read(minimizedCallProvider)?.callId != session.callId) {
+          _container.read(minimizedCallProvider)?.callId != session.callId) {
         unawaited(coordinator.endActiveCall());
       }
-      coordinator.detachRenderers(
-        local: _localRenderer,
-        remote: _remoteRenderer,
-      );
     }
+    coordinator?.detachRenderers(
+      local: _localRenderer,
+      remote: _remoteRenderer,
+    );
 
-    unawaited(ref.read(callPlatformBridgeProvider)
+    unawaited(_container.read(callPlatformBridgeProvider)
         .setCallProximityEnabled(false));
-    _localRenderer.dispose();
-    _remoteRenderer.dispose();
+    if (_renderersReady) unawaited(_releaseRenderers());
     CallSystemUi.leave();
     super.dispose();
   }
@@ -386,7 +413,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
                       ))
                   : null,
               onEndCall: () async {
-                await _callCoordinator?.endActiveCall();
+                await _callCoordinator?.endActiveCall(expectedCallId: _session?.callId ?? '');
                 if (mounted) _closeCallScreen();
               },
             ),

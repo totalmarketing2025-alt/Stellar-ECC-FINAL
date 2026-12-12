@@ -17,6 +17,7 @@ class CallCoordinator {
     required CallService callService,
     required CallPlatformBridge platformBridge,
     this.onCallHistoryEvent,
+    this.resolveDirectChat,
     this.isGroupCallActive,
     this.groupUpgradeRoomForPeer,
     this.isGroupUpgradeReady,
@@ -24,6 +25,7 @@ class CallCoordinator {
         _callService = callService,
         _platformBridge = platformBridge;
 
+  final Future<String?> Function(String peer)? resolveDirectChat;
   final CallSignalRouter _signalRouter;
   final CallService _callService;
   final CallPlatformBridge _platformBridge;
@@ -96,8 +98,6 @@ class CallCoordinator {
       local: local,
       remote: remote,
     );
-    _callService.onConnectionStateChanged = _handleConnectionState;
-    _callService.onRemoteVideoChanged = _handleRemoteVideoChanged;
   }
 
   void detachRenderers({
@@ -119,7 +119,7 @@ class CallCoordinator {
 
   void _handleConnectionState(RTCPeerConnectionState state) {
     final session = _activeSession;
-    if (session == null) {
+    if (session == null || session.isTerminal) {
       return;
     }
 
@@ -409,16 +409,6 @@ class CallCoordinator {
     required String chatId,
     required bool video,
   }) async {
-    _ringTimeout?.cancel();
-    _disconnectGraceTimeout?.cancel();
-    _disconnectGraceTimeout = null;
-    _iceRestartRetryTimer?.cancel();
-    _iceRestartRetryTimer = null;
-    _outgoingRingTimeout?.cancel();
-    _outgoingRingTimeout = null;
-    _connectionTimeout?.cancel();
-    _connectionTimeout = null;
-
     if (_activeSession != null) {
       throw StateError('Another call is already active');
     }
@@ -429,12 +419,25 @@ class CallCoordinator {
     // Full-screen call access is optional. Request it only after the user
     // starts a call; ordinary call notifications remain available if denied.
     await _platformBridge.requestFullScreenCallAccess();
+    if (_disposed || _activeSession != null || isGroupCallActive?.call() == true) {
+      throw StateError('Call superseded while requesting permissions');
+    }
+    _ringTimeout?.cancel();
+    _disconnectGraceTimeout?.cancel();
+    _disconnectGraceTimeout = null;
+    _iceRestartRetryTimer?.cancel();
+    _iceRestartRetryTimer = null;
+    _outgoingRingTimeout?.cancel();
+    _outgoingRingTimeout = null;
+    _connectionTimeout?.cancel();
+    _connectionTimeout = null;
 
     final callId = _generateCallId();
 
     _activeSession = CallSession(
       callId: callId,
       chatId: chatId,
+      localChatId: chatId,
       kind: video ? CallKind.video : CallKind.voice,
       state: CallState.ringing,
       remoteNickname: remoteNickname,
@@ -590,7 +593,7 @@ class CallCoordinator {
 
     final event = CallEventPayload(
       callId: session.callId,
-      chatId: session.chatId,
+      chatId: session.localChatId,
       phase: phase,
       kind: session.kind == CallKind.video ? 'video' : 'voice',
       outcome: outcome,
@@ -674,7 +677,12 @@ class CallCoordinator {
     }
   }
 
-  Future<void> endActiveCall() async {
+  Future<void> endActiveCall({String? expectedCallId}) async {
+    final current = _activeSession;
+    if (current == null || current.isTerminal ||
+        (expectedCallId != null && expectedCallId != current.callId)) return;
+    _iceRestartRetryTimer?.cancel();
+    _iceRestartRetryTimer = null;
     _connectionTimeout?.cancel();
     _connectionTimeout = null;
     _ringTimeout?.cancel();
@@ -914,6 +922,9 @@ class CallCoordinator {
   }
 
   void start() {
+    // Android can answer before any Flutter renderer is mounted.
+    _callService.onConnectionStateChanged = _handleConnectionState;
+    _callService.onRemoteVideoChanged = _handleRemoteVideoChanged;
     _subscription ??= _signalRouter.incoming.listen(_handleSignal);
   }
 
@@ -937,6 +948,18 @@ class CallCoordinator {
 
       final externalCallActive =
           await _platformBridge.isExternalCallActive();
+
+      String? localChatId;
+      final peer = session.remoteNickname?.trim().toLowerCase();
+      if (!externalCallActive && peer != null && peer.isNotEmpty && !_disposed) {
+        try {
+          localChatId = await resolveDirectChat?.call(peer);
+        } catch (_) {
+          // The first call may precede creation of the conversation.
+          print('CALL_LOCAL_CHAT_LOOKUP_UNAVAILABLE');
+        }
+      }
+      if (_disposed) return;
 
       // A caller may end/reject while the native platform lookup is pending.
       // Terminal signals are buffered by call identity until this offer check
@@ -996,6 +1019,7 @@ class CallCoordinator {
 
       _activeCallIsOutgoing = false;
       _activeSession = session.copyWith(
+        localChatId: localChatId,
         state: CallState.ringing,
         localVideoEnabled: session.kind == CallKind.video,
         remoteVideoEnabled: session.kind == CallKind.video,
@@ -1138,11 +1162,22 @@ class CallCoordinator {
       return;
     }
 
+    if (activeSessionForSignal?.isTerminal == true) return;
     if (signal.type == 'ice-restart-request') {
       if (!_activeCallIsOutgoing || activeSessionForSignal == null) {
         return;
       }
-      _beginReconnectGrace(activeSessionForSignal, 'remote-request');
+      // A delayed request is not evidence of local disconnection. A healthy
+      // peer may never emit another Connected callback after an ICE restart.
+      if (activeSessionForSignal.state == CallState.connected) {
+        final remote = activeSessionForSignal.remoteNickname!;
+        unawaited(_callService.startIceRestart(remoteNickname: remote)
+            .catchError((Object error) {
+          print('CALL_REMOTE_RESTART_FAILED: $error');
+        }));
+      } else if (activeSessionForSignal.state == CallState.reconnecting) {
+        _scheduleIceRestartRetry(activeSessionForSignal.callId);
+      }
       return;
     }
 
@@ -1185,8 +1220,7 @@ class CallCoordinator {
         final currentSession = _activeSession;
         if (!_activeCallIsOutgoing ||
             currentSession == null ||
-            (currentSession.state != CallState.ringing &&
-                currentSession.state != CallState.connecting)) {
+            !currentSession.canAcceptAnswer) {
           print(
             'CALL_ANSWER_IGNORED: invalid direction/state '
             'callId=${session.callId}',
@@ -1349,7 +1383,9 @@ class CallCoordinator {
         break;
     }
 
-    _handleServiceSignal(signal);
+    if (signal.type != 'group-upgrade-complete') {
+      unawaited(_handleServiceSignal(signal));
+    }
   }
 
   Future<void> _handleServiceSignal(CallSignal signal) async {
@@ -1369,6 +1405,12 @@ class CallCoordinator {
         signal: signal.payload,
       );
     } catch (error) {
+      if (signal.type == 'ice-candidate' || signal.type.startsWith('media-')) {
+        // A rejected candidate or optional camera negotiation must not
+        // hang up the audio session. WebRTC reports connection loss separately.
+        print('CALL_OPTIONAL_SIGNAL_SKIPPED: ${signal.type}');
+        return;
+      }
       if (signal.type.startsWith('ice-restart-')) {
         // A transient restart exchange failure must leave the call in its
         // reconnecting window so the bounded retry can run.
@@ -1444,7 +1486,8 @@ class CallCoordinator {
     final sessionRemoteNickname = session.remoteNickname;
     if (sessionRemoteNickname != null &&
         sessionRemoteNickname.isNotEmpty &&
-        action.remoteNickname != sessionRemoteNickname) {
+        action.remoteNickname.trim().toLowerCase() !=
+            sessionRemoteNickname.trim().toLowerCase()) {
       return;
     }
 
@@ -1488,6 +1531,11 @@ class CallCoordinator {
         // immediately so its system UI leaves the ringing state while WebRTC
         // negotiates. This is a no-op on platforms without a native call entry.
         await _platformBridge.setCallActive(session.callId);
+        if (_disposed || _activeSession?.callId != session.callId ||
+            _activeSession?.state != CallState.ringing) {
+          _answeringCallIds.remove(session.callId);
+          return;
+        }
 
         _stopCallAudio(session.callId);
         _ringTimeout?.cancel();
@@ -1504,6 +1552,8 @@ class CallCoordinator {
           )) {
             throw StateError('Call permission was denied');
           }
+          if (_disposed || _activeSession?.callId != session.callId ||
+              _activeSession?.state != CallState.answering) return;
           await _callService.start(
             remoteNickname: remoteNickname,
             direction: CallDirection.incoming,
@@ -1600,6 +1650,7 @@ class CallCoordinator {
         break;
 
       case 'reject':
+        if (_activeCallIsOutgoing || session.state != CallState.ringing) return;
         _stopCallAudio(session.callId);
         // Close the local call UI immediately. Relay signaling continues
         // independently and cannot block navigation back to the chat.
@@ -1699,6 +1750,8 @@ class CallCoordinator {
 
   Future<void> dispose() async {
     _disposed = true;
+    _iceRestartRetryTimer?.cancel();
+    _iceRestartRetryTimer = null;
     _cancelConnectionTimeout();
     _stopCallAudio(_activeSession?.callId);
     _ringTimeout?.cancel();

@@ -241,8 +241,10 @@ class _ActiveCallMiniOverlayState
     if (call.isGroup) {
       await _groupCoordinator?.leaveRoom();
     } else {
-      await _directCoordinator?.endActiveCall();
+      await _directCoordinator?.endActiveCall(expectedCallId: call.callId);
+      if (_directCoordinator?.activeSession != null) return;
     }
+    if (!mounted) return;
     widget.router.go('/chat/${Uri.encodeComponent(call.chatId)}');
   }
 }
