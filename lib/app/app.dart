@@ -240,13 +240,14 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
         activeCall.state == CallState.ended || activeCall.state == CallState.failed) return;
 
     if (action.action != 'answer' ||
-        action.callId.isEmpty ||
-        action.chatId == null ||
-        action.chatId!.isEmpty) {
+        action.kind != activeCall.kind.name ||
+        action.remoteNickname.trim().toLowerCase() !=
+            activeCall.remoteNickname?.trim().toLowerCase() ||
+        (action.chatId?.isNotEmpty == true && action.chatId != activeCall.chatId)) {
       return;
     }
 
-    final encodedChatId = Uri.encodeComponent(action.chatId!);
+    final encodedChatId = Uri.encodeComponent(activeCall.localChatId);
     final route = action.kind == 'video'
         ? '/call/video/$encodedChatId?incoming=1'
         : '/call/voice/$encodedChatId?incoming=1';
@@ -269,7 +270,7 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
     ref.read(pendingIncomingCallNavigationProvider.notifier).state = null;
     final kind = session.kind == CallKind.video ? 'video' : 'voice';
     ref.read(appRouterProvider).go(
-      '/call/$kind/${Uri.encodeComponent(session.chatId)}?incoming=1',
+      '/call/$kind/${Uri.encodeComponent(session.localChatId)}?incoming=1',
     );
   }
 
@@ -374,7 +375,7 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
         return;
       }
 
-      final encodedChatId = Uri.encodeComponent(session.chatId);
+      final encodedChatId = Uri.encodeComponent(session.localChatId);
       final route = session.kind == CallKind.video
           ? '/call/video/$encodedChatId?incoming=1'
           : '/call/voice/$encodedChatId?incoming=1';

@@ -51,7 +51,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               offer?.session.callId == session.callId) {
             final kind = session.kind == CallKind.video ? 'video' : 'voice';
             final allowedPath =
-                '/call/$kind/${Uri.encodeComponent(session.chatId)}';
+                '/call/$kind/${Uri.encodeComponent(session.localChatId)}';
             if (path == allowedPath) return null;
           }
         }
@@ -92,7 +92,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           if (session != null && session.state != CallState.ended && session.state != CallState.failed &&
               state.uri.queryParameters['incoming'] == '1') {
             final kind = session.kind == CallKind.video ? 'video' : 'voice';
-            final allowedPath = '/call/$kind/${Uri.encodeComponent(session.chatId)}';
+            final allowedPath = '/call/$kind/${Uri.encodeComponent(session.localChatId)}';
             if (path == allowedPath) return null;
           }
         }

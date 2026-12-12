@@ -60,7 +60,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
         session.state != CallState.failed &&
         currentUri.queryParameters['incoming'] == '1') {
       final kind = session.kind == CallKind.video ? 'video' : 'voice';
-      if (currentUri.path == '/call/$kind/${Uri.encodeComponent(session.chatId)}') return;
+      if (currentUri.path == '/call/$kind/${Uri.encodeComponent(session.localChatId)}') return;
     }
 
     final biometricEnabled =

@@ -42,12 +42,15 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
   Offset _pipOffset = const Offset(16, 60);
   CallSession? _session;
   bool _closingCallScreen = false;
+  late final ProviderContainer _container;
+  bool _renderersReady = false;
   Timer? _elapsedTimer;
   StreamSubscription<CallSession?>? _sessionSubscription;
 
   @override
   void initState() {
     super.initState();
+    _container = ProviderScope.containerOf(context, listen: false);
     CallSystemUi.enter();
     _speakerOn = ref.read(restoredCallSpeakerOnProvider) ?? true;
     ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
@@ -55,12 +58,19 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
   }
 
   Future<void> _initCall() async {
-    await _localRenderer.initialize();
-    await _remoteRenderer.initialize();
+    try {
+      await _localRenderer.initialize();
+      await _remoteRenderer.initialize();
+      _renderersReady = true;
+    } catch (error) {
+      print('CALL_RENDERER_INIT_FAILED: $error');
+      await _releaseRenderers();
+      if (mounted) _closeCallScreen();
+      return;
+    }
 
     if (!mounted) {
-      await _localRenderer.dispose();
-      await _remoteRenderer.dispose();
+      await _releaseRenderers();
       return;
     }
 
@@ -69,7 +79,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
 
     final active = coordinator.activeSession;
     final hasExistingSession = active != null &&
-        active.chatId == widget.chatId &&
+        active.localChatId == widget.chatId &&
         active.kind == CallKind.video &&
         active.state != CallState.ended && active.state != CallState.failed;
     if (hasExistingSession) {
@@ -84,7 +94,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
         }
         return;
       }
-      if (session.chatId != widget.chatId ||
+      if (session.localChatId != widget.chatId ||
           session.kind != CallKind.video) {
         return;
       }
@@ -111,7 +121,11 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     );
     _syncProximity();
 
-    if (widget.incoming || hasExistingSession) {
+    if (widget.incoming && !hasExistingSession) {
+      _closeCallScreen();
+      return;
+    }
+    if (hasExistingSession) {
       return;
     }
 
@@ -154,12 +168,14 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
 
       if (!ref.read(isUnlockedProvider)) {
         context.go('/unlock');
       } else if (context.canPop()) {
         context.pop();
+      } else if (_session == null && widget.incoming) {
+        context.go('/chats');
       } else {
         context.go('/chat/${Uri.encodeComponent(widget.chatId)}');
       }
@@ -179,14 +195,14 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     if (!_canMinimize || session == null || session.callId.isEmpty) return;
     ref.read(minimizedCallProvider.notifier).state = MinimizedCall(
       kind: MinimizedCallKind.video,
-      chatId: session.chatId,
+      chatId: session.localChatId,
       callId: session.callId,
       title: session.remoteNickname ?? widget.chatId,
       speakerOn: _speakerOn,
     );
     unawaited(ref.read(callPlatformBridgeProvider)
         .setCallProximityEnabled(false));
-    context.go('/chat/${Uri.encodeComponent(session.chatId)}');
+    context.go('/chat/${Uri.encodeComponent(session.localChatId)}');
   }
 
   Future<void> _toggleVideo() async {
@@ -208,6 +224,16 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     }
   }
 
+  Future<void> _releaseRenderers() async {
+    for (final renderer in [_localRenderer, _remoteRenderer]) {
+      try {
+        await renderer.dispose();
+      } catch (error) {
+        print('CALL_RENDERER_RELEASE_FAILED: $error');
+      }
+    }
+  }
+
   @override
   void dispose() {
     _sessionSubscription?.cancel();
@@ -217,25 +243,26 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     final session = coordinator?.activeSession;
 
     final upgradingToGroup =
-        ref.read(groupCallCoordinatorProvider).isDirectUpgradeInProgress;
+        _container.read(groupCallCoordinatorProvider).isDirectUpgradeInProgress;
     if (coordinator != null &&
         session != null &&
-        session.chatId == widget.chatId &&
+        session.callId == _session?.callId &&
+        !session.isTerminal &&
+        session.localChatId == widget.chatId &&
         session.kind == CallKind.video) {
       if (!upgradingToGroup &&
-          ref.read(minimizedCallProvider)?.callId != session.callId) {
+          _container.read(minimizedCallProvider)?.callId != session.callId) {
         unawaited(coordinator.endActiveCall());
       }
-      coordinator.detachRenderers(
-        local: _localRenderer,
-        remote: _remoteRenderer,
-      );
     }
+    coordinator?.detachRenderers(
+      local: _localRenderer,
+      remote: _remoteRenderer,
+    );
 
-    unawaited(ref.read(callPlatformBridgeProvider)
+    unawaited(_container.read(callPlatformBridgeProvider)
         .setCallProximityEnabled(false));
-    _localRenderer.dispose();
-    _remoteRenderer.dispose();
+    if (_renderersReady) unawaited(_releaseRenderers());
     CallSystemUi.leave();
     super.dispose();
   }
@@ -463,7 +490,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
                             ))
                         : null,
                     onEndCall: () async {
-                      await _callCoordinator?.endActiveCall();
+                      await _callCoordinator?.endActiveCall(expectedCallId: _session?.callId ?? '');
                       if (mounted) _closeCallScreen();
                     },
                   ),

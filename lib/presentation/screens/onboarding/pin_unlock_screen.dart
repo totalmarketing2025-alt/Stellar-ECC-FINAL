@@ -55,7 +55,7 @@ class _PinUnlockScreenState extends ConsumerState<PinUnlockScreen> {
         ref.read(pendingIncomingCallNavigationProvider.notifier).state = null;
         final kind = session.kind == CallKind.video ? 'video' : 'voice';
         context.go(
-          '/call/$kind/${Uri.encodeComponent(session.chatId)}?incoming=1',
+          '/call/$kind/${Uri.encodeComponent(session.localChatId)}?incoming=1',
         );
       } else {
         ref.read(pendingIncomingCallNavigationProvider.notifier).state = null;
