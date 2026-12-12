@@ -525,9 +525,11 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
         );
       }
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(stellarFriendlyError(context))),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarFriendlyError(context))),
+        );
+      }
     } finally {
       if (mounted) setState(() => _reacting = false);
     }
@@ -540,9 +542,11 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
       await ref.read(storiesServiceProvider).delete(nickname: nickname, storyId: _story.id);
       if (mounted) Navigator.pop(context);
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(stellarFriendlyError(context))),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(stellarFriendlyError(context))),
+        );
+      }
     }
   }
 
