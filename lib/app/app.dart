@@ -437,7 +437,7 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
     final router = ref.watch(appRouterProvider);
 
     return MaterialApp.router(
-      title: 'Stellar ECC',
+      title: Platform.isAndroid || Platform.isWindows ? 'Stellar' : 'Stellar ECC',
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.dark,
       darkTheme: StellarTheme.dark(),
