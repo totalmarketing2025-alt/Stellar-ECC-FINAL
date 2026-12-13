@@ -1070,7 +1070,29 @@ function json(data, status = 200) {
   });
 }
 
+function pendingTurnChallenges(record) {
+  // Older workers stored a single challenge. Accept it through its original expiry.
+  return (record?.pending ?? [record]).filter(item =>
+    item?.challenge && Number(item.expiresAt) > Date.now());
+}
+
 export class DirectoryStore {
+  // Best-effort per-instance burst control after authentication. No persistent
+  // user metadata. Allow repeated calls and the three recovery attempts.
+  turnWindows = new Map();
+
+  allowTurnRequest(key) {
+    const now = Date.now();
+    const window = this.turnWindows.get(key);
+    if (window && window.until > now) return ++window.count <= 30;
+    this.turnWindows.delete(key);
+    if (this.turnWindows.size >= 4096) {
+      this.turnWindows.delete(this.turnWindows.keys().next().value);
+    }
+    this.turnWindows.set(key, { until: now + 60000, count: 1 });
+    return true;
+  }
+
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
@@ -2161,13 +2183,14 @@ export class DirectoryStore {
       const challengeKey =
         `turn-challenge:${nickname}:${deviceId}:${registrationId}`;
 
-      await this.ctx.storage.put(
-        challengeKey,
-        {
-          challenge,
-          expiresAt,
-        },
-      );
+      // Group upgrades and network changes can overlap. Keep a bounded
+      // set per device so a later challenge cannot invalidate the first.
+      await this.ctx.storage.transaction(async tx => {
+        const prior = await tx.get(challengeKey);
+        const pending = pendingTurnChallenges(prior).slice(-3);
+        pending.push({ challenge, expiresAt });
+        await tx.put(challengeKey, { pending });
+      });
 
       return json({
         challenge,
@@ -2224,11 +2247,7 @@ export class DirectoryStore {
 
       const stored = await this.ctx.storage.get(challengeKey);
 
-      if (
-        !stored ||
-        stored.challenge !== challenge ||
-        Number(stored.expiresAt) < Date.now()
-      ) {
+      if (!pendingTurnChallenges(stored).some(item => item.challenge === challenge)) {
         return json({ error: "Invalid or expired TURN challenge" }, 401);
       }
 
@@ -2252,7 +2271,23 @@ export class DirectoryStore {
         }, 401);
       }
 
-      await this.ctx.storage.delete(challengeKey);
+      // Consume once after signature verification, including concurrent retries.
+      const consumed = await this.ctx.storage.transaction(async tx => {
+        const current = await tx.get(`user:${nickname}`);
+        if (current?.bundle?.identityKey !== bundle.identityKey ||
+            current.bundle.deviceId !== deviceId ||
+            Number(current.bundle.registrationId) !== registrationId) return false;
+        const pending = pendingTurnChallenges(await tx.get(challengeKey));
+        const rest = pending.filter(item => item.challenge !== challenge);
+        if (rest.length === pending.length) return false;
+        if (rest.length) await tx.put(challengeKey, { pending: rest });
+        else await tx.delete(challengeKey);
+        return true;
+      });
+      if (!consumed) return json({ error: "Expired TURN challenge" }, 401);
+      if (!this.allowTurnRequest(challengeKey)) {
+        return json({ error: "Too many TURN requests" }, 429);
+      }
 
       const turnKeyId = String(this.env.TURN_KEY_ID || "").trim();
       const turnKeySecret = String(this.env.TURN_KEY_SECRET || "").trim();
@@ -2268,68 +2303,37 @@ export class DirectoryStore {
         encodeURIComponent(turnKeyId) +
         "/credentials/generate-ice-servers";
 
-      let turnResponse;
-
+      let turnData;
+      const controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort(), 6000);
       try {
-        turnResponse = await fetch(turnUrl, {
+        const response = await fetch(turnUrl, {
           method: "POST",
+          signal: controller.signal,
           headers: {
             "Authorization": `Bearer ${turnKeySecret}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            ttl: 3600,
-          }),
+          body: JSON.stringify({ ttl: 3600 }),
         });
-      } catch (error) {
-        console.error("TURN_UPSTREAM_FETCH_FAILED", JSON.stringify({
-          errorName: error instanceof Error ? error.name : "UnknownError",
-          message: String(
-            error instanceof Error ? error.message : error
-          ).slice(0, 240),
-        }));
-
-        return json({
-          error: "TURN credential generation request failed",
-        }, 502);
-      }
-
-      if (!turnResponse.ok) {
-        const contentType =
-          turnResponse.headers.get("content-type") || "";
-        let providerError = "";
-
-        try {
-          const responseBody = await turnResponse.text();
-
-          providerError = responseBody
-            .replace(
-              /Bearer\s+[^\s"'\\]}]+/gi,
-              "Bearer [REDACTED]"
-            )
-            .replace(
-              /(authorization|token|secret|api[_-]?key)(\s*["']?\s*[:=]\s*["']?)[^\s"'\\]},]+/gi,
-              "$1$2[REDACTED]"
-            )
-            .slice(0, 400);
-        } catch (error) {
-          providerError =
-            `<body-read-failed:${error instanceof Error ? error.name : "UnknownError"}>`;
+        if (!response.ok) {
+          console.error("TURN_UPSTREAM_HTTP_ERROR", response.status);
+          return json({ error: "TURN credential generation failed" }, 502);
         }
-
-        console.error("TURN_UPSTREAM_HTTP_ERROR", JSON.stringify({
-          status: turnResponse.status,
-          contentType: contentType.slice(0, 100),
-          providerError,
-        }));
-
-        return json({
-          error: "TURN credential generation failed",
-          status: turnResponse.status,
-        }, 502);
+        turnData = await response.json();
+        if (!Array.isArray(turnData?.iceServers) ||
+            !turnData.iceServers.some(server => server?.username && server?.credential &&
+              [server.urls].flat().some(url => typeof url === "string" && /^turns?:/i.test(url)))) {
+          console.error("TURN_UPSTREAM_INVALID_RESPONSE");
+          return json({ error: "Invalid TURN response" }, 502);
+        }
+      } catch {
+        const timeout = controller.signal.aborted;
+        console.error(timeout ? "TURN_UPSTREAM_TIMEOUT" : "TURN_UPSTREAM_FAILED");
+        return json({ error: "TURN service unavailable" }, timeout ? 504 : 502);
+      } finally {
+        clearTimeout(deadline);
       }
-
-      const turnData = await turnResponse.json();
 
       return new Response(
         JSON.stringify(turnData),

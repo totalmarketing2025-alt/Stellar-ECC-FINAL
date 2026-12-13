@@ -27,6 +27,14 @@ class _Bridge extends Fake implements CallPlatformBridge {
 class _Service extends Fake implements CallService {
   int starts = 0;
   int restarts = 0;
+  int ends = 0;
+  bool failEnd = false;
+  Completer<void>? delayedRestart;
+  @override
+  Future<void> endForRemote(String remoteNickname) async {
+    ends++;
+    if (failEnd) throw StateError('native call already closed');
+  }
   int answers = 0;
   @override
   void Function(RTCPeerConnectionState state)? onConnectionStateChanged;
@@ -55,6 +63,7 @@ class _Service extends Fake implements CallService {
   @override
   Future<void> startIceRestart({required String remoteNickname}) async {
     restarts++;
+    await delayedRestart?.future;
   }
 
   @override
@@ -157,5 +166,64 @@ void main() {
     expect(service.restarts, 1);
     expect(calls.activeSession?.state, CallState.connected);
     expect(calls.activeSession?.callId, session.callId);
+  });
+
+  Future<void> connect() async {
+    await calls.startOutgoing(remoteNickname: 'caller', chatId: 'direct_caller', video: false);
+    service.onConnectionStateChanged!(
+      RTCPeerConnectionState.RTCPeerConnectionStateConnected,
+    );
+  }
+
+  void disconnect() => service.onConnectionStateChanged!(
+    RTCPeerConnectionState.RTCPeerConnectionStateDisconnected,
+  );
+
+  testWidgets('repeated disconnections share three attempts and one deadline', (tester) async {
+    await connect();
+    disconnect();
+    await tester.pump();
+    expect(service.restarts, 1);
+    for (var i = 0; i < 29; i++) {
+      disconnect();
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(service.restarts, 3);
+    expect(calls.activeSession?.state, CallState.reconnecting);
+    await tester.pump(const Duration(seconds: 1));
+    expect(calls.activeSession, isNull);
+    expect(service.ends, 1);
+  });
+
+  testWidgets('late restart from an earlier outage cannot schedule extra retries', (tester) async {
+    await connect();
+    final first = Completer<void>();
+    service.delayedRestart = first;
+    disconnect();
+    await tester.pump();
+    service.onConnectionStateChanged!(RTCPeerConnectionState.RTCPeerConnectionStateConnected);
+    service.delayedRestart = null;
+    disconnect();
+    await tester.pump();
+    first.complete();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 9));
+    expect(service.restarts, 3);
+    service.onConnectionStateChanged!(RTCPeerConnectionState.RTCPeerConnectionStateConnected);
+    await tester.pump(const Duration(seconds: 35));
+    expect(calls.activeSession?.state, CallState.connected);
+    expect(service.ends, 0);
+    await calls.endActiveCall();
+  });
+
+  testWidgets('native cleanup failure does not prevent the next call', (tester) async {
+    await connect();
+    service.failEnd = true;
+    await calls.endActiveCall();
+    expect(calls.activeSession, isNull);
+    service.failEnd = false;
+    await connect();
+    expect(service.starts, 2);
+    await calls.endActiveCall();
   });
 }
