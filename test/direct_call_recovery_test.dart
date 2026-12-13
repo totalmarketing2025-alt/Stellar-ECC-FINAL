@@ -182,7 +182,7 @@ void main() {
   testWidgets('repeated disconnections share three attempts and one deadline', (tester) async {
     await connect();
     disconnect();
-    await tester.pump();
+    await tester.pump(Duration.zero);
     expect(service.restarts, 1);
     for (var i = 0; i < 29; i++) {
       disconnect();
@@ -200,13 +200,13 @@ void main() {
     final first = Completer<void>();
     service.delayedRestart = first;
     disconnect();
-    await tester.pump();
+    await tester.pump(Duration.zero);
     service.onConnectionStateChanged!(RTCPeerConnectionState.RTCPeerConnectionStateConnected);
     service.delayedRestart = null;
     disconnect();
-    await tester.pump();
+    await tester.pump(Duration.zero);
     first.complete();
-    await tester.pump();
+    await tester.pump(Duration.zero);
     await tester.pump(const Duration(seconds: 9));
     expect(service.restarts, 3);
     service.onConnectionStateChanged!(RTCPeerConnectionState.RTCPeerConnectionStateConnected);

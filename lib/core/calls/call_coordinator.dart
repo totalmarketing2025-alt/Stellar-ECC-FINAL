@@ -253,6 +253,8 @@ class CallCoordinator {
 
     // A repeated event must never reset the deadline or the attempt budget.
     if (_disconnectGraceTimeout != null) return;
+    _iceRestartRetryTimer?.cancel();
+    _iceRestartRetryTimer = null;
     _cancelConnectionTimeout();
     final callId = session.callId;
     print('CALL_RECONNECTING: reason=$reason');
@@ -385,12 +387,17 @@ class CallCoordinator {
     try {
       final remote = session.remoteNickname;
       if (remote != null && remote.isNotEmpty) {
-        await _callService.endForRemote(remote);
+        await _callService.endForRemote(remote).timeout(const Duration(seconds: 4));
       } else {
-        await _callService.end();
+        await _callService.end(expectedCallId: callId).timeout(const Duration(seconds: 4));
       }
     } catch (error) {
-      print('CALL_DISCONNECTED_CLEANUP_FAILED: $error');
+      print('CALL_DISCONNECTED_CLEANUP_FAILED: ${error.runtimeType}');
+      if (!_disposed && _activeSession?.callId == callId) {
+        unawaited(_callService.end(expectedCallId: callId).catchError(
+          (Object error) => print('CALL_RELEASE_FAILED: ${error.runtimeType}'),
+        ));
+      }
     }
 
     // A delayed cleanup must never clear a replacement call.
@@ -1374,6 +1381,8 @@ class CallCoordinator {
         _stopCallAudio(session.callId);
         _disconnectGraceTimeout?.cancel();
         _disconnectGraceTimeout = null;
+        _iceRestartRetryTimer?.cancel();
+        _iceRestartRetryTimer = null;
         _outgoingRingTimeout?.cancel();
         _outgoingRingTimeout = null;
         _pendingIncomingIceSignals.clear();
@@ -1709,6 +1718,10 @@ class CallCoordinator {
         break;
 
       case 'end':
+        _disconnectGraceTimeout?.cancel();
+        _disconnectGraceTimeout = null;
+        _iceRestartRetryTimer?.cancel();
+        _iceRestartRetryTimer = null;
         _stopCallAudio(session.callId);
         _publishHistory(
           session,
@@ -1734,6 +1747,8 @@ class CallCoordinator {
   }
 
   void clear() {
+    _iceRestartRetryTimer?.cancel();
+    _iceRestartRetryTimer = null;
     _stopCallAudio(_activeSession?.callId);
     _ringTimeout?.cancel();
     _disconnectGraceTimeout?.cancel();
