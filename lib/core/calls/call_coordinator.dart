@@ -421,9 +421,7 @@ class CallCoordinator {
     if (!await _platformBridge.requestCallPermissions(video: video)) {
       throw StateError('Microphone and camera permission are required for this call');
     }
-    // Full-screen call access is optional. Request it only after the user
-    // starts a call; ordinary call notifications remain available if denied.
-    await _platformBridge.requestFullScreenCallAccess();
+    // Special access is opt-in from Settings. Outgoing calls do not need it.
     if (_disposed || _activeSession != null || isGroupCallActive?.call() == true) {
       throw StateError('Call superseded while requesting permissions');
     }

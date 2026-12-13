@@ -183,7 +183,10 @@ class WantedModeForegroundService : Service() {
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
-            if (Build.VERSION.SDK_INT >= 29) {
+            if (Build.VERSION.SDK_INT >= 34 && BuildConfig.PLAY_DISTRIBUTION) {
+                startForeground(NOTIFICATION_ID, buildNotification(),
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else if (Build.VERSION.SDK_INT >= 29 && !BuildConfig.PLAY_DISTRIBUTION) {
                 startForeground(NOTIFICATION_ID, buildNotification(),
                     android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             } else {

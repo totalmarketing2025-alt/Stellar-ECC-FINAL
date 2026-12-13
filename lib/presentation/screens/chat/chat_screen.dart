@@ -696,7 +696,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             replyMessage: message.replyToId == null
                                 ? null
                                 : messagesById[message.replyToId],
-                            onReport: message.isDeleted || message.senderId.trim().toLowerCase() == localNickname.trim().toLowerCase()
+                            onReport: localNickname == null || message.isDeleted ||
+                                    message.senderId.trim().toLowerCase() == localNickname.trim().toLowerCase()
                                 ? null
                                 : () => reportContent(context, ref, author: message.senderId,
                                     id: message.messageId, story: false),

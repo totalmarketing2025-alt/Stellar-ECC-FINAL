@@ -54,6 +54,7 @@ android {
     sourceSets {
         if (playDistribution) {
             release.manifest.srcFile 'src/play/AndroidManifest.xml'
+            debug.manifest.srcFile 'src/play/AndroidManifest.xml'
         }
         main.java.srcDirs += 'src/main/kotlin'
     }
