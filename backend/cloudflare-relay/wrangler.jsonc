@@ -4,6 +4,7 @@
   "main": "src/index.js",
   "compatibility_date": "2026-09-06",
   "keep_vars": true,
+  "triggers": { "crons": ["7 * * * *"] },
   "observability": {
     "logs": {
       "enabled": true,

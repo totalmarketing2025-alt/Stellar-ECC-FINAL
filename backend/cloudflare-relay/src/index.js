@@ -2599,6 +2599,52 @@ export class RelayRoom {
 }
 
 
+// UTC cron runs hourly at :07. A local clock check covers both Skopje
+// offsets and lets later invocations recover from a missed morning run.
+const dailyQuotes = [
+  "A small step today beats a perfect plan tomorrow.",
+  "Patience makes the path stronger and progress last longer.",
+  "Every good conversation begins with honest listening.",
+  "Knowledge grows when we share it.",
+  "You do not have to be the fastest; keep moving forward.",
+  "A calm mind sees opportunities that haste can miss.",
+  "Trust is built through small actions, every day.",
+  "Start with what you have and improve it along the way.",
+  "Kindness is a strength that needs no permission.",
+  "Mistakes become directions when we learn from them.",
+  "A good idea matters more when you put it into action.",
+  "Silence can be the best beginning for a clear thought.",
+  "Collaboration turns different views into shared progress.",
+  "Resilience is taking one more small step.",
+  "Time invested in people is never wasted.",
+  "Clarity begins when you ask the right question.",
+  "Every day is a chance to be a little better than yesterday.",
+  "A reliable path is built one thoughtful step at a time.",
+  "Courage is starting before you have a perfect plan.",
+  "When we help one another, we move forward together."
+];
+const quoteClock = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Europe/Skopje", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+function quoteSlot(time) {
+  const parts = Object.fromEntries(quoteClock.formatToParts(time)
+    .map(({ type, value }) => [type, value]));
+  const localMinutes = Number(parts.hour) * 60 + Number(parts.minute);
+  if (localMinutes < 487) return null;
+  return {
+    day: [parts.year, parts.month, parts.day].join("-"),
+    due: Math.floor(time / 60000 - localMinutes + 487) * 60000,
+  };
+}
+
+async function quoteIndex(day) {
+  const bytes = new TextEncoder().encode("stellar-quote:" + day);
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return new DataView(hash).getUint32(0) % dailyQuotes.length;
+}
+
 export class ModerationRoom {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -3107,8 +3153,6 @@ export class ModerationRoom {
       mime = body.attachmentMimeType;
     }
 
-    const id = crypto.randomUUID();
-    const createdAt = Date.now();
     const createdBy =
       typeof session.username === "string" &&
       session.username.length > 0 &&
@@ -3116,6 +3160,47 @@ export class ModerationRoom {
         ? session.username
         : "admin";
 
+    return this.storeBroadcast(body, mime, createdBy, Date.now());
+  }
+
+  publishDailyQuote(slot, index, now) {
+    const { sql } = this.ctx.storage;
+    const prefix = "Quote of the Day | ";
+    const title = prefix + slot.day;
+    const messageFor = (i) => "“" + dailyQuotes[i] + "”\n\n— Stellar" +
+      "\n\nDownload the latest Android version with updates and bug fixes:\n" +
+      "https://www.stellarecc.com/#download";
+
+    // Keep the daily marker after the broadcast expires or is replaced.
+    return this.ctx.storage.transactionSync(() => {
+      sql.exec(`CREATE TABLE IF NOT EXISTS daily_quote_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1), day TEXT NOT NULL, last_index INTEGER
+      )`);
+      const last = sql.exec("SELECT day, last_index FROM daily_quote_state WHERE id = 1").toArray()[0];
+      if (last && last.day >= slot.day) return "already-processed";
+      const latest = sql.exec(
+        "SELECT title, message, created_at FROM moderation_broadcasts ORDER BY created_at DESC LIMIT 1",
+      ).toArray()[0];
+      const mark = (value) => sql.exec(
+        "INSERT OR REPLACE INTO daily_quote_state (id, day, last_index) VALUES (1, ?, ?)",
+        slot.day, value,
+      );
+      if (latest && (latest.title === title || latest.created_at >= slot.due)) {
+        mark(last?.last_index ?? null);
+        return "existing-broadcast";
+      }
+      if (last?.last_index === index ||
+          (latest?.title.startsWith(prefix) && latest.message === messageFor(index))) {
+        index = (index + 1) % dailyQuotes.length;
+      }
+      this.storeBroadcast({ title, message: messageFor(index) }, null, "Stellar", now);
+      mark(index);
+      return "published";
+    });
+  }
+
+  storeBroadcast(body, mime, createdBy, createdAt) {
+    const id = crypto.randomUUID();
     const previousBroadcasts = this.ctx.storage.sql.exec(
       `SELECT broadcast_id FROM moderation_broadcasts`,
     ).toArray();
@@ -3762,6 +3847,15 @@ export class ModerationRoom {
 
   async fetch(request) {
     const url = new URL(request.url);
+
+    // Only the scheduled handler calls this private Durable Object URL.
+    if (url.href === "https://moderation.internal/daily-quote" && request.method === "POST") {
+      const now = Date.now();
+      const slot = quoteSlot(now);
+      if (!slot) return Response.json({ result: "before-schedule" });
+      const index = await quoteIndex(slot.day);
+      return Response.json({ result: this.publishDailyQuote(slot, index, now) });
+    }
 
     if (url.pathname === "/v1/internal/account-delete") {
       if (request.method !== "POST") {
@@ -5784,6 +5878,14 @@ export class ModerationRoom {
 }
 
 export default {
+  async scheduled(controller, env) {
+    if (!quoteSlot(controller.scheduledTime)) return;
+    const room = env.MODERATION.get(env.MODERATION.idFromName("global"));
+    const response = await room.fetch("https://moderation.internal/daily-quote", { method: "POST" });
+    if (!response.ok) throw new Error("Daily quote failed: " + response.status);
+    console.log("Daily quote:", (await response.json()).result);
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
 
