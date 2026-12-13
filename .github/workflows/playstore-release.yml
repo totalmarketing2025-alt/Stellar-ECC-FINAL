@@ -147,7 +147,7 @@ jobs:
           apk="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$apk"
           release_title="Stellar ECC $version — Android & Windows"
-          release_notes="Signed Android release for Stellar ECC $version. Adds Android incoming-call lock-screen access checks and direct guidance to the notification settings that control call alerts."
+          release_notes="Signed Android release for Stellar ECC $version. Includes user blocking, message and Story reporting, improved call recovery and updated Android permissions."
 
           if gh release view "$tag" --json tagName >/dev/null 2>&1; then
             gh release upload "$tag" "$apk#Stellar ECC $version APK" --clobber
