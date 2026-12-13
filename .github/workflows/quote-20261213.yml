@@ -1,0 +1,53 @@
+name: Publish Stellar quote for December 13
+on:
+  push:
+    branches: [ops/stellar-quote-20261213]
+permissions: {}
+concurrency: stellar-quote-20261213
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check current announcement, publish once and verify
+        env:
+          MODERATOR_USERNAME: ${{ secrets.MODERATOR_USERNAME }}
+          MODERATOR_PASSWORD: ${{ secrets.MODERATOR_PASSWORD }}
+        run: |
+          node --input-type=module <<'NODE'
+          const day = new Intl.DateTimeFormat('sv-SE', {timeZone:'Europe/Skopje'}).format(new Date());
+          if(day !== '2026-12-13') throw Error('Outside the authorized day');
+          const root = 'https://stellar-ecc-final.totalmarketing2025.workers.dev/v1/moderation/admin/';
+          let token;
+          async function call(path, data) {
+            const resp = await fetch(root+path, {
+              redirect:'error', signal:AbortSignal.timeout(15000),
+              method:data?'POST':'GET',
+              headers:{'Content-Type':'application/json', ...(token?{Authorization:'Bearer '+token}:{})},
+              body:data?JSON.stringify(data):undefined
+            });
+            if(!resp.ok) throw Error('Stellar returned HTTP '+resp.status);
+            return resp.json();
+          }
+          const {MODERATOR_USERNAME:username, MODERATOR_PASSWORD:password}=process.env;
+          if(!username||!password) throw Error('Missing configuration');
+          token=(await call('login',{username,password})).token;
+          if(typeof token!=='string'||!token) throw Error('Missing session');
+          async function current(){
+            const data=await call('broadcasts?limit=1');
+            if(!Array.isArray(data.broadcasts)) throw Error('Unexpected response');
+            return data.broadcasts[0];
+          }
+          const title='Quote of the Day | '+day;
+          const message='“Every day is a chance to be a little better than yesterday.”\n\n— Stellar\n\nDownload the latest Android version with updates and bug fixes:\nhttps://www.stellarecc.com/#download';
+          const old=await current();
+          if(old && old.title!==title && !old.title?.startsWith('Quote of the Day | ')) throw Error('Existing manual announcement preserved');
+          if(old?.title!==title){
+            const result=await call('broadcasts',{title,message});
+            if(result.broadcast?.message!==message) throw Error('Unconfirmed publication');
+            console.log('STELLAR_CREATED');
+          } else console.log('STELLAR_ALREADY_PRESENT');
+          const item=await current();
+          if(item?.title!==title || item.message!==message) throw Error('Readback mismatch');
+          console.log('STELLAR_VERIFIED '+new Date(item.created_at).toISOString());
+          NODE
