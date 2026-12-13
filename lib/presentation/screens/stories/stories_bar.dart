@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import '../../widgets/user_safety.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -65,7 +66,9 @@ class _StoriesBarState extends ConsumerState<StoriesBar> {
     final nickname = ref.watch(localNicknameProvider) ?? '';
     final chats = ref.watch(chatListProvider).valueOrNull ?? const <Chat>[];
     final now = DateTime.now().millisecondsSinceEpoch;
-    final activeStories = _stories.where((story) => story.expiresAt > now).toList();
+    final blocked = ref.watch(blockedUsersProvider).valueOrNull;
+    final activeStories = _stories.where((story) => story.expiresAt > now &&
+        blocked != null && !blocked.contains(story.owner.trim().toLowerCase())).toList();
     final storiesByOwner = groupStoriesByOwner(activeStories);
     final own = storiesByOwner.remove(nickname.toLowerCase()) ?? <StellarStory>[];
     return SizedBox(
@@ -115,7 +118,10 @@ class _StoriesBarState extends ConsumerState<StoriesBar> {
 
   Future<void> _composeStory(List<Chat> chats) async {
     if (_working) return;
+    final blocked = ref.read(blockedUsersProvider).valueOrNull;
+    if (blocked == null) return;
     final eligible = chats.where((chat) =>
+        !blocked.contains(chat.peerName?.trim().toLowerCase()) &&
         chat.chatType == ChatType.direct &&
         (chat.peerName?.trim().isNotEmpty ?? false)).toList();
     if (eligible.isEmpty) {
@@ -428,6 +434,16 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
           const SizedBox(width: 10),
           Expanded(child: Text(story.owner,
               style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600))),
+          if (!isOwn)
+            IconButton(tooltip: stellarText(context, 'Report story'),
+              onPressed: () async {
+                _expiryTimer?.cancel();
+                try {
+                  await reportContent(context, ref, author: story.owner, id: story.id, story: true);
+                } finally {
+                  if (mounted) _startExpiryTimer();
+                }
+              }, icon: const Icon(Icons.flag_outlined, color: Colors.white)),
           if (isOwn) ...[
             IconButton(tooltip: stellarText(context, 'Delete Story'),
               onPressed: _delete, icon: const Icon(Icons.delete_outline, color: Colors.white)),

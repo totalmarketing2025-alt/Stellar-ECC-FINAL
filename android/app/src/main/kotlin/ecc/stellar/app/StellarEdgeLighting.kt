@@ -44,7 +44,7 @@ object StellarEdgeLighting {
         if (value) handler.post { clearCurrent() }
     }
 
-    fun supported(): Boolean = Build.VERSION.SDK_INT >= 26
+    fun supported(): Boolean = !BuildConfig.PLAY_DISTRIBUTION && Build.VERSION.SDK_INT >= 26
 
     fun permissionGranted(context: Context): Boolean =
         supported() && Settings.canDrawOverlays(context)

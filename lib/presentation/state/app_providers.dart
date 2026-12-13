@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../core/security/blocked_users.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -171,6 +172,8 @@ final callServiceProvider = Provider<CallService>((ref) {
 
 final Provider<CallCoordinator> callCoordinatorProvider = Provider<CallCoordinator>((ref) {
   final coordinator = CallCoordinator(
+    isBlocked: (peer) async =>
+        (await ref.read(blockedUsersProvider.future)).contains(peerKey(peer)),
     signalRouter: ref.watch(callSignalRouterProvider),
     callService: ref.watch(callServiceProvider),
     platformBridge: ref.watch(callPlatformBridgeProvider),
@@ -432,6 +435,10 @@ class LocalNicknameController extends StateNotifier<String?> {
 
   static const _storageKey = 'stellar.local_nickname';
 
+  void restoreBackgroundIdentity(String nickname) {
+    state = nickname;
+  }
+
   Future<void> load() async {
     final value = await _keyStore.readSecret(_storageKey);
     state = value == null ? null : String.fromCharCodes(value);
@@ -454,16 +461,26 @@ class LocalNicknameController extends StateNotifier<String?> {
       Uint8List.fromList(value.codeUnits),
     );
 
+    await BlockedUsers.syncCalls(await BlockedUsers(_keyStore, value).read());
     state = value;
     await _relayClient.connect(peer: value);
   }
 
   Future<void> clear() async {
+    await BlockedUsers.syncCalls(const []);
     await _keyStore.deleteSecret(_storageKey);
     state = null;
     await _relayClient.disconnect();
   }
 }
+
+final blockedStoreProvider = Provider<BlockedUsers>((ref) =>
+    BlockedUsers(ref.watch(platformKeyStoreProvider), ref.watch(localNicknameProvider) ?? ''));
+
+final blockedUsersProvider = FutureProvider<Set<String>>((ref) async {
+  final users = await ref.watch(blockedStoreProvider).read();
+  return users;
+});
 
 final localNicknameProvider =
     StateNotifierProvider<LocalNicknameController, String?>((ref) {
@@ -536,6 +553,8 @@ final Provider<ChatRepository> chatRepositoryProvider =
     );
   }
   final repository = ChatRepository(
+    isBlocked: (peer) async =>
+        (await ref.read(blockedUsersProvider.future)).contains(peerKey(peer)),
     db: ref.watch(databaseProvider),
     sessionManager: ref.watch(sessionManagerProvider),
     groupCrypto: ref.watch(groupCryptoProvider),

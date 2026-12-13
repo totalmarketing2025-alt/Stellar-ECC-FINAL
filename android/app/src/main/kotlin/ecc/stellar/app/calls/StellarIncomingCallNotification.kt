@@ -190,10 +190,10 @@ object StellarIncomingCallNotification {
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setContentIntent(contentPending)
-                .setFullScreenIntent(
-                    fullScreenPending,
-                    true
-                )
+
+        if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
+            builder.setFullScreenIntent(fullScreenPending, true)
+        }
 
 
         // CallStyle already provides Answer and Decline on Android 12+.

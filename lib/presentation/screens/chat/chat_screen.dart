@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import '../../widgets/user_safety.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'dart:typed_data';
@@ -361,6 +362,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       data: (chats) => chats.where((c) => c.chatId == widget.chatId).cast<Chat?>().firstOrNull,
       orElse: () => null,
     );
+    final blocked = chat?.chatType == ChatType.direct &&
+        (ref.watch(blockedUsersProvider).valueOrNull?.contains(chat?.peerName?.trim().toLowerCase()) ?? false);
     final groupState = chat?.chatType == ChatType.group
         ? ref.watch(groupMembershipStateProvider(widget.chatId)).asData?.value
         : null;
@@ -475,7 +478,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           IconButton(
             icon: const Icon(Icons.call_outlined),
             tooltip: stellarText(context, "Voice call"),
-            onPressed: chat?.chatType == ChatType.direct
+            onPressed: !blocked && chat?.chatType == ChatType.direct
                 ? () => context.push('/call/voice/${widget.chatId}')
                 : chat?.chatType == ChatType.group && activeGroup
                     ? () => context.push('/group/call/${Uri.encodeComponent(widget.chatId)}')
@@ -484,7 +487,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           IconButton(
             icon: const Icon(Icons.videocam_outlined),
             tooltip: stellarText(context, "Video call"),
-            onPressed: chat?.chatType == ChatType.direct
+            onPressed: !blocked && chat?.chatType == ChatType.direct
                 ? () => context.push('/call/video/${widget.chatId}')
                 : chat?.chatType == ChatType.group && activeGroup
                     ? () => context.push('/group/call/${Uri.encodeComponent(widget.chatId)}?video=1')
@@ -693,6 +696,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             replyMessage: message.replyToId == null
                                 ? null
                                 : messagesById[message.replyToId],
+                            onReport: message.isDeleted || message.senderId.trim().toLowerCase() == localNickname.trim().toLowerCase()
+                                ? null
+                                : () => reportContent(context, ref, author: message.senderId,
+                                    id: message.messageId, story: false),
                             onForward: () => _forwardMessage(message),
                             isOutgoing: message.senderId == localNickname,
                             onReply: () =>
@@ -810,6 +817,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   ),
                 ),
               ),
+            if (blocked)
+              BlockUserTile(chat!.peerName!)
+            else
             _Composer(
               controller: _composerController,
               onSend: _handleSend,

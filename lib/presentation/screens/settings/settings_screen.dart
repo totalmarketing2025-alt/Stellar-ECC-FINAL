@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
+import '../../widgets/user_safety.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:go_router/go_router.dart';
@@ -635,6 +636,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           ),
           _SectionHeader(l10n.privacySection),
           ListTile(
+            leading: const Icon(Icons.block),
+            title: Text(stellarText(context, 'Blocked users')),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => const BlockedUsersScreen(),
+            )),
+          ),
+          ListTile(
             leading: const Icon(Icons.policy_outlined, color: StellarColors.accentBlue),
             title: Text(stellarText(context, "Privacy Policy")),
             subtitle: Text(stellarText(context, "Read how Stellar handles account and device data")),
@@ -737,7 +746,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           ),
 
           _SectionHeader(l10n.notificationsSection),
-          if (Platform.isAndroid)
+          if (Platform.isAndroid && _edgeSupported)
             SwitchListTile(
               activeColor: StellarColors.accentPurple,
               secondary: const Icon(Icons.auto_awesome,

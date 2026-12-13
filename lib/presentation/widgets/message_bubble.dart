@@ -884,6 +884,7 @@ class MessageBubble extends StatelessWidget {
     required this.onReact,
     required this.onDelete,
     this.onEdit,
+    this.onReport,
     this.onDeleteForEveryone,
     this.onTogglePin,
     required this.onLoadAttachment,
@@ -902,6 +903,7 @@ class MessageBubble extends StatelessWidget {
   final void Function(String emoji) onReact;
   final VoidCallback onDelete;
   final VoidCallback? onEdit;
+  final VoidCallback? onReport;
   final VoidCallback? onDeleteForEveryone;
   final VoidCallback? onTogglePin;
   final Future<Uint8List> Function(String blobId) onLoadAttachment;
@@ -939,10 +941,10 @@ class MessageBubble extends StatelessWidget {
       ),
       child: GestureDetector(
         onLongPress: message.isEphemeralAttachment
-            ? null
+            ? onReport
             : () => _showReactionTray(context),
         onSecondaryTap: message.isEphemeralAttachment
-            ? null
+            ? onReport
             : () => _showReactionTray(context),
         child: Column(
           crossAxisAlignment: alignment,
@@ -1169,13 +1171,14 @@ class MessageBubble extends StatelessWidget {
 
   void _showReactionTray(BuildContext context) {
     showModalBottomSheet(
+      isScrollControlled: true,
       context: context,
       backgroundColor: StellarColors.bgElevated,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (sheetContext) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1214,6 +1217,14 @@ class MessageBubble extends StatelessWidget {
                 onTap: () {
                   Navigator.pop(sheetContext);
                   onForward();
+                },
+              ),
+              if (onReport != null) ListTile(
+                leading: const Icon(Icons.flag_outlined),
+                title: Text(stellarText(context, 'Report message')),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  onReport!();
                 },
               ),
               if (!message.isDeleted) ListTile(

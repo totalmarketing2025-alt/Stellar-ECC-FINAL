@@ -366,6 +366,9 @@ class RelayListener {
         return _CallSignalRouteResult.rejected;
       }
 
+      if ((await ref.read(blockedUsersProvider.future)).contains(sender)) {
+        return _CallSignalRouteResult.rejected;
+      }
       final type = signal['type'];
       final callId = signal['callId'];
       final kind = signal['kind'];

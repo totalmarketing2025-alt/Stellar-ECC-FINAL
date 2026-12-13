@@ -17,6 +17,7 @@ class CallCoordinator {
     required CallService callService,
     required CallPlatformBridge platformBridge,
     this.onCallHistoryEvent,
+    this.isBlocked,
     this.resolveDirectChat,
     this.isGroupCallActive,
     this.groupUpgradeRoomForPeer,
@@ -26,6 +27,7 @@ class CallCoordinator {
         _platformBridge = platformBridge;
 
   final Future<String?> Function(String peer)? resolveDirectChat;
+  final Future<bool> Function(String peer)? isBlocked;
   final CallSignalRouter _signalRouter;
   final CallService _callService;
   final CallPlatformBridge _platformBridge;
@@ -413,6 +415,9 @@ class CallCoordinator {
       throw StateError('Another call is already active');
     }
 
+    if (isBlocked != null && await isBlocked!(remoteNickname)) {
+      throw StateError('Unblock this user before calling');
+    }
     if (!await _platformBridge.requestCallPermissions(video: video)) {
       throw StateError('Microphone and camera permission are required for this call');
     }

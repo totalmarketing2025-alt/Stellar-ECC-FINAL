@@ -142,6 +142,7 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         }
         val callId = wake.callId
         val remote = wake.remote
+        if (BlockedCallers.contains(applicationContext, remote)) return
         val kind = wake.kind
         val chatId = wake.chatId
 
