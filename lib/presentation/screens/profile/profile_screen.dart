@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import '../../widgets/user_safety.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -573,6 +574,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               },
             ),
             const Divider(color: StellarColors.bgElevated),
+            BlockUserTile(widget.userId),
             ListTile(
               leading: const Icon(
                 Icons.flag_outlined,

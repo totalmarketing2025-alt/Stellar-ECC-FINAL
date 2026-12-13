@@ -17,6 +17,7 @@ class CallCoordinator {
     required CallService callService,
     required CallPlatformBridge platformBridge,
     this.onCallHistoryEvent,
+    this.isBlocked,
     this.resolveDirectChat,
     this.isGroupCallActive,
     this.groupUpgradeRoomForPeer,
@@ -26,6 +27,7 @@ class CallCoordinator {
         _platformBridge = platformBridge;
 
   final Future<String?> Function(String peer)? resolveDirectChat;
+  final Future<bool> Function(String peer)? isBlocked;
   final CallSignalRouter _signalRouter;
   final CallService _callService;
   final CallPlatformBridge _platformBridge;
@@ -77,7 +79,8 @@ class CallCoordinator {
   final Map<String, List<CallSignal>> _pendingPreOfferIceSignals = {};
 
   static const int _maxPendingPreOfferIceSignals = 128;
-  static const Duration _reconnectGraceDuration = Duration(seconds: 60);
+  static const Duration _reconnectGraceDuration = Duration(seconds: 30);
+  static const int _maxRestartAttempts = 3;
   static const Duration _callStartTimeout = Duration(seconds: 30);
   static const Duration _connectionTimeoutDuration = Duration(seconds: 30);
   static const Duration _outgoingRingDuration = Duration(seconds: 45);
@@ -119,7 +122,7 @@ class CallCoordinator {
 
   void _handleConnectionState(RTCPeerConnectionState state) {
     final session = _activeSession;
-    if (session == null || session.isTerminal) {
+    if (_disposed || session == null || session.isTerminal) {
       return;
     }
 
@@ -194,7 +197,9 @@ class CallCoordinator {
 
         final remoteNickname = session.remoteNickname;
         if (remoteNickname != null && remoteNickname.isNotEmpty) {
-          unawaited(_callService.endForRemote(remoteNickname));
+          unawaited(_callService.endForRemote(remoteNickname).catchError(
+            (Object error) => print('CALL_FAILED_CLEANUP: ${error.runtimeType}'),
+          ));
         } else {
           unawaited(_callService.end());
         }
@@ -246,36 +251,32 @@ class CallCoordinator {
       _sessionController.add(_activeSession);
     }
 
-    _scheduleIceRestartRetry(session.callId);
-
-    // Repeated callbacks must not extend the deadline indefinitely.
+    // A repeated event must never reset the deadline or the attempt budget.
     if (_disconnectGraceTimeout != null) return;
+    _iceRestartRetryTimer?.cancel();
+    _iceRestartRetryTimer = null;
+    _cancelConnectionTimeout();
     final callId = session.callId;
-    print('CALL_RECONNECTING: callId=$callId reason=$reason');
+    print('CALL_RECONNECTING: reason=$reason');
     _disconnectGraceTimeout = Timer(_reconnectGraceDuration, () {
       unawaited(_expireDisconnectedCall(callId));
     });
+    _scheduleIceRestartRetry(callId);
   }
 
   void _scheduleIceRestartRetry(String callId) {
-    if (_iceRestartRetryTimer != null) return;
+    final window = _disconnectGraceTimeout;
+    if (window == null || _iceRestartRetryTimer != null) return;
+    var attempts = 0;
 
     Future<void> attempt() async {
       final session = _activeSession;
-      if (_disposed ||
-          session == null ||
-          session.callId != callId ||
-          session.state != CallState.reconnecting) {
-        _iceRestartRetryTimer = null;
-        return;
-      }
-
+      if (_disposed || !identical(_disconnectGraceTimeout, window) ||
+          session == null || session.callId != callId ||
+          session.state != CallState.reconnecting) return;
       final remote = session.remoteNickname;
-      if (remote == null || remote.trim().isEmpty) {
-        _iceRestartRetryTimer = null;
-        return;
-      }
-
+      if (remote == null || remote.trim().isEmpty) return;
+      attempts++;
       try {
         if (_activeCallIsOutgoing) {
           await _callService.startIceRestart(remoteNickname: remote);
@@ -283,19 +284,20 @@ class CallCoordinator {
           await _callService.sendIceRestartRequest(remoteNickname: remote);
         }
       } catch (error) {
-        print('CALL_ICE_RESTART_ATTEMPT_FAILED: $error');
+        print('CALL_ICE_RESTART_ATTEMPT_FAILED: ${error.runtimeType}');
       }
 
+      // A slow completion may be from an earlier outage of the SAME call.
+      // Never replace or clear another window's timer.
       final current = _activeSession;
-      if (!_disposed &&
+      if (!_disposed && identical(_disconnectGraceTimeout, window) &&
           current?.callId == callId &&
-          current?.state == CallState.reconnecting) {
+          current?.state == CallState.reconnecting &&
+          attempts < _maxRestartAttempts) {
         _iceRestartRetryTimer = Timer(
-          const Duration(seconds: 5),
+          const Duration(seconds: 9),
           () => unawaited(attempt()),
         );
-      } else {
-        _iceRestartRetryTimer = null;
       }
     }
 
@@ -350,7 +352,7 @@ class CallCoordinator {
       print('CALL_CONNECT_TIMEOUT_CLEANUP: $error');
     }
 
-    if (_activeSession?.callId != callId) return;
+    if (_disposed || _activeSession?.callId != callId) return;
     _activeSession = null;
     _activeCallIsOutgoing = false;
     _lastSignal = null;
@@ -372,6 +374,8 @@ class CallCoordinator {
     }
 
     _disconnectGraceTimeout = null;
+    _iceRestartRetryTimer?.cancel();
+    _iceRestartRetryTimer = null;
     _cancelConnectionTimeout();
     _stopCallAudio(callId);
     print('CALL_DISCONNECTED_TIMEOUT: callId=$callId');
@@ -383,16 +387,21 @@ class CallCoordinator {
     try {
       final remote = session.remoteNickname;
       if (remote != null && remote.isNotEmpty) {
-        await _callService.endForRemote(remote);
+        await _callService.endForRemote(remote).timeout(const Duration(seconds: 4));
       } else {
-        await _callService.end();
+        await _callService.end(expectedCallId: callId).timeout(const Duration(seconds: 4));
       }
     } catch (error) {
-      print('CALL_DISCONNECTED_CLEANUP_FAILED: $error');
+      print('CALL_DISCONNECTED_CLEANUP_FAILED: ${error.runtimeType}');
+      if (!_disposed && _activeSession?.callId == callId) {
+        unawaited(_callService.end(expectedCallId: callId).catchError(
+          (Object error) => print('CALL_RELEASE_FAILED: ${error.runtimeType}'),
+        ));
+      }
     }
 
     // A delayed cleanup must never clear a replacement call.
-    if (_activeSession?.callId != callId) return;
+    if (_disposed || _activeSession?.callId != callId) return;
 
     _activeSession = null;
     _activeCallIsOutgoing = false;
@@ -413,12 +422,13 @@ class CallCoordinator {
       throw StateError('Another call is already active');
     }
 
+    if (isBlocked != null && await isBlocked!(remoteNickname)) {
+      throw StateError('Unblock this user before calling');
+    }
     if (!await _platformBridge.requestCallPermissions(video: video)) {
       throw StateError('Microphone and camera permission are required for this call');
     }
-    // Full-screen call access is optional. Request it only after the user
-    // starts a call; ordinary call notifications remain available if denied.
-    await _platformBridge.requestFullScreenCallAccess();
+    // Special access is opt-in from Settings. Outgoing calls do not need it.
     if (_disposed || _activeSession != null || isGroupCallActive?.call() == true) {
       throw StateError('Call superseded while requesting permissions');
     }
@@ -539,7 +549,7 @@ class CallCoordinator {
       }
     }
 
-    if (_activeSession?.callId != callId) return;
+    if (_disposed || _activeSession?.callId != callId) return;
 
     _activeSession = null;
     _activeCallIsOutgoing = false;
@@ -706,14 +716,23 @@ class CallCoordinator {
     }
 
     final remoteNickname = session?.remoteNickname;
-
-    if (remoteNickname != null && remoteNickname.isNotEmpty) {
-      await _callService.endForRemote(remoteNickname);
-    } else {
-      await _callService.end();
+    try {
+      if (remoteNickname != null && remoteNickname.isNotEmpty) {
+        await _callService.endForRemote(remoteNickname);
+      } else {
+        await _callService.end(expectedCallId: current.callId);
+      }
+    } catch (error) {
+      print('CALL_LOCAL_END_FAILED: ${error.runtimeType}');
+      try {
+        await _callService.end(expectedCallId: current.callId);
+      } catch (_) {
+        // Still release the UI after a native teardown error.
+      }
     }
 
     // Do not clear a replacement session created during cleanup.
+    if (_disposed) return;
     if (session == null) {
       if (_activeSession != null) return;
     } else if (_activeSession?.callId != session.callId) {
@@ -1362,6 +1381,8 @@ class CallCoordinator {
         _stopCallAudio(session.callId);
         _disconnectGraceTimeout?.cancel();
         _disconnectGraceTimeout = null;
+        _iceRestartRetryTimer?.cancel();
+        _iceRestartRetryTimer = null;
         _outgoingRingTimeout?.cancel();
         _outgoingRingTimeout = null;
         _pendingIncomingIceSignals.clear();
@@ -1697,6 +1718,10 @@ class CallCoordinator {
         break;
 
       case 'end':
+        _disconnectGraceTimeout?.cancel();
+        _disconnectGraceTimeout = null;
+        _iceRestartRetryTimer?.cancel();
+        _iceRestartRetryTimer = null;
         _stopCallAudio(session.callId);
         _publishHistory(
           session,
@@ -1722,6 +1747,8 @@ class CallCoordinator {
   }
 
   void clear() {
+    _iceRestartRetryTimer?.cancel();
+    _iceRestartRetryTimer = null;
     _stopCallAudio(_activeSession?.callId);
     _ringTimeout?.cancel();
     _disconnectGraceTimeout?.cancel();

@@ -171,16 +171,26 @@ class CallService {
     }
   }
 
+  void _clearRenderer(RTCVideoRenderer? renderer) {
+    try {
+      renderer?.srcObject = null;
+    } catch (error) {
+      // A route may already have disposed its renderer. Continue closing
+      // both streams, the peer connection and the native call regardless.
+      print('CALL_RENDERER_RELEASE_FAILED: ${error.runtimeType}');
+    }
+  }
+
   void detachRenderers({
     RTCVideoRenderer? local,
     RTCVideoRenderer? remote,
   }) {
     if (local != null && identical(localRenderer, local)) {
-      local.srcObject = null;
+      _clearRenderer(local);
       localRenderer = null;
     }
     if (remote != null && identical(remoteRenderer, remote)) {
-      remote.srcObject = null;
+      _clearRenderer(remote);
       remoteRenderer = null;
     }
   }
@@ -554,8 +564,8 @@ class CallService {
     _localVideoEnabled = false;
     _videoChangeInProgress = false;
 
-    localRenderer?.srcObject = null;
-    remoteRenderer?.srcObject = null;
+    _clearRenderer(localRenderer);
+    _clearRenderer(remoteRenderer);
 
     print('CALL_START_CLEANUP_BEGIN: callId=$failedCallId');
 
@@ -762,7 +772,7 @@ class CallService {
       if (!_isCurrentGeneration(generation) ||
           _iceRestartOfferPendingId != restartId) return;
       _iceRestartOfferTimeout?.cancel();
-      _iceRestartOfferTimeout = Timer(const Duration(seconds: 12), () {
+      _iceRestartOfferTimeout = Timer(const Duration(seconds: 8), () {
         if (_iceRestartOfferPendingId == restartId) {
           _iceRestartOfferPendingId = null;
         }
@@ -1432,8 +1442,8 @@ class CallService {
     _localVideoEnabled = false;
     _videoChangeInProgress = false;
 
-    localRenderer?.srcObject = null;
-    remoteRenderer?.srcObject = null;
+    _clearRenderer(localRenderer);
+    _clearRenderer(remoteRenderer);
 
     try {
       if (!preserveMedia) await localStream?.dispose();
@@ -1465,7 +1475,11 @@ class CallService {
       } catch (error) {
         print('CALL_END_NATIVE_CLEANUP_FAILED: $error');
       }
-      await platformBridge.stopOutgoingCallForeground(callId);
+      try {
+        await platformBridge.stopOutgoingCallForeground(callId);
+      } catch (error) {
+        print('CALL_FOREGROUND_RELEASE_FAILED: ${error.runtimeType}');
+      }
     }
   }
 

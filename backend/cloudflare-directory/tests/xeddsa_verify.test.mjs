@@ -307,6 +307,7 @@ console.log("invalid s range: PASS");
   ]);
 
   const storage = {
+    transaction: async callback => callback(storage),
     get: async (key) => records.get(key),
     put: async (key, value) => records.set(key, value),
     delete: async (key) => records.delete(key),
@@ -389,6 +390,50 @@ console.log("invalid s range: PASS");
   console.log("TURN fractional deviceId rejection: PASS");
   console.log("TURN invalid signature rejection: PASS");
 
+
+  records.get("user:alice").bundle.identityKey = signBitOneIdentityKey;
+  directory.env = { TURN_KEY_ID: "fixture", TURN_KEY_SECRET: "fixture" };
+  const issue = async () => {
+    const response = await directory.fetch(new Request(
+      "https://directory.test/v1/turn-credentials/challenge", {
+        method: "POST",
+        body: JSON.stringify({ nickname: "alice", deviceId: 1, registrationId: 7 }),
+      }));
+    return (await response.json()).challenge;
+  };
+  const redeem = async challenge => {
+    const bytes = new TextEncoder().encode(JSON.stringify(["stellar-turn-v1", "alice", 1, 7, challenge]));
+    const signed = new Uint8Array(await crypto.subtle.sign("Ed25519", keyPair.privateKey, bytes));
+    signed[63] |= publicSignBit << 7;
+    return directory.fetch(new Request("https://directory.test/v1/turn-credentials", {
+      method: "POST",
+      body: JSON.stringify({ nickname: "alice", deviceId: 1, registrationId: 7,
+        challenge, signature: Buffer.from(signed).toString("base64") }),
+    }));
+  };
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json({ iceServers: [{
+      urls: ["turns:turn.test:443"], username: "user", credential: "fixture",
+    }] });
+    const a = await issue();
+    const b = await issue();
+    const response = await redeem(a);
+    assert.equal(response.status, 201);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal((await redeem(a)).status, 401);
+    assert.equal((await redeem(b)).status, 201);
+    globalThis.fetch = async () => Response.json({ iceServers: [] });
+    assert.equal((await redeem(await issue())).status, 502);
+    globalThis.fetch = async () => { throw new Error("offline"); };
+    assert.equal((await redeem(await issue())).status, 502);
+    for (let i = 0; i < 30; i++) assert.ok(directory.allowTurnRequest("burst"));
+    assert.equal(directory.allowTurnRequest("burst"), false);
+    assert.equal(directory.allowTurnRequest("other"), true);
+    console.log("TURN overlap, one-time use, malformed response, outage and burst budget: PASS");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 
 // Profile-photo integration tests using a real Ed25519 keypair and
 // Signal-compatible XEdDSA signature encoding.

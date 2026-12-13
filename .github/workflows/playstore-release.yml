@@ -114,6 +114,9 @@ jobs:
       - name: Build Play Store app bundle
         run: flutter build appbundle --release
 
+      - name: Verify Play permissions and 64-bit ELF alignment
+        run: python3 android/verify_play_bundle.py build/app/outputs/bundle/release/app-release.aab
+
       - name: Run Android release unit tests
         run: cd android && ./gradlew :app:testReleaseUnitTest --no-daemon
 
@@ -144,7 +147,7 @@ jobs:
           apk="build/app/outputs/flutter-apk/app-release.apk"
           test -s "$apk"
           release_title="Stellar ECC $version — Android & Windows"
-          release_notes="Signed Android release for Stellar ECC $version. Adds Android incoming-call lock-screen access checks and direct guidance to the notification settings that control call alerts."
+          release_notes="Signed Android release for Stellar ECC $version. Includes user blocking, message and Story reporting, improved call recovery and updated Android permissions."
 
           if gh release view "$tag" --json tagName >/dev/null 2>&1; then
             gh release upload "$tag" "$apk#Stellar ECC $version APK" --clobber

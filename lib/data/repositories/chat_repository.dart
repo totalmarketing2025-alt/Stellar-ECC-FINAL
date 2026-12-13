@@ -33,6 +33,7 @@ class ChatRepository {
     required this.directoryClient,
     required this.localNickname,
     this.mediaService,
+    this.isBlocked,
     this.onTypingChanged,
     this.onChatChanged,
     this.onUploadProgress,
@@ -70,6 +71,7 @@ class ChatRepository {
   final RelayClient relayClient;
   final DirectoryClient directoryClient;
   final String localNickname;
+  final Future<bool> Function(String peer)? isBlocked;
   final MediaAttachmentService? mediaService;
   final ModerationClient moderationClient;
   final void Function(String chatId, String nickname, bool isTyping)?
@@ -630,6 +632,10 @@ class ChatRepository {
 
     if (peerName == null || peerName.isEmpty || peerDeviceId == null) {
       throw StateError('Direct chat peer mapping is missing for $chatId');
+    }
+
+    if (await isBlocked?.call(peerName) == true) {
+      throw StateError('Unblock this user before sending messages');
     }
 
     // Validate attachment arguments before creating any local
@@ -1271,6 +1277,7 @@ class ChatRepository {
     required String recipientRoute,
     required Uint8List deliveryToken,
   }) async {
+    if (await isBlocked?.call(recipientRoute) == true) return;
     final plaintext = Uint8List.fromList(
       utf8.encode('STELLAR_READ_V1:${base64Encode(deliveryToken)}'),
     );
@@ -1363,6 +1370,9 @@ class ChatRepository {
     final senderAddress = decrypted.senderAddress;
     final plaintextBytes = decrypted.plaintextBytes;
 
+    // Consume authenticated ciphertext first to keep the Signal ratchet in
+    // sync. Preserve key rotations for groups we already belong to.
+    final blocked = await isBlocked?.call(senderNickname) == true;
     // Sender Key distributions are encrypted inside the authenticated
     // pairwise Signal session. Roster changes are accepted only from the
     // authenticated group owner and are versioned to reject stale updates.
@@ -1389,6 +1399,7 @@ class ChatRepository {
         throw StateError('Group ID conflicts with an existing non-group chat: $groupId');
       }
       final isNewGroup = groupRow == null;
+      if (blocked && isNewGroup) return null;
       if (isNewGroup && distribution is! String) {
         throw const FormatException('Initial group invite must include a sender key');
       }
@@ -1922,6 +1933,7 @@ class ChatRepository {
       return null;
     }
 
+    if (blocked) return null;
     const readReceiptPrefix = 'STELLAR_READ_V1:';
     if (receiptText.startsWith(readReceiptPrefix)) {
       final tokenText = receiptText.substring(readReceiptPrefix.length);
@@ -2384,6 +2396,11 @@ class ChatRepository {
     if (chatRow == null) {
       throw StateError('Reaction chat does not exist: $chatId');
     }
+    final directPeer = chatRow['peer_name'] as String?;
+    if (chatRow['chat_type'] != 'group' && directPeer != null &&
+        await isBlocked?.call(directPeer) == true) {
+      throw StateError('Unblock this user before sending reactions');
+    }
 
     final isGroup = chatRow['chat_type'] == 'group';
     final groupState = isGroup ? await db.chatDao.groupMembershipState(chatId) : null;
@@ -2608,6 +2625,7 @@ class ChatRepository {
       if (peerName == null || peerName.isEmpty || peerDeviceId == null) {
         throw StateError('Direct chat peer mapping is missing: $chatId');
       }
+      if (await isBlocked?.call(peerName) == true) return;
       await _ensureDirectSession(
         peerName: peerName,
         peerDeviceId: peerDeviceId,
@@ -2922,6 +2940,7 @@ class ChatRepository {
       }
       final messageId = (raw['messageId'] as String).trim();
       final senderId = (raw['senderId'] as String).trim();
+      if (await isBlocked?.call(senderId) == true) continue;
       final sentAt = raw['sentAt'] as int;
       final expiresAt = raw['expiresAt'] as int;
       if (messageId.isEmpty || senderId.isEmpty || expiresAt <=

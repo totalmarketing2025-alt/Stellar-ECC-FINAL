@@ -90,3 +90,24 @@ jobs:
           NODE
 
           npx wrangler@4.129.0 secret bulk "$secret_file"
+
+      - name: Confirm deployed Directory and relay readiness
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          for (const [worker, service] of [["directory","stellar-directory"],["final","stellar-relay"]]) {
+            const url = "https://stellar-ecc-" + worker + ".totalmarketing2025.workers.dev/health";
+            const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+            assert.ok(response.ok, service + " health unavailable");
+            const data = await response.json();
+            assert.equal(data.ok, true);
+            assert.equal(data.service, service);
+            if (worker === "final") {
+              for (const key of ["DIRECTORY_URL", "RELAY_SHARED_SECRET", "FCM_CLIENT_EMAIL", "FCM_PRIVATE_KEY"]) {
+                assert.equal(data.runtime?.[key], true, "Missing relay configuration: " + key);
+              }
+            }
+            console.log(service + " health OK");
+          }
+          NODE

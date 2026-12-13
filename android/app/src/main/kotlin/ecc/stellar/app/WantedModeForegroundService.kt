@@ -174,7 +174,24 @@ class WantedModeForegroundService : Service() {
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
-            startForeground(NOTIFICATION_ID, buildNotification())
+            // Check again on sticky service restarts after permission revocation.
+            if (Build.VERSION.SDK_INT >= 31 &&
+                checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                eventMonitor.stop()
+                receiver?.send(android.app.Activity.RESULT_CANCELED, Bundle())
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            if (Build.VERSION.SDK_INT >= 34 && BuildConfig.PLAY_DISTRIBUTION) {
+                startForeground(NOTIFICATION_ID, buildNotification(),
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else if (Build.VERSION.SDK_INT >= 29 && !BuildConfig.PLAY_DISTRIBUTION) {
+                startForeground(NOTIFICATION_ID, buildNotification(),
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(NOTIFICATION_ID, buildNotification())
+            }
 
             val startupStore = eventMonitorChallengeStore()
             if (startupStore.isCorrupted()) {

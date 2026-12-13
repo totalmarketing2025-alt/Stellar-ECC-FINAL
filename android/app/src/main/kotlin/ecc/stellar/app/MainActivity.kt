@@ -154,6 +154,14 @@ class MainActivity : FlutterFragmentActivity() {
         flutterEngine: FlutterEngine
     ) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "stellar/blocked_calls")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "replace" && call.arguments is List<*>) {
+                    val peers = (call.arguments as List<*>).filterIsInstance<String>()
+                    if (BlockedCallers.replace(applicationContext, peers)) result.success(null)
+                    else result.error("SAVE_FAILED", "Could not save blocked callers", null)
+                } else result.notImplemented()
+            }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             FOREGROUND_PUSH_CHANNEL

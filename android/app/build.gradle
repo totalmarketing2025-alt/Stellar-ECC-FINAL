@@ -31,7 +31,13 @@ def releaseKeyPassword = System.getenv('STELLAR_RELEASE_KEY_PASSWORD')
 def hasReleaseSigning = [releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword]
     .every { it != null && !it.trim().isEmpty() }
 
+// Play is distributed as a bundle. Keep the optional overlay only in
+// separately assembled APKs. Explicit property also supports local Play QA.
+def playDistribution = providers.gradleProperty('stellarPlay').orNull == 'true' ||
+    gradle.startParameter.taskNames.any { it.tokenize(':').last().toLowerCase().startsWith('bundle') }
+
 android {
+    buildFeatures { buildConfig true }
     namespace 'ecc.stellar.app'
     compileSdk 36
     ndkVersion "27.0.12077973"
@@ -46,10 +52,15 @@ android {
     }
 
     sourceSets {
+        if (playDistribution) {
+            release.manifest.srcFile 'src/play/AndroidManifest.xml'
+            debug.manifest.srcFile 'src/play/AndroidManifest.xml'
+        }
         main.java.srcDirs += 'src/main/kotlin'
     }
 
     defaultConfig {
+        buildConfigField 'boolean', 'PLAY_DISTRIBUTION', playDistribution.toString()
         applicationId "ecc.stellar.app"
         minSdkVersion 26
         targetSdkVersion 36

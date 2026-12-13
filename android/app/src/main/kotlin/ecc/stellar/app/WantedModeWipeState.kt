@@ -43,6 +43,7 @@ object WantedModeWipeState {
         if (!clearPreferences("wanted_mode_challenges_v1")) return false
         if (!clearPreferences("wanted_mode_event_audit")) return false
         if (!clearPreferences("stellar_call_state")) return false
+        if (!clearPreferences(BlockedCallers.PREFS)) return false
 
         // Pending marker се отстранува последен.
         val wipePrefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

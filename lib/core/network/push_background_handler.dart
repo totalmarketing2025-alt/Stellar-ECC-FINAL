@@ -159,6 +159,8 @@ Future<void> stellarPushBackgroundMain() async {
         providerContainer.read(relayClientProvider);
     relayClient = client;
 
+    providerContainer.read(localNicknameProvider.notifier)
+        .restoreBackgroundIdentity(nickname);
     final chatRepository =
         providerContainer.read(chatRepositoryProvider);
 
@@ -366,7 +368,9 @@ Future<void> stellarPushBackgroundMain() async {
 
               if (plaintextCall != null) {
                 final sender = delivery.senderNickname?.trim();
-                if (sender != null && sender.isNotEmpty) {
+                if (sender != null && sender.isNotEmpty &&
+                    !(await providerContainer.read(blockedUsersProvider.future))
+                        .contains(sender.toLowerCase())) {
                   await showVerifiedGroupInvitation(
                     plaintext: plaintextCall,
                     senderNickname: sender,
