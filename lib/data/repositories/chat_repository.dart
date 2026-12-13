@@ -1277,6 +1277,7 @@ class ChatRepository {
     required String recipientRoute,
     required Uint8List deliveryToken,
   }) async {
+    if (await isBlocked?.call(recipientRoute) == true) return;
     final plaintext = Uint8List.fromList(
       utf8.encode('STELLAR_READ_V1:${base64Encode(deliveryToken)}'),
     );
@@ -2394,6 +2395,11 @@ class ChatRepository {
     final chatRow = await db.chatDao.byId(chatId);
     if (chatRow == null) {
       throw StateError('Reaction chat does not exist: $chatId');
+    }
+    final directPeer = chatRow['peer_name'] as String?;
+    if (chatRow['chat_type'] != 'group' && directPeer != null &&
+        await isBlocked?.call(directPeer) == true) {
+      throw StateError('Unblock this user before sending reactions');
     }
 
     final isGroup = chatRow['chat_type'] == 'group';

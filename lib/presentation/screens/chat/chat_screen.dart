@@ -876,9 +876,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return;
     }
     final chatsAsync = ref.read(chatListProvider);
+    final blocked = ref.read(blockedUsersProvider).valueOrNull;
     final chats = chatsAsync.maybeWhen(
       data: (items) => items
-          .where((chat) => chat.chatId != widget.chatId)
+          .where((chat) => chat.chatId != widget.chatId &&
+              (chat.chatType == ChatType.group ||
+               blocked?.contains(chat.peerName?.trim().toLowerCase()) == false))
           .toList(),
       orElse: () => <Chat>[],
     );

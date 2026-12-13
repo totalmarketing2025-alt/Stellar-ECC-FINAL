@@ -41,9 +41,10 @@ class BlockUserTile extends ConsumerWidget {
               ),
             );
             if (!context.mounted || confirmed != true || ref.read(blockedStoreProvider) != store) return;
+            final container = ProviderScope.containerOf(context, listen: false);
             try {
               await store.change(name, !blocked);
-              if (context.mounted) ref.invalidate(blockedUsersProvider);
+              container.invalidate(blockedUsersProvider);
             } catch (_) {
               if (context.mounted) _feedback(context, 'Could not update blocked users');
             }
@@ -89,7 +90,7 @@ Future<void> reportContent(BuildContext context, WidgetRef ref, {
 }) async {
   final me = ref.read(localNicknameProvider);
   final target = peerKey(author);
-  if (me == null || target.isEmpty || target == peerKey(me) || id.trim().isEmpty) return;
+  if (me == null || me.isEmpty || target.isEmpty || target == peerKey(me) || id.trim().isEmpty) return;
   const reasons = ['Spam', 'Harassment or abuse', 'Scam or fraud', 'Other'];
   var reason = reasons.first;
   var details = '';
