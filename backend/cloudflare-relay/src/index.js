@@ -302,7 +302,7 @@ async function sendFcmMessage({
                       notification: {
                         title_loc_key: "app_name",
                         body_loc_key: "notification_new_message",
-                        tag: `stellar.message.${data?.wakeId || "unknown"}`,
+                        tag: "stellar.messages.inbox",
                         channel_id: "stellar_messages",
                         visibility: "PRIVATE",
                       },

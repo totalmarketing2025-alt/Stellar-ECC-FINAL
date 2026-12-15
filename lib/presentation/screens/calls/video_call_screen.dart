@@ -177,7 +177,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
       } else if (_session == null && widget.incoming) {
         context.go('/chats');
       } else {
-        context.go('/chat/${Uri.encodeComponent(widget.chatId)}');
+        context.go('/chats');
       }
     });
   }
