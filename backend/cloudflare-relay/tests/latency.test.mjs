@@ -67,7 +67,7 @@ test("tag lookup retains legacy sockets and avoids repeated full scans", t => {
 
 test("health identifies the deployed relay revision", async () => {
   const res = await worker.fetch(new Request("https://relay.test/health"),{});
-  assert.equal((await res.json()).relayRevision,"inbox-v1-52");
+  assert.equal((await res.json()).relayRevision,"inbox-v2-52");
 });
 
 test("legacy private copies never access storage or the moderation service", async () => {

@@ -9,7 +9,7 @@ const opts = {
  modules:true, script:source, compatibilityDate:"2026-07-30",
  durableObjects:{RELAY:{className:"RelayRoom",useSQLite:true}},
  bindings:{DIRECTORY_URL:"https://directory.test",RELAY_SHARED_SECRET:"test-only-credential",
- GUARD_MODERATOR_ACTION_SECRET:"g".repeat(40)},
+ ACCOUNT_DELETION_SECRET:"d".repeat(40), GUARD_MODERATOR_ACTION_SECRET:"g".repeat(40)},
  outboundService: async req => {
    assert.equal(req.url,"https://directory.test/v1/internal/relay-auth");
    return Response.json({ok:(await req.json()).signature==="fixture"});
@@ -95,8 +95,14 @@ try {
  await mf.setOptions({workers:[{name:"relay",...opts,script:legacy}]});
  const previous=await open("peter");
  await send(previous,"pending",old);
+ for(let i=0;i<70;i++) await send(previous,"old"+i,makeEnvelope("batch","row"+i));
  previous.socket.close();
  await mf.setOptions({workers:[{name:"relay",...opts}]});
+ const batch=await open("batch");
+ const pendingIds=[];
+ for(let i=0;i<70;i++) pendingIds.push(await receive(batch,"peter",makeEnvelope("batch","row"+i)));
+ for(const id of pendingIds) await ack(batch,id);
+ console.log("PASS paginated legacy delivery");
  const maria=await open("maria");
  const oldId=await receive(maria,"peter",old);
  assert.ok(oldId<2**42);
@@ -182,4 +188,67 @@ try {
  await send(c,"after",makeEnvelope("erin","new"));
  await ack(erin,await receive(erin,"carol",makeEnvelope("erin","new")));
  console.log("PASS Guard closes sender and cleans recipient queues");
+
+ const writer=await open("writer");
+ const x=await open("reader"), y=await open("reader");
+ const content=makeEnvelope("reader");
+ await send(writer,"both",content);
+ const both=await Promise.all([receive(x,"writer",content),receive(y,"writer",content)]);
+ assert.equal(both[0],both[1]);
+ await Promise.all([ack(x,both[0]),ack(y,both[1])]);
+ const expired=makeEnvelope("reader","expired");
+ new DataView(expired.buffer).setUint32(2,0);
+ await send(writer,"sig_"+"0".repeat(32),expired,"receipt");
+ const call=makeEnvelope("reader","call");
+ await send(writer,"sig_"+"1".repeat(32),call,"receipt");
+ const delayed=await receive(x,"writer",call);
+ await ack(y,await receive(y,"writer",call));
+ const solo=await open("solo");
+ const soloSignal=makeEnvelope("solo","signal");
+ await send(writer,"sig_"+"2".repeat(32),soloSignal,"receipt");
+ const late=await receive(solo,"writer",soloSignal);
+ await new Promise(resolve=>setTimeout(resolve,2250));
+ await send(writer,"follow",makeEnvelope("solo","next"));
+ await ack(solo,await receive(solo,"writer",makeEnvelope("solo","next")));
+ await ack(solo,late);
+ await ack(x,delayed);
+ console.log("PASS multiple sessions, zero TTL and delayed ACK");
+ for(const target of ["deleted","guarded"]) {
+ const sourceSocket=await open("from_"+target);
+ const uploadId=crypto.randomUUID();
+ const bytes=makeEnvelope(target,"x".repeat(1100000));
+ const size=128*1024, chunkCount=Math.ceil(bytes.length/size);
+ const start="STELLAR_UPLOAD_START_V1:"+JSON.stringify({uploadId,recipient:target,receiptId:"attachment",totalBytes:bytes.length,chunkCount});
+ sourceSocket.socket.send(start);
+ assert.match(await sourceSocket.next(),/"type":"started"/);
+ for(let i=0;i<chunkCount;i++){
+   const part=bytes.subarray(i*size,(i+1)*size);
+   const frame=Buffer.alloc(53+part.length);
+   frame.write("STUP1"+uploadId);
+   frame.writeUInt32BE(i,41);
+   frame.writeUInt32BE(chunkCount,45);
+   frame.writeUInt32BE(bytes.length,49);
+   frame.set(part,53);
+   sourceSocket.socket.send(frame);
+   assert.match(await sourceSocket.next(),/"type":"chunk"/);
+}
+
+ let revoke;
+ if(target==="deleted"){
+ const ns=await mf.getDurableObjectNamespace("RELAY","relay");
+revoke=await ns.get(ns.idFromName("global")).fetch("https://relay.internal/v1/internal/account-delete",{method:"POST",headers:{Authorization:"Bearer "+"d".repeat(40)},body:JSON.stringify({nickname:target,requestId:crypto.randomUUID()})});
+
+ } else {
+ revoke=await mf.dispatchFetch("http://example.test/v1/internal/guard-theft-cleanup",{
+   method:"POST",headers:{Authorization:"Bearer "+"g".repeat(40)},
+   body:JSON.stringify({nickname:target,caseId:crypto.randomUUID()})});
+
+ }
+ assert.equal(revoke.status,200);
+ sourceSocket.socket.send(start);
+ assert.match(await sourceSocket.next(),/UPLOAD_ERROR/);
+ sourceSocket.socket.send("STELLAR_UPLOAD_DONE_V1:"+JSON.stringify({uploadId}));
+ assert.match(await sourceSocket.next(),/unknown_transfer/);
+ console.log("PASS in-flight upload purge",target);
+ }
 } finally {await mf.dispose()}
