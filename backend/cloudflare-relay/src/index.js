@@ -683,6 +683,8 @@ async function verifyModerationAdminProof({
 
 // The public Worker never forwards these paths. Only authenticated relay
 // objects use them, over the namespace binding with a server-side credential.
+// Keep deduplication data for at least 30 days, and longer for pending mail.
+const RECEIPT_TTL = 30 * 86400000;
 const WIRE_BASE = 2 ** 42;
 const USER_PREFIX = "inbox-v1:";
 function peerRoom(env, peer) {
@@ -821,12 +823,20 @@ export class RelayRoom {
       this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS relay_routes_peer ON relay_routes(peer)");
     }
     if (this.sharded) {
+      const sql = ctx.storage.sql;
+      if (!sql.exec("PRAGMA table_info(relay_routes)").toArray().some(c=>c.name==="until_ms")) {
+        sql.exec("ALTER TABLE relay_routes ADD COLUMN until_ms INTEGER");
+        sql.exec("UPDATE relay_routes SET until_ms=?", Date.now()+RECEIPT_TTL);
+      }
+      sql.exec("CREATE INDEX IF NOT EXISTS relay_route_expiry ON relay_routes(until_ms)");
+      sql.exec("CREATE INDEX IF NOT EXISTS relay_receipt_age ON relay_send_receipts(created_at)");
+      sql.exec("CREATE TABLE IF NOT EXISTS upload_sources(sender TEXT PRIMARY KEY, expiry INTEGER NOT NULL)");
+      ctx.waitUntil(this.scheduleUploadCleanup());
       // A restart can interrupt a remote receipt response after commit.
       // The same upload token makes retrying finalization idempotent.
       ctx.storage.sql.exec("UPDATE relay_upload_transfers SET status='uploading' WHERE status='finalizing'");
     }
     if (this.globalRoom) {
-      ctx.waitUntil(this.scheduleUploadCleanup());
       // Old hibernating clients must reconnect through the named inbox.
       for (const ws of ctx.getWebSockets()) {
         try { ws.close(1012, "Reconnect"); } catch (_) {}
@@ -836,10 +846,13 @@ export class RelayRoom {
 
   async scheduleUploadCleanup() {
     const storage = this.ctx.storage;
-    const {expiry} = storage.sql.exec("SELECT MIN(expires_at) AS expiry FROM relay_upload_transfers").one();
-    if (expiry !== null && await storage.getAlarm() === null) {
-      await storage.setAlarm(Math.max(Date.now()+1000, Number(expiry)));
-    }
+    const {expiry,history} = storage.sql.exec(
+      "SELECT (SELECT MIN(expires_at) FROM relay_upload_transfers) expiry, EXISTS(SELECT 1 FROM relay_routes) OR EXISTS(SELECT 1 FROM relay_send_receipts) OR EXISTS(SELECT 1 FROM upload_sources) history"
+    ).one();
+    if (!history && expiry === null) return;
+    const next = Math.max(Date.now()+1000, Math.min(expiry ?? Infinity,Date.now()+86400000));
+    const prior = await storage.getAlarm();
+    if (prior === null || prior > next) await storage.setAlarm(next);
   }
 
   async alarm() {
@@ -847,6 +860,9 @@ export class RelayRoom {
     const sql = this.ctx.storage.sql;
     sql.exec("DELETE FROM relay_upload_chunks WHERE upload_id IN (SELECT upload_id FROM relay_upload_transfers WHERE expires_at<=?)",now);
     sql.exec("DELETE FROM relay_upload_transfers WHERE expires_at<=?",now);
+    sql.exec("DELETE FROM upload_sources WHERE expiry<=?",now);
+    sql.exec("DELETE FROM relay_routes WHERE until_ms<=?",now);
+    sql.exec("DELETE FROM relay_send_receipts WHERE created_at<=? AND NOT EXISTS (SELECT 1 FROM relay_queue WHERE id=delivery_id AND expires_at>?)",now-RECEIPT_TTL,now);
     await this.scheduleUploadCleanup();
   }
 
@@ -856,6 +872,9 @@ export class RelayRoom {
     if (this.closing || !isOwner(this, sender) || !validRelayPeer(recipient)) throw new Error("Bad route");
     const sql = this.ctx.storage.sql;
     if (receipt) {
+      await this.ensureRoutes(sender);
+      if (this.closing || await this.ctx.storage.get("relay-revoked:"+sender) ||
+          await this.ctx.storage.get("relay-deleted:"+sender)) throw Error("Account closed");
       const row = sql.exec("SELECT * FROM relay_routes WHERE token = ?", receipt).toArray()[0];
       if (row && row.peer !== recipient) throw new Error("RELAY_RECEIPT_ID_CONFLICT");
       if (row?.legacy_hash) {
@@ -863,8 +882,10 @@ export class RelayRoom {
         return {duplicate: true, online: false};
       }
     }
-    sql.exec("INSERT OR IGNORE INTO relay_routes(token,peer) VALUES (?,?)",
-      receipt || ":" + recipient, recipient);
+    const until = Date.now() + Math.max(RECEIPT_TTL,readU32(bytes,2)*1000);
+    sql.exec("INSERT INTO relay_routes(token,peer,until_ms) VALUES (?,?,?) ON CONFLICT(token) DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)",
+      receipt || ":" + recipient, recipient, until);
+    this.ctx.waitUntil(this.scheduleUploadCleanup());
     const metadata = {sender, recipient, receipt, wakeKind, upload};
     if (sender === recipient) return this.acceptEnvelope(metadata, bytes);
     const deliver = async () => {
@@ -895,7 +916,15 @@ export class RelayRoom {
     const result = receipt
       ? await this.queueEnvelopeWithReceipt(recipient, sender, bytes, receipt)
       : {deliveryId: await this.queueEnvelope(recipient, sender, bytes), duplicate: false};
+    this.ctx.waitUntil(this.scheduleUploadCleanup());
     const signal = wakeKind === "receipt" && /^sig_[0-9a-f]{32}$/.test(receipt || "");
+    if (signal && !result.duplicate) {
+      const row = this.ctx.storage.sql.exec("SELECT expires_at FROM relay_queue WHERE id=?",result.deliveryId).toArray()[0];
+      if (!row || row.expires_at <= Date.now()) {
+        this.removeQueued(result.deliveryId,recipient);
+        return {online:false,duplicate:false};
+      }
+    }
     let online = false;
     for (const ws of this.recipientSockets(recipient)) {
       try {
@@ -909,9 +938,9 @@ export class RelayRoom {
           this.markSignal(ws, result.deliveryId);
           online = true;
         } else if (!a.replaying) {
-          online = await this.flushQueue(ws, recipient);
+          online = (await this.flushQueue(ws, recipient)) || online;
         }
-        if (online) break;
+
       } catch (_) { /* persistent rows survive a disconnected socket */ }
     }
     if (!(online && (signal || upload)) && !result.duplicate) {
@@ -926,11 +955,11 @@ export class RelayRoom {
   }
 
   markSignal(ws, id) {
-    this.fastSignals ??= new WeakMap();
-    const ids = this.fastSignals.get(ws) || new Map();
-    if (ids.size >= 128) ids.delete(ids.keys().next().value);
-    ids.set(id, Date.now() + 2000);
-    this.fastSignals.set(ws, ids);
+    // Hibernation preserves attachments. Reconnect creates a fresh attachment.
+    const a=ws.deserializeAttachment();
+    const ids=a.sentSignals || [];
+    if (ids.length>=96) { ws.close(1012,"Resync"); return; }
+    ws.serializeAttachment({...a,sentSignals:[...ids,id]});
   }
 
   async checkLegacyStatus(peer) {
@@ -940,7 +969,14 @@ export class RelayRoom {
       if (data.revoked) await storage.put("relay-revoked:" + peer, Date.now());
       await storage.put("inbox:checked", true);
     }
-    if (await storage.get("relay-revoked:" + peer)) throw new Error("Account revoked");
+    if (await storage.get("relay-deleted:" + peer) || await storage.get("relay-revoked:" + peer)) throw new Error("Account revoked");
+  }
+
+  ensureRoutes(peer) {
+    return this.routeLoad ??= this.loadLegacyRoutes(peer).catch(error=>{
+      this.routeLoad=null;
+      throw error;
+    });
   }
 
   async loadLegacyRoutes(peer) {
@@ -951,8 +987,8 @@ export class RelayRoom {
       const rows = await (await relayRequest(this, null, "routes", {peer,after})).json();
       storage.transactionSync(() => {
         for (const row of rows) {
-          storage.sql.exec("INSERT OR IGNORE INTO relay_routes(token,peer,legacy_hash) VALUES (?,?,?)",
-            row.receipt_id, row.recipient, row.envelope_hash);
+          storage.sql.exec("INSERT OR IGNORE INTO relay_routes(token,peer,legacy_hash,until_ms) VALUES (?,?,?,?)",
+            row.receipt_id, row.recipient, row.envelope_hash, Date.now()+RECEIPT_TTL);
         }
       });
       if (rows.length < 256) break;
@@ -960,10 +996,11 @@ export class RelayRoom {
       await storage.put("inbox:after", after);
     }
     await storage.put("inbox:routes", true);
+    await this.scheduleUploadCleanup();
   }
 
   // Legacy rows keep their original wire IDs. Only a recipient ACK removes
-  // them. Page through one envelope at a time to bound attachment memory.
+  // them. Batch small messages and keep large attachments on a separate page.
   async replayLegacy(ws, peer) {
     if (await this.ctx.storage.get("inbox:drained")) return;
     let after = 0;
@@ -973,10 +1010,29 @@ export class RelayRoom {
         if (!after) await this.ctx.storage.put("inbox:drained", true);
         break;
       }
-      const {id, sender, chunked} = JSON.parse(r.headers.get("X-Row"));
+      if (r.headers.has("X-Batch")) {
+        const page = new Uint8Array(await r.arrayBuffer());
+        let pos=0;
+        while (pos < page.length) {
+          const len=readU32(page,pos); pos+=4;
+          const {id,sender,size,expires}=JSON.parse(new TextDecoder().decode(page.subarray(pos,pos+len)));
+          pos+=len;
+          if (id<=after || id>=WIRE_BASE || pos+size>page.length) throw Error("Invalid legacy page");
+          after=id;
+          if (expires>Date.now()) {
+            ws.send(RELAY_DELIVERY_PREFIX+id);
+            if(sender) ws.send(RELAY_SENDER_PREFIX+sender);
+            ws.send(page.subarray(pos,pos+size));
+          }
+          pos+=size;
+        }
+        continue;
+      }
+      const {id, sender, chunked, expires} = JSON.parse(r.headers.get("X-Row"));
       const data = new Uint8Array(await r.arrayBuffer());
       if (id <= after || id >= WIRE_BASE) throw new Error("Invalid legacy ID");
       after = id;
+      if (expires<=Date.now()) continue;
       ws.send(RELAY_DELIVERY_PREFIX + id);
       if (sender) ws.send(RELAY_SENDER_PREFIX + sender);
       if (!chunked) ws.send(data);
@@ -1031,25 +1087,36 @@ export class RelayRoom {
       }
     }
     if (!validRelayPeer(peer)) return new Response(null,{status:400});
+    if (action === "upload-source" && isOwner(this,peer) && validRelayPeer(meta.sender)) {
+      await this.checkLegacyStatus(peer);
+      if (this.closing) return new Response(null,{status:410});
+      sql.exec("INSERT OR REPLACE INTO upload_sources VALUES (?,?)",meta.sender,Date.now()+RELAY_UPLOAD_TTL_MS+60000);
+      this.ctx.waitUntil(this.scheduleUploadCleanup());
+      return Response.json({ok:true});
+    }
     if (action === "purge" && isOwner(this, meta.owner)) {
       this.purgeLocal(peer);
+      this.purged ??= new Set();
+      this.purged.add(peer);
       return Response.json({ok:true});
     }
     if (action === "cleanup" && isOwner(this,peer)) {
       this.closing = true;
       try {
-      if (meta.revoked) await this.ctx.storage.put("relay-revoked:" + peer,Date.now());
+      await this.ctx.storage.put((meta.revoked?"relay-revoked:":"relay-deleted:") + peer,Date.now());
       for (const ws of this.ctx.getWebSockets()) {
         try { ws.close(1008,"Account closed"); } catch (_) {}
       }
+      if (this.routeLoad) await this.routeLoad.catch(()=>{});
       if (this.lanes) await Promise.allSettled([...this.lanes.values()]);
       this.purgeLocal(peer);
       // Remove the routing entry only after the remote purge succeeds.
-      for (const {owner} of sql.exec("SELECT DISTINCT peer AS owner FROM relay_routes").toArray()) {
+      for (const {owner} of sql.exec("SELECT peer AS owner FROM relay_routes UNION SELECT sender AS owner FROM upload_sources").toArray()) {
         if (owner !== peer && validRelayPeer(owner)) {
           await (await relayRequest(this,owner,"purge",{peer,owner})).text();
         }
         sql.exec("DELETE FROM relay_routes WHERE peer=?",owner);
+        sql.exec("DELETE FROM upload_sources WHERE sender=?",owner);
       }
       return Response.json({ok:true});
       } finally { this.closing = false; }
@@ -1072,6 +1139,19 @@ export class RelayRoom {
         if (!row) return new Response(null,{status:204});
         cursor = Number(row.id);
         if (row.expires_at <= Date.now()) { this.removeQueued(cursor,peer); continue; }
+        if (!row.chunked) {
+          const parts=[];
+          let length=0;
+          for (const item of sql.exec("SELECT id,sender,envelope,chunked,expires_at FROM relay_queue WHERE recipient=? AND id>=? ORDER BY id LIMIT 64",peer,cursor)) {
+            if (item.chunked || length>=524288 || item.expires_at<=Date.now() && length) break;
+            const info = new TextEncoder().encode(JSON.stringify({id:item.id,sender:item.sender,size:item.envelope.byteLength,expires:item.expires_at}));
+            const prefix=new Uint8Array(4);
+            new DataView(prefix.buffer).setUint32(0,info.length);
+            parts.push(prefix,info,item.envelope);
+            length+=4+info.length+item.envelope.byteLength;
+          }
+          return new Response(new Blob(parts),{headers:{"X-Batch":"1"}});
+        }
         let bytes = row.envelope;
         if (row.chunked) {
           const chunks = sql.exec("SELECT chunk_index,chunk FROM relay_queue_chunks WHERE delivery_id=? ORDER BY chunk_index",cursor).toArray();
@@ -1082,7 +1162,7 @@ export class RelayRoom {
           }
           bytes = new Blob(chunks.map(c=>c.chunk));
         }
-        return new Response(bytes,{headers:{"X-Row":JSON.stringify({id:cursor,sender:row.sender,chunked:row.chunked})}});
+        return new Response(bytes,{headers:{"X-Row":JSON.stringify({id:cursor,sender:row.sender,expires:row.expires_at,chunked:row.chunked})}});
       }
     }
     return new Response(null,{status:404});
@@ -1121,6 +1201,7 @@ export class RelayRoom {
       throw new Error("Invalid envelope");
     }
 
+    if (this.sharded && (this.closing || await this.ctx.storage.get("relay-deleted:"+recipient))) throw Error("Recipient closed");
     const ttlSeconds = readU32(bytes, 2);
     const createdAt = Date.now();
     const expiresAt = createdAt + ttlSeconds * 1000;
@@ -1225,6 +1306,8 @@ export class RelayRoom {
       .map((value) => value.toString(16).padStart(2, "0"))
       .join("");
 
+    if (this.sharded && (this.closing || await this.ctx.storage.get("relay-deleted:"+recipient) ||
+        await this.ctx.storage.get("relay-revoked:"+recipient))) throw Error("Recipient closed");
     const createdAt = Date.now();
     const expiresAt = createdAt + readU32(bytes, 2) * 1000;
     const chunked = bytes.length > RELAY_CHUNK_SIZE;
@@ -1472,6 +1555,11 @@ export class RelayRoom {
         return;
       }
 
+      if (this.sharded && sender!==recipient) {
+        this.purged?.delete(recipient);
+        await (await relayRequest(this,recipient,"upload-source",{peer:recipient,sender})).text();
+        if (this.purged?.has(recipient) || this.closing) throw Error("Closed transfer");
+      }
       const now = Date.now();
 
       this.ctx.storage.sql.exec(
@@ -1950,6 +2038,7 @@ export class RelayRoom {
     const prior = this.flushWindows.get(ws);
     const window = prior?.recipient === recipient && prior.until > now
       ? prior : { recipient, until: now + 2000, last: 0 };
+    const sentSignals = new Set(this.sharded ? ws.deserializeAttachment().sentSignals : []);
     let last = window.last;
     const result = this.ctx.storage.sql.exec(
       `SELECT
@@ -2027,7 +2116,7 @@ export class RelayRoom {
         // Send metadata only after the delivery is fully validated.
 
         const wireId = Number(row.id) + (this.sharded ? WIRE_BASE : 0);
-        if ((this.fastSignals?.get(ws)?.get(Number(row.id)) || 0) > now) {
+        if (sentSignals.has(Number(row.id))) {
           last = Number(row.id);
           continue;
         }
@@ -2599,8 +2688,14 @@ export class RelayRoom {
          * so it survives Durable Object hibernation.
          */
         if (this.sharded) {
+          // Only a new successful Directory challenge may reopen a voluntarily
+          // deleted nickname. Guard revocations stay terminal.
+          const deletedAt = await this.ctx.storage.get("relay-deleted:"+attachment.peer);
+          if (deletedAt && !this.closing && deletedAt < attachment.challengeExpiresAt-RELAY_AUTH_TTL_MS) {
+            await this.ctx.storage.delete("relay-deleted:"+attachment.peer);
+          }
           await this.checkLegacyStatus(attachment.peer);
-          await this.loadLegacyRoutes(attachment.peer);
+
           if (this.closing || Number(attachment.challengeExpiresAt) < Date.now() ||
               await this.ctx.storage.get("relay-revoked:" + attachment.peer)) {
             ws.close(1008,"Account revoked");
@@ -2608,6 +2703,7 @@ export class RelayRoom {
           }
         }
         ws.serializeAttachment({
+          deviceId:authDeviceId, registrationId:authRegistrationId,
           replaying: Boolean(this.sharded),
           peer: attachment.peer,
           authenticated: true,
@@ -2617,12 +2713,23 @@ export class RelayRoom {
           authenticatedAt: Date.now(),
         });
 
+        if (this.sharded) {
+          for (const other of this.recipientSockets(attachment.peer)) {
+            const prior=other.deserializeAttachment();
+            if (other!==ws && prior?.authenticated &&
+                (prior.deviceId!==authDeviceId || prior.registrationId!==authRegistrationId)) {
+              other.serializeAttachment({...prior,authenticated:false});
+              other.close(1008,"Registration changed");
+            }
+          }
+        }
         ws.send(RELAY_AUTH_OK);
 
         /*
          * Queue is flushed only after authentication succeeds.
          */
         if (this.sharded) {
+          this.ctx.waitUntil(this.ensureRoutes(attachment.peer).catch(()=>console.error("ROUTE_SYNC_RETRY")));
           await this.replayLegacy(ws, attachment.peer);
           ws.serializeAttachment({...ws.deserializeAttachment(),replaying:false});
         }
@@ -2763,7 +2870,11 @@ export class RelayRoom {
         if (deliveryId < WIRE_BASE) {
           await (await relayRequest(this,null,"ack",{peer:recipient,id:deliveryId})).text();
         } else {
-          this.removeQueued(deliveryId-WIRE_BASE,recipient);
+          const localId=deliveryId-WIRE_BASE;
+          this.removeQueued(localId,recipient);
+          const current=ws.deserializeAttachment();
+          if (current.sentSignals?.includes(localId)) ws.serializeAttachment({...current,
+            sentSignals:current.sentSignals.filter(id=>id!==localId)});
         }
         ws.send(RELAY_ACK_OK_PREFIX + deliveryId);
         return;
@@ -5530,7 +5641,7 @@ export default {
       return Response.json({
         ok: true,
         service: "stellar-relay",
-        relayRevision: "inbox-v1-52",
+        relayRevision: "inbox-v2-52",
         runtime: {
           DIRECTORY_URL: Boolean(env.DIRECTORY_URL),
           RELAY_SHARED_SECRET: Boolean(env.RELAY_SHARED_SECRET),
