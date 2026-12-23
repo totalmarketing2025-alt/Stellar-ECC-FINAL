@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/media/attachment_payload.dart';
+import '../../core/network/delivery_scheduler.dart';
 import '../../core/network/relay_client.dart';
 import '../../core/storage/providers.dart';
 import '../../core/network/envelope.dart';
@@ -38,7 +38,53 @@ class RelayListener {
   final ChatRepository _chatRepository;
 
   StreamSubscription<RelayDelivery>? _subscription;
-  Future<void> _processingQueue = Future<void>.value();
+  final _scheduler = DeliveryScheduler();
+  final _acking = <int>{};
+  bool _disposed = false;
+  Timer? _refreshTimer;
+  bool _refreshing = false;
+  bool _refreshNeeded = false;
+
+  // Only called after the durable processed marker exists. Re-delivery
+  // retries a failed ACK without decrypting the same message again.
+  void _ack(int id) {
+    if (_disposed || !_acking.add(id)) return;
+    unawaited(_relayClient.acknowledgeDelivery(id).catchError((Object error) {
+      print('RELAY_ACK_RETRY_ON_REPLAY: ${error.runtimeType}');
+    }).whenComplete(() { _acking.remove(id); }));
+  }
+
+  void _scheduleRefresh() {
+    if (_disposed) return;
+    _refreshNeeded = true;
+    if (_refreshing || _refreshTimer != null) return;
+    _refreshTimer = Timer(const Duration(milliseconds: 350), () {
+      _refreshTimer = null;
+      unawaited(_refreshBundle());
+    });
+  }
+
+  Future<void> _refreshBundle() async {
+    if (_disposed) return;
+    _refreshNeeded = false;
+    _refreshing = true;
+    try {
+      final nickname = ref.read(localNicknameProvider);
+      if (nickname == null || nickname.isEmpty) return;
+      final manager = ref.read(sessionManagerProvider);
+      final directory = ref.read(directoryClientProvider);
+      await manager.ensureMinimumPreKeys();
+      if (_disposed) return;
+      final bundle = await manager.buildLocalDirectoryBundle();
+      if (_disposed || ref.read(localNicknameProvider) != nickname) return;
+      await directory.updateBundle(nickname: nickname, preKeyBundle: bundle);
+    } catch (error) {
+      print('DIRECTORY_BUNDLE_REFRESH_ERROR: ${error.runtimeType}');
+    } finally {
+      _refreshing = false;
+      if (_refreshNeeded) _scheduleRefresh();
+    }
+  }
 
   final Map<String, IdentityKey> _callIdentityCache =
       <String, IdentityKey>{};
@@ -49,7 +95,7 @@ class RelayListener {
   final Map<String, DateTime> _acceptedCallSignals =
       <String, DateTime>{};
 
-  static const _callPrefix = 'STELLAR_CALL_V1:';
+  static const _callPrefix = DeliveryScheduler.prefix;
   static const _maxAcceptedCallSignals = 512;
   static const _callReplayRetention = Duration(minutes: 4);
   static const _foregroundPushChannel =
@@ -88,7 +134,11 @@ class RelayListener {
       final deliveryId = delivery.deliveryId;
       print('RELAY_RECEIVE: envelope received (${bytes.length} bytes)');
 
-      _processingQueue = _processingQueue.then((_) async {
+      final timer = Stopwatch()..start();
+      final call = DeliveryScheduler.isCall(bytes);
+      _scheduler.add(call: call, process: () async {
+        if (_disposed) return;
+        final waitMs = timer.elapsedMilliseconds;
         try {
           final envelope = Envelope.decode(bytes);
           final database = ref.read(databaseProvider);
@@ -105,32 +155,14 @@ class RelayListener {
             );
 
             if (deliveryId != null) {
-              await _relayClient.acknowledgeDelivery(
-                deliveryId,
-              );
+              _ack(deliveryId);
             }
 
             return;
           }
 
-          // Call signals are transport-only and intentionally bypass
-          // the message Signal E2E decrypt path.
-          String? plaintextCall;
-
-          try {
-            final candidate = utf8.decode(
-              envelope.ciphertext,
-              allowMalformed: false,
-            );
-
-            if (candidate.startsWith(_callPrefix)) {
-              plaintextCall = candidate;
-            }
-          } catch (_) {
-            // Normal message ciphertext is arbitrary binary.
-          }
-
-          if (plaintextCall != null) {
+          if (call) {
+            final plaintextCall = utf8.decode(envelope.ciphertext);
             final senderNickname = delivery.senderNickname?.trim();
 
             if (senderNickname == null || senderNickname.isEmpty) {
@@ -155,9 +187,7 @@ class RelayListener {
             );
 
             if (deliveryId != null) {
-              await _relayClient.acknowledgeDelivery(
-                deliveryId,
-              );
+              _ack(deliveryId);
             }
 
             print(
@@ -175,39 +205,12 @@ class RelayListener {
             senderNickname: delivery.senderNickname,
           );
 
-          // Attachments are binary payloads. Detect them before attempting
-          // UTF-8 decoding so arbitrary attachment bytes can never be
-          // interpreted as text.
-          final attachment = AttachmentPayload.decode(
-            decrypted.plaintextBytes,
+          final message = await _chatRepository.receiveDecryptedEnvelope(
+            decrypted: decrypted,
           );
-
-          if (attachment != null) {
-            final message = await _chatRepository.receiveDecryptedEnvelope(
-              decrypted: decrypted,
-            );
-
-            if (message != null) {
-              ref.invalidate(chatListProvider);
-              ref.invalidate(chatMessagesProvider(message.chatId));
-              notifyStellarIncomingMessage();
-              await _notifyAndroidIncomingMessage(bytes);
-            }
-          } else {
-            // Signal-decrypted envelopes are normal chat messages.
-            // Call signaling is transport-only and is handled exclusively
-            // by _routePlaintextCallSignal() before Signal decryption.
-            final message =
-                await _chatRepository.receiveDecryptedEnvelope(
-              decrypted: decrypted,
-            );
-
-            if (message != null) {
-              ref.invalidate(chatListProvider);
-              ref.invalidate(chatMessagesProvider(message.chatId));
-              notifyStellarIncomingMessage();
-              await _notifyAndroidIncomingMessage(bytes);
-            }
+          if (message != null && !_disposed) {
+            notifyStellarIncomingMessage();
+            unawaited(_notifyAndroidIncomingMessage(bytes));
           }
 
           /*
@@ -226,37 +229,17 @@ class RelayListener {
            * path succeeds.
            */
           if (deliveryId != null) {
-            await _relayClient.acknowledgeDelivery(
-              deliveryId,
-            );
+            _ack(deliveryId);
           }
 
-          // Keep the published directory bundle current.
-          final nickname = ref.read(localNicknameProvider);
-
-          if (nickname != null && nickname.isNotEmpty) {
-            try {
-              final sessionManager = ref.read(sessionManagerProvider);
-              final directoryClient = ref.read(directoryClientProvider);
-
-              await sessionManager.ensureMinimumPreKeys();
-
-              final bundle = await sessionManager.buildLocalDirectoryBundle();
-
-              await directoryClient.updateBundle(
-                nickname: nickname,
-                preKeyBundle: bundle,
-              );
-
-              print('DIRECTORY_BUNDLE_REFRESH: bundle synchronized');
-            } catch (e, stackTrace) {
-              print('DIRECTORY_BUNDLE_REFRESH_ERROR: $e');
-              print('DIRECTORY_BUNDLE_REFRESH_STACK: $stackTrace');
-            }
-          }
+          // V2 regular Signal frames do not consume a one-time prekey.
+          // V1 does not advertise a type, so retain refresh for legacy peers.
+          if (envelope.ciphertextType != 2) _scheduleRefresh();
         } catch (e, stackTrace) {
           print('RELAY_RECEIVE_ERROR: $e');
           print('RELAY_RECEIVE_STACK: $stackTrace');
+        } finally {
+          print('RELAY_TIMING call=$call queueMs=$waitMs totalMs=${timer.elapsedMilliseconds}');
         }
       });
     });
@@ -510,6 +493,8 @@ class RelayListener {
   }
 
   Future<void> dispose() async {
+    _disposed = true;
+    _refreshTimer?.cancel();
     await _subscription?.cancel();
     _subscription = null;
   }

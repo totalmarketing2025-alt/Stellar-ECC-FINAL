@@ -717,6 +717,25 @@ class ChatDao {
     ]);
   }
 
+  Future<String?> directIdForDevice(String peer, int device) async {
+    // Common case: no preview, history or unread counts. For old duplicate
+    // chats preserve the original pinned/recency selection.
+    final rows = _db.select(
+      "SELECT chat_id FROM chat WHERE chat_type = 'direct' "
+      "AND peer_name = ? AND peer_device_id = ? "
+      "AND COALESCE(is_hidden, 0) = 0 LIMIT 2",
+      [peer, device],
+    );
+    if (rows.length < 2) {
+      return rows.isEmpty ? null : rows.first['chat_id'] as String;
+    }
+    final matches = await all();
+    return matches.firstWhere((row) =>
+        row['chat_type'] == 'direct' &&
+        row['peer_name'] == peer &&
+        row['peer_device_id'] == device)['chat_id'] as String;
+  }
+
   Future<Map<String, Object?>?> directByPeer(String peerName) async {
     final normalizedPeer = peerName.trim().toLowerCase();
     if (normalizedPeer.isEmpty) return null;
@@ -1180,6 +1199,36 @@ class MessageDao {
     final rows = _db.select(
       'SELECT * FROM message WHERE message_id = ? LIMIT 1',
       [messageId],
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
+  Future<Map<String, Object?>?> displayRow(String chatId, String messageId) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final rows = _db.select(
+      '''
+      SELECT m.*,
+             (
+               SELECT blob_id
+               FROM media_blob mb
+               WHERE mb.message_id = m.message_id
+               LIMIT 1
+             ) AS media_blob_id,
+             (
+               SELECT mime_type
+               FROM media_blob mb
+               WHERE mb.message_id = m.message_id
+               LIMIT 1
+             ) AS media_mime_type,
+             EXISTS(
+               SELECT 1 FROM pinned_message pm
+               WHERE pm.chat_id = m.chat_id AND pm.message_id = m.message_id
+             ) AS is_pinned
+      FROM message m
+      WHERE m.chat_id = ? AND m.message_id = ? AND m.expires_at > ?
+      LIMIT 1
+      ''',
+      [chatId, messageId, now],
     );
     return rows.isEmpty ? null : rows.first;
   }
@@ -1951,7 +2000,11 @@ class TransportOutboxDao {
     return rows.isEmpty ? null : rows.first;
   }
 
-  Future<List<Map<String, Object?>>> due({int limit = 10}) async {
+  Future<List<Map<String, Object?>>> due({
+    int limit = 10,
+    bool? uploads,
+    int directLimit = 512 * 1024,
+  }) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     return _db.select(
       '''
@@ -1959,10 +2012,11 @@ class TransportOutboxDao {
       FROM transport_outbox
       WHERE next_attempt_at <= ?
         AND state IN ('pending', 'relay_sent')
-      ORDER BY next_attempt_at ASC, created_at ASC
+        AND (? IS NULL OR (length(envelope_bytes) > ?) = ?)
+      ORDER BY next_attempt_at ASC, created_at ASC, rowid ASC
       LIMIT ?
       ''',
-      [now, limit],
+      [now, uploads == null ? null : 1, directLimit, uploads == true ? 1 : 0, limit],
     );
   }
 

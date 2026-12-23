@@ -386,6 +386,7 @@ Future<void> stellarPushBackgroundMain() async {
               final decrypted =
                   await chatRepository.decryptEnvelope(
                 rawEnvelope: bytes,
+                senderNickname: delivery.senderNickname,
               );
 
               await chatRepository.receiveDecryptedEnvelope(

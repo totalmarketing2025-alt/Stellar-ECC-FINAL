@@ -67,5 +67,26 @@ test("tag lookup retains legacy sockets and avoids repeated full scans", t => {
 
 test("health identifies the deployed relay revision", async () => {
   const res = await worker.fetch(new Request("https://relay.test/health"),{});
-  assert.equal((await res.json()).relayRevision,"latency-v1");
+  assert.equal((await res.json()).relayRevision,"reports-only-52");
+});
+
+test("legacy private copies never access storage or the moderation service", async () => {
+  for (const url of ["/v1/messages", "/v1/messages/a/attachment",
+      "/v1/moderation/received-messages", "/v1/moderation/received-messages/a/attachment"]) {
+    const request = new Request("https://test.invalid"+url, {method:"POST",body:"test"});
+    const response = await worker.fetch(request, {});
+    assert.equal(response.status, 204);
+    assert.equal(request.bodyUsed, false);
+  }
+});
+
+test("report and profile routes still reach the authenticated moderation service", async () => {
+  const env = {MODERATION: {idFromName: name => name, get: () => ({
+    fetch: async req => new Response(new URL(req.url).pathname),
+  })}};
+  for (const [path,method] of [["/v1/moderation/reports","POST"],
+      ["/v1/moderation/admin/reports","GET"], ["/v1/moderation/admin/users","GET"]]) {
+    const response = await worker.fetch(new Request("https://test.invalid"+path,{method}),env);
+    assert.equal(await response.text(),path);
+  }
 });

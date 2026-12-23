@@ -16,7 +16,6 @@ import '../../core/network/outgoing_transport_outbox_service.dart';
 import '../../core/media/media_attachment_service.dart';
 import '../../core/media/attachment_payload.dart';
 import '../../core/moderation/moderation_client.dart';
-import '../../core/moderation/moderation_outbox_service.dart';
 import '../../domain/models/message.dart';
 import '../../domain/models/chat.dart';
 
@@ -40,13 +39,6 @@ class ChatRepository {
     this.onUploadFinished,
     required this.moderationClient,
   }) {
-    moderationOutbox = ModerationOutboxService(
-      db: db,
-      client: moderationClient,
-      mediaService: mediaService,
-      nickname: localNickname,
-    );
-
     transportOutbox = OutgoingTransportOutboxService(
       db: db,
       relayClient: relayClient,
@@ -61,7 +53,6 @@ class ChatRepository {
       unawaited(_retryPendingGroupKeySyncs());
     };
 
-    unawaited(moderationOutbox.start());
     unawaited(transportOutbox.start());
   }
 
@@ -85,7 +76,6 @@ class ChatRepository {
   static const _typingSignalLifetime = Duration(seconds: 6);
 
 
-  late final ModerationOutboxService moderationOutbox;
   late final OutgoingTransportOutboxService transportOutbox;
   final Set<String> _groupKeySyncsInFlight = <String>{};
   final Set<String> _groupHistorySyncsInFlight = <String>{};
@@ -94,7 +84,6 @@ class ChatRepository {
   Future<void> dispose() async {
     relayClient.onReady = null;
     await transportOutbox.dispose();
-    await moderationOutbox.dispose();
   }
 
 
@@ -170,34 +159,6 @@ class ChatRepository {
       }
     }
 
-    final plaintext = messageRow['body_plaintext'] as String? ?? '';
-    final recipientRoute = isGroup
-        ? 'group:$chatId'
-        : transportRow['recipient_route'] as String;
-
-    final isEphemeral =
-        (messageRow['attachment_view_mode'] as String? ?? 'normal') != 'normal';
-    if (!isEphemeral) {
-      final blob = await db.mediaBlobDao.byMessageId(messageId);
-      final attachmentMimeType = blob?['mime_type'] as String?;
-
-      await db.moderationOutboxDao.enqueue(
-        messageId: messageId,
-        direction: 'outgoing',
-        sender: localNickname,
-        recipient: recipientRoute,
-        chatId: chatId,
-        contentType: attachmentMimeType != null
-            ? 'attachment'
-            : 'text/plain',
-        plaintext: plaintext,
-        attachmentMimeType: attachmentMimeType,
-        attachmentBlobId: blob?['blob_id'] as String?,
-        createdAt: messageRow['sent_at'] as int,
-      );
-      moderationOutbox.scheduleFlush();
-    }
-
     await db.messageDao.markSent(messageId);
 
     if (isGroup) {
@@ -213,7 +174,7 @@ class ChatRepository {
       'TRANSPORT_OUTBOX_COMPLETE: '
       'messageId=$messageId transportId=$transportId',
     );
-    if (Platform.isAndroid) onChatChanged?.call(chatId);
+    onChatChanged?.call(chatId);
   }
 
   static const String _ackPrefix = 'STELLAR_ACK_V1:';
@@ -526,17 +487,7 @@ class ChatRepository {
     required String peerName,
     required int peerDeviceId,
   }) async {
-    final chats = await db.chatDao.all();
-
-    for (final chat in chats) {
-      if (chat['chat_type'] == 'direct' &&
-          chat['peer_name'] == peerName &&
-          chat['peer_device_id'] == peerDeviceId) {
-        return chat['chat_id'] as String;
-      }
-    }
-
-    return null;
+    return db.chatDao.directIdForDevice(peerName, peerDeviceId);
   }
 
   Future<List<({String chatId, String peerName, int peerDeviceId})>>
@@ -775,8 +726,6 @@ class ChatRepository {
       );
       // 4. Persist the opaque encrypted envelope BEFORE relay send.
       //
-      // This closes the crash gap between relay.send() and moderation
-      // enqueue. The transport outbox contains ciphertext only.
       final encodedEnvelope = envelope.encode();
 
       await db.transportOutboxDao.enqueue(
@@ -794,10 +743,10 @@ class ChatRepository {
       );
 
       // The durable outbox worker is the sole relay sender.
-      // Await its flush so this send gets an immediate delivery attempt.
+      // Return after durable enqueue. Relay completion updates the status.
       print('SEND_STEP_5_OUTBOX_FLUSH');
-      await transportOutbox.flush();
-      print('SEND_STEP_6_OUTBOX_FLUSH_COMPLETE');
+      transportOutbox.scheduleFlush();
+      print('SEND_STEP_6_OUTBOX_SCHEDULED');
     } catch (e, st) {
       final pendingTransport =
           await db.transportOutboxDao.byId(messageId);
@@ -817,11 +766,9 @@ class ChatRepository {
       print('SEND_DIRECT_MESSAGE_STACK: $st');
       rethrow;
     }
-    final rows = await db.messageDao.forChat(chatId);
-    print('SEND_STEP_7_BEFORE_RETURN rows=${rows.length} messageId=$messageId');
-    return rows
-        .map(Message.fromRow)
-        .firstWhere((m) => m.messageId == messageId);
+    final row = await db.messageDao.displayRow(chatId, messageId);
+    if (row == null) throw StateError('Message unavailable after enqueue');
+    return Message.fromRow(row);
   }
 
 
@@ -1030,7 +977,7 @@ class ChatRepository {
 
       // The durable outbox worker is the sole relay sender for all
       // recipients. Failed recipient rows remain retryable.
-      await transportOutbox.flush();
+      transportOutbox.scheduleFlush();
     } catch (error, stack) {
       // Do not mark the message failed merely because one group delivery
       // failed; durable recipient rows may still be retried.
@@ -1039,10 +986,9 @@ class ChatRepository {
       rethrow;
     }
 
-    final rows = await db.messageDao.forChat(chatId);
-    return rows
-        .map(Message.fromRow)
-        .firstWhere((message) => message.messageId == messageId);
+    final row = await db.messageDao.displayRow(chatId, messageId);
+    if (row == null) throw StateError('Message unavailable after enqueue');
+    return Message.fromRow(row);
   }
 
   /// Decrypts one inbound Stellar envelope exactly once and returns the
@@ -1167,7 +1113,6 @@ class ChatRepository {
     }
 
     final normalizedSender = senderNickname?.trim().toLowerCase();
-    final knownPeers = await _knownDirectPeers();
 
     final peers =
         normalizedSender != null && normalizedSender.isNotEmpty
@@ -1183,7 +1128,7 @@ class ChatRepository {
                   peerDeviceId: 1,
                 ),
               ]
-            : knownPeers;
+            : await _knownDirectPeers();
 
     if (peers.isEmpty) {
       throw StateError(
@@ -1310,7 +1255,7 @@ class ChatRepository {
       createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
 
-    await transportOutbox.flush();
+    transportOutbox.scheduleFlush();
   }
 
   Future<void> _sendDeliveryAck({
@@ -1348,7 +1293,7 @@ class ChatRepository {
       createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
 
-    await transportOutbox.flush();
+    transportOutbox.scheduleFlush();
   }
 
   /// Processes an envelope after it has already been decrypted by
@@ -1944,7 +1889,7 @@ class ChatRepository {
             token,
             senderNickname,
           );
-          if (Platform.isAndroid && updated) onChatChanged?.call(chatId);
+          if (updated) onChatChanged?.call(chatId);
         }
       } on FormatException {
         print('READ_RECEIPT_INVALID_FORMAT');
@@ -1958,7 +1903,7 @@ class ChatRepository {
         ackToken,
         senderNickname,
       );
-      if (Platform.isAndroid && updated) onChatChanged?.call(chatId);
+      if (updated) onChatChanged?.call(chatId);
       return null;
     }
 
@@ -2307,47 +2252,7 @@ class ChatRepository {
 
     // The message has been successfully decrypted and stored locally.
     await db.messageDao.updateStatus(messageId, 'delivered');
-
-    // Ephemeral media is intentionally excluded from the moderation copy so
-    // its content does not outlive the receiver's local viewing window.
-    try {
-      if (attachment == null || attachment.viewMode == 'normal') {
-      final incomingBlob = attachment == null
-          ? null
-          : await db.mediaBlobDao.byMessageId(messageId);
-
-      await db.moderationOutboxDao.enqueue(
-        messageId: messageId,
-        direction: 'incoming',
-        sender: senderNickname,
-        recipient: localNickname,
-        chatId: chatId,
-        contentType: attachment != null
-            ? 'attachment'
-            : 'text/plain',
-        plaintext: plaintext,
-        attachmentMimeType: attachment?.mimeType,
-        attachmentBlobId: incomingBlob?['blob_id'] as String?,
-        createdAt: DateTime.now().millisecondsSinceEpoch,
-      );
-
-      moderationOutbox.scheduleFlush();
-      }
-
-      print(
-        'MODERATION_INCOMING_OUTBOX_ENQUEUED: '
-        'messageId=$messageId',
-      );
-    } catch (outboxError, outboxStack) {
-      print(
-        'MODERATION_INCOMING_OUTBOX_ENQUEUE_ERROR: '
-        '$outboxError',
-      );
-      print(
-        'MODERATION_INCOMING_OUTBOX_ENQUEUE_STACK: '
-        '$outboxStack',
-      );
-    }
+    onChatChanged?.call(chatId);
 
     // Tell the sender that this exact envelope was successfully delivered.
     // ACK failure must not make us lose an already received message.
@@ -2362,10 +2267,9 @@ class ChatRepository {
       print('DELIVERY_ACK_SEND_STACK: $stackTrace');
     }
 
-    final rows = await db.messageDao.forChat(chatId);
-    return rows
-        .map(Message.fromRow)
-        .firstWhere((m) => m.messageId == messageId);
+    final row = await db.messageDao.displayRow(chatId, messageId);
+    if (row == null) return null;
+    return Message.fromRow(row);
   }
 
   /// Compatibility entry point for existing callers.
@@ -2677,6 +2581,10 @@ class ChatRepository {
     if (text.isEmpty || text.length > 4000) {
       throw ArgumentError('Message text must contain 1–4000 characters');
     }
+    if ((await db.transportOutboxDao.forMessageId(messageId))
+        .any((row) => row['state'] == 'pending')) {
+      throw StateError('Wait for message delivery before changing it');
+    }
     final row = await db.messageDao.byId(messageId);
     if (row == null ||
         row['sender_id'].toString().toLowerCase() !=
@@ -2715,6 +2623,10 @@ class ChatRepository {
   }
 
   Future<void> deleteMessageForEveryone(String messageId) async {
+    if ((await db.transportOutboxDao.forMessageId(messageId))
+        .any((row) => row['state'] == 'pending')) {
+      throw StateError('Wait for message delivery before changing it');
+    }
     final row = await db.messageDao.byId(messageId);
     if (row == null ||
         row['sender_id'].toString().toLowerCase() !=
@@ -2741,6 +2653,10 @@ class ChatRepository {
   }
 
   Future<void> setMessagePinned(String messageId, bool pinned) async {
+    if ((await db.transportOutboxDao.forMessageId(messageId))
+        .any((row) => row['state'] == 'pending')) {
+      throw StateError('Wait for message delivery before changing it');
+    }
     final row = await db.messageDao.byId(messageId);
     if (row == null || (row['is_deleted'] as int? ?? 0) == 1) {
       throw StateError('Cannot pin a missing or deleted message');

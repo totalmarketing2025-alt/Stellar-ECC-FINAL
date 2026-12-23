@@ -88,7 +88,7 @@ class RelayClient {
   _PendingRelayDelivery? _expectedChunkBinary;
 
   bool _manuallyDisconnected = false;
-  int _backoffMs = 500;
+  int _backoffMs = 250;
 
   static const _maxBackoffMs = 30000;
 
@@ -142,12 +142,12 @@ class RelayClient {
   // 8 MiB attachments are base64-encoded in the Signal message payload,
   // so the encrypted relay envelope can exceed 10.7 MiB.
   static const _uploadMaxBytes = 12 * 1024 * 1024;
-  static const _directEnvelopeMaxBytes = 512 * 1024;
+  static const directEnvelopeMaxBytes = 512 * 1024;
 
   /// Receipt-based sends use the direct protocol only.
   /// Larger envelopes continue through the existing upload protocol.
   bool supportsSendReceipt(Uint8List envelopeBytes) =>
-      envelopeBytes.length <= _directEnvelopeMaxBytes;
+      envelopeBytes.length <= directEnvelopeMaxBytes;
 
   String? _lastPeer;
 
@@ -292,7 +292,7 @@ class RelayClient {
       _expectedChunkBinary = null;
 
       print('RELAY_DEBUG: BEFORE_READY peer=$peer');
-      await connectedChannel.ready;
+      await connectedChannel.ready.timeout(const Duration(seconds: 8));
       print('RELAY_DEBUG: AFTER_READY peer=$peer');
 
       if (!identical(_channel, channel) || _manuallyDisconnected) {
@@ -301,7 +301,6 @@ class RelayClient {
       }
 
       _ready = false;
-      _backoffMs = 500;
       _authCompleter = Completer<void>();
 
       connectedChannel.stream.listen(
@@ -608,6 +607,7 @@ class RelayClient {
 
             if (data == _authOk) {
               if (identical(_channel, channel)) {
+                _backoffMs = 250;
                 _ready = true;
                 _publishConnectionState();
 
@@ -664,6 +664,11 @@ class RelayClient {
     } catch (_) {
       if (identical(_channel, channel)) {
         _channel = null;
+        if (channel != null) {
+          unawaited(channel.sink.close(ws_status.goingAway).then<void>(
+            (_) {}, onError: (Object _) {},
+          ));
+        }
         _ready = false;
         _publishConnectionState();
       }
@@ -812,7 +817,7 @@ class RelayClient {
         }
 
         _backoffMs =
-            (_backoffMs * 2).clamp(500, _maxBackoffMs);
+            (_backoffMs * 2).clamp(250, _maxBackoffMs);
 
         try {
           await connect(peer: peer);
@@ -1095,7 +1100,7 @@ class RelayClient {
       );
     }
 
-    if (envelopeBytes.length > _directEnvelopeMaxBytes) {
+    if (envelopeBytes.length > directEnvelopeMaxBytes) {
       await _sendLargeEnvelope(envelopeBytes);
       return;
     }
@@ -1134,7 +1139,7 @@ class RelayClient {
       throw StateError('Relay is not connected and ready');
     }
 
-    if (envelopeBytes.length > _directEnvelopeMaxBytes) {
+    if (envelopeBytes.length > directEnvelopeMaxBytes) {
       await _sendLargeEnvelope(
         envelopeBytes,
         receiptId: id,
@@ -1192,8 +1197,10 @@ class RelayClient {
     // candidate. Wait for the relay's durable acceptance receipt so the
     // caller only advances once signaling is safely queued.
     await sendWithReceipt(
-      receiptId: receiptId,
+      receiptId: 'sig_$receiptId',
       envelopeBytes: envelope.encode(),
+      // The dedicated CALL_WAKE owns ringing. Never post a chat alert for ICE.
+      wakeKind: 'receipt',
     );
   }
 
