@@ -5,6 +5,10 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:stellar_ecc/core/storage/database.dart';
+import 'package:stellar_ecc/core/crypto/signal_stores.dart';
+import 'package:stellar_ecc/core/network/relay_client.dart';
+
+class _FixtureStore extends Fake implements StellarIdentityKeyStore {}
 
 void main() {
   late Database first;
@@ -61,5 +65,52 @@ void main() {
     final b = MessageDao(second);
     await b.processDeliveryOnce(token, () => b.markEnvelopeProcessed(token));
     expect(await b.isProcessedEnvelope(token), isTrue);
+  });
+  test('relay preserves legacy and inbox IDs, joins ACKs and fences logout', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final seen = <String>[];
+    const largeId = (1 << 42) + 1;
+    server.listen((request) async {
+      final socket = await WebSocketTransformer.upgrade(request);
+      socket.listen((frame) {
+        if (frame is! String || !frame.startsWith('STELLAR_RELAY_ACK_V1:')) return;
+        seen.add(frame);
+        socket.add(frame.replaceFirst('ACK_V1:', 'ACK_OK_V1:'));
+      });
+      socket.add('STELLAR_RELAY_AUTH_OK_V1');
+      socket.add('STELLAR_RELAY_DELIVERY_V1:1');
+      socket.add('STELLAR_RELAY_SENDER_V1:alice');
+      socket.add(Uint8List.fromList([8]));
+      socket.add('STELLAR_RELAY_DELIVERY_V1:$largeId');
+      socket.add('STELLAR_RELAY_SENDER_V1:bob');
+      for (var i = 0; i < 2; i++) {
+        socket.add('STELLAR_RELAY_CHUNK_V1:$largeId:$i:2');
+        socket.add(Uint8List.fromList([i]));
+      }
+    });
+    final client = RelayClient(
+      relayUrl: 'ws://127.0.0.1:${server.port}/v1/connect',
+      identityStore: _FixtureStore(),
+    );
+    addTearDown(() async {
+      await client.dispose();
+      await server.close(force: true);
+    });
+    final incoming = client.incomingDelivery.take(2).toList();
+    await client.connect(peer: 'reader');
+    final frames = await incoming.timeout(const Duration(seconds: 5));
+    expect(frames.first.deliveryId, 1);
+    expect(frames.last.deliveryId, largeId);
+    expect(frames.last.senderNickname, 'bob');
+    expect(frames.last.bytes, [0, 1]);
+    await client.acknowledgeDelivery(1);
+    await Future.wait([
+      client.acknowledgeDelivery(largeId),
+      client.acknowledgeDelivery(largeId),
+    ]);
+    expect(seen, ['STELLAR_RELAY_ACK_V1:1', 'STELLAR_RELAY_ACK_V1:$largeId']);
+    expect(client.ownsDelivery(frames.last), isTrue);
+    await client.disconnect();
+    expect(client.ownsDelivery(frames.last), isFalse);
   });
 }

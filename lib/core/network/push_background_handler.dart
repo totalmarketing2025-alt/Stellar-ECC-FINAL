@@ -340,6 +340,7 @@ Future<void> stellarPushBackgroundMain() async {
               // The envelope delivery token is the persistent application
               // dedupe key. Relay delivery IDs are transport-local and must
               // not be used for decrypt deduplication.
+              if (!client.ownsDelivery(delivery)) return;
               final envelope =
                   Envelope.decode(bytes);
 
@@ -356,7 +357,7 @@ Future<void> stellarPushBackgroundMain() async {
                   name: 'stellar_ecc.push.background',
                 );
 
-                if (deliveryId != null) {
+                if (deliveryId != null && client.ownsDelivery(delivery)) {
                   confirm(deliveryId);
                 }
 
@@ -388,7 +389,7 @@ Future<void> stellarPushBackgroundMain() async {
                 await db.messageDao.markEnvelopeProcessed(envelope.deliveryToken);
               });
 
-              if (deliveryId != null) {
+              if (deliveryId != null && client.ownsDelivery(delivery)) {
                 confirm(deliveryId);
               }
             } catch (error, stackTrace) {

@@ -17,9 +17,11 @@ class RelayDelivery {
     required this.bytes,
     required this.deliveryId,
     required this.senderNickname,
+    this.accountGeneration = 0,
   });
 
   final Uint8List bytes;
+  final int accountGeneration;
 
   /// Non-null only for a queued relay delivery.
   final int? deliveryId;
@@ -376,6 +378,7 @@ class RelayClient {
 
                 _emitIncomingDelivery(
                   RelayDelivery(
+                    accountGeneration: _accountGeneration,
                     bytes: reassembled,
                     deliveryId: chunkedPending.deliveryId,
                     senderNickname: chunkedPending.senderNickname,
@@ -405,6 +408,7 @@ class RelayClient {
 
             _emitIncomingDelivery(
               RelayDelivery(
+                accountGeneration: _accountGeneration,
                 bytes: bytes,
                 deliveryId: pending?.deliveryId,
                 senderNickname: pending?.senderNickname,
@@ -1302,6 +1306,9 @@ class RelayClient {
       'Relay CALL_WAKE failed after 3 attempts: $lastError',
     );
   }
+
+  bool ownsDelivery(RelayDelivery delivery) =>
+      delivery.accountGeneration == _accountGeneration;
 
   Future<void> acknowledgeDelivery(int deliveryId) {
     if (deliveryId <= 0) return Future<void>.value();
