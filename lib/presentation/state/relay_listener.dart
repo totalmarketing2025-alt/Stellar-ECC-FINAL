@@ -47,7 +47,9 @@ class RelayListener {
 
   // Only called after the durable processed marker exists. Re-delivery
   // retries a failed ACK without decrypting the same message again.
-  void _ack(int id) {
+  void _ack(RelayDelivery delivery) {
+    final id = delivery.deliveryId;
+    if (id == null || !_relayClient.ownsDelivery(delivery)) return;
     if (_disposed || !_acking.add(id)) return;
     unawaited(_relayClient.acknowledgeDelivery(id).catchError((Object error) {
       print('RELAY_ACK_RETRY_ON_REPLAY: ${error.runtimeType}');
@@ -137,7 +139,7 @@ class RelayListener {
       final timer = Stopwatch()..start();
       final call = DeliveryScheduler.isCall(bytes);
       _scheduler.add(call: call, process: () async {
-        if (_disposed) return;
+        if (_disposed || !_relayClient.ownsDelivery(delivery)) return;
         final waitMs = timer.elapsedMilliseconds;
         try {
           final envelope = Envelope.decode(bytes);
@@ -155,7 +157,7 @@ class RelayListener {
             );
 
             if (deliveryId != null) {
-              _ack(deliveryId);
+              _ack(delivery);
             }
 
             return;
@@ -173,21 +175,30 @@ class RelayListener {
               return;
             }
 
-            final result = await _routePlaintextCallSignal(
+            var result = await _routePlaintextCallSignal(
               plaintext: plaintextCall,
               senderNickname: senderNickname,
             );
 
-            if (result == _CallSignalRouteResult.retry) {
-              return;
+            // The relay suppresses repeat signals on a live socket. Retry
+            // transient Directory failures locally in the ordered call lane.
+            for (final delay in [150, 450]) {
+              if (result != _CallSignalRouteResult.retry) break;
+              await Future<void>.delayed(Duration(milliseconds: delay));
+              if (_disposed) return;
+              result = await _routePlaintextCallSignal(
+                plaintext: plaintextCall,
+                senderNickname: senderNickname,
+              );
             }
+            if (result == _CallSignalRouteResult.retry) return;
 
             await database.messageDao.markEnvelopeProcessed(
               envelope.deliveryToken,
             );
 
             if (deliveryId != null) {
-              _ack(deliveryId);
+              _ack(delivery);
             }
 
             print(
@@ -198,30 +209,23 @@ class RelayListener {
             return;
           }
 
-          // IMPORTANT:
-          // This remains the single Signal decrypt path for messages.
-          final decrypted = await _chatRepository.decryptEnvelope(
-            rawEnvelope: bytes,
-            senderNickname: delivery.senderNickname,
-          );
-
-          final message = await _chatRepository.receiveDecryptedEnvelope(
-            decrypted: decrypted,
-          );
-          if (message != null && !_disposed) {
-            notifyStellarIncomingMessage();
-            unawaited(_notifyAndroidIncomingMessage(bytes));
-          }
-
-          /*
-           * Persist the envelope-level dedupe marker only after
-           * Signal decrypt and application processing succeeded.
-           * The marker is written before Relay ACK so a later
-           * duplicate delivery can be safely skipped.
-           */
-          await database.messageDao.markEnvelopeProcessed(
-            envelope.deliveryToken,
-          );
+          await database.messageDao.processDeliveryOnce(envelope.deliveryToken, () async {
+            if (_disposed || !_relayClient.ownsDelivery(delivery)) {
+              throw StateError('Inactive relay session');
+            }
+            final decrypted = await _chatRepository.decryptEnvelope(
+              rawEnvelope: bytes,
+              senderNickname: delivery.senderNickname,
+            );
+            final message = await _chatRepository.receiveDecryptedEnvelope(
+              decrypted: decrypted,
+            );
+            await database.messageDao.markEnvelopeProcessed(envelope.deliveryToken);
+            if (message != null && !_disposed) {
+              notifyStellarIncomingMessage();
+              unawaited(_notifyAndroidIncomingMessage(bytes));
+            }
+          });
 
           /*
            * A queued relay envelope is removed from the server
@@ -229,7 +233,7 @@ class RelayListener {
            * path succeeds.
            */
           if (deliveryId != null) {
-            _ack(deliveryId);
+            _ack(delivery);
           }
 
           // V2 regular Signal frames do not consume a one-time prekey.

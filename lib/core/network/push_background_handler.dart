@@ -12,6 +12,7 @@ import '../../app/firebase_options.dart';
 import '../calls/call_signal_authenticator.dart';
 import '../calls/group_call_protocol.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
+import 'delivery_scheduler.dart';
 import 'envelope.dart';
 import 'relay_client.dart';
 import 'push_handler.dart';
@@ -304,17 +305,28 @@ Future<void> stellarPushBackgroundMain() async {
     }
     var processingQueue = Future<void>.value();
 
+    final acknowledgements = <Future<void>>{};
     var receivedAny = false;
     var processingFailed = false;
 
+    void confirm(int id) {
+      late final Future<void> task;
+      task = client.acknowledgeDelivery(id).catchError((Object error) {
+        processingFailed = true;
+      }).whenComplete(() { acknowledgements.remove(task); });
+      acknowledgements.add(task);
+    }
+
     late final StreamSubscription<RelayDelivery> subscription;
 
+    var generation = 0;
     subscription =
         client.incomingDelivery.listen(
       (delivery) {
         final bytes = delivery.bytes;
         final deliveryId = delivery.deliveryId;
         receivedAny = true;
+        final current = ++generation;
 
         processingQueue = processingQueue.then(
           (_) async {
@@ -328,6 +340,7 @@ Future<void> stellarPushBackgroundMain() async {
               // The envelope delivery token is the persistent application
               // dedupe key. Relay delivery IDs are transport-local and must
               // not be used for decrypt deduplication.
+              if (!client.ownsDelivery(delivery)) return;
               final envelope =
                   Envelope.decode(bytes);
 
@@ -344,29 +357,15 @@ Future<void> stellarPushBackgroundMain() async {
                   name: 'stellar_ecc.push.background',
                 );
 
-                if (deliveryId != null) {
-                  await client.acknowledgeDelivery(
-                    deliveryId,
-                  );
+                if (deliveryId != null && client.ownsDelivery(delivery)) {
+                  confirm(deliveryId);
                 }
 
                 return;
               }
 
-              String? plaintextCall;
-              try {
-                final candidate = utf8.decode(
-                  envelope.ciphertext,
-                  allowMalformed: false,
-                );
-                if (candidate.startsWith('STELLAR_CALL_V1:')) {
-                  plaintextCall = candidate;
-                }
-              } catch (_) {
-                // Encrypted Signal and attachment bytes are binary.
-              }
-
-              if (plaintextCall != null) {
+              if (DeliveryScheduler.isCall(bytes)) {
+                final plaintextCall = utf8.decode(envelope.ciphertext);
                 final sender = delivery.senderNickname?.trim();
                 if (sender != null && sender.isNotEmpty &&
                     !(await providerContainer.read(blockedUsersProvider.future))
@@ -381,32 +380,17 @@ Future<void> stellarPushBackgroundMain() async {
                 return;
               }
 
-              // IMPORTANT:
-              // Reuse the SAME Signal decryption path as foreground.
-              final decrypted =
-                  await chatRepository.decryptEnvelope(
-                rawEnvelope: bytes,
-                senderNickname: delivery.senderNickname,
-              );
-
-              await chatRepository.receiveDecryptedEnvelope(
-                decrypted: decrypted,
-              );
-
-              developer.log(
-                'Background envelope application completed.',
-                name: 'stellar_ecc.push.background',
-              );
-
-              await db.messageDao
-                  .markEnvelopeProcessed(
-                envelope.deliveryToken,
-              );
-
-              if (deliveryId != null) {
-                await client.acknowledgeDelivery(
-                  deliveryId,
+              await db.messageDao.processDeliveryOnce(envelope.deliveryToken, () async {
+                final decrypted = await chatRepository.decryptEnvelope(
+                  rawEnvelope: bytes,
+                  senderNickname: delivery.senderNickname,
                 );
+                await chatRepository.receiveDecryptedEnvelope(decrypted: decrypted);
+                await db.messageDao.markEnvelopeProcessed(envelope.deliveryToken);
+              });
+
+              if (deliveryId != null && client.ownsDelivery(delivery)) {
+                confirm(deliveryId);
               }
             } catch (error, stackTrace) {
               // No processed marker and no Relay ACK are written when
@@ -433,15 +417,11 @@ Future<void> stellarPushBackgroundMain() async {
         idleTimer = Timer(
           const Duration(seconds: 3),
           () async {
-            try {
-              await processingQueue;
-            } finally {
-              await subscription.cancel();
-              await complete(
-                success: !processingFailed &&
-                    !tokenRegistrationFailed,
-              );
-            }
+            await processingQueue;
+            await Future.wait(acknowledgements.toList());
+            if (current != generation || completed) return;
+            await subscription.cancel();
+            await complete(success: !processingFailed && !tokenRegistrationFailed);
           },
         );
       },
@@ -463,7 +443,7 @@ Future<void> stellarPushBackgroundMain() async {
     // If there are no queued messages, finish after a short
     // bounded idle period.
     // ----------------------------------------------------------
-    idleTimer = Timer(
+    idleTimer ??= Timer(
       const Duration(seconds: 3),
       () async {
         if (!receivedAny) {

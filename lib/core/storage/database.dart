@@ -55,6 +55,7 @@ class StellarDatabase {
     db.execute('PRAGMA kdf_iter = 256000;');
     db.execute('PRAGMA secure_delete = ON;'); // overwrite freed pages, see Phase 2
     db.execute('PRAGMA foreign_keys = ON;');
+    db.execute('PRAGMA busy_timeout = 250;');
 
     _runMigrations(db);
 
@@ -230,6 +231,7 @@ class StellarDatabase {
       ON message_recipient_status(message_id);
     ''');
 
+    MessageDao.createDeliveryClaims(db);
     db.execute('''
       CREATE TABLE IF NOT EXISTS processed_envelope (
         delivery_token BLOB PRIMARY KEY,
@@ -434,6 +436,7 @@ CREATE TABLE IF NOT EXISTS moderation_outbox (
         'signed_pre_key',
         'pre_key',
         'trusted_identity',
+        'delivery_claim',
         'processed_envelope',
         'moderation_outbox',
         'transport_outbox',
@@ -1650,6 +1653,48 @@ class MessageDao {
       authenticatedNickname,
       isRead: true,
     );
+  }
+
+  // Foreground and headless Flutter engines open separate connections to
+  // the same SQLCipher database. Reserve a token atomically before decrypt.
+  static void createDeliveryClaims(Database db) {
+    db.execute('''CREATE TABLE IF NOT EXISTS delivery_claim (
+      token BLOB PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL
+    )''');
+    db.execute('DELETE FROM delivery_claim WHERE expires <= ?',
+        [DateTime.now().millisecondsSinceEpoch]);
+  }
+
+  Future<void> processDeliveryOnce(
+    Uint8List token,
+    Future<void> Function() apply,
+  ) async {
+    final owner = _db.select('SELECT hex(randomblob(16)) AS id').single['id'] as String;
+    final timer = Stopwatch()..start();
+    while (true) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      _db.execute('''
+        INSERT INTO delivery_claim(token, owner, expires)
+        SELECT ?, ?, ? WHERE NOT EXISTS
+          (SELECT 1 FROM processed_envelope WHERE delivery_token = ?)
+        ON CONFLICT(token) DO UPDATE SET owner=excluded.owner, expires=excluded.expires
+        WHERE delivery_claim.expires <= ?
+      ''', [token, owner, now + 60000, token, now]);
+      if (_db.select('SELECT changes() AS n').single['n'] == 1) break;
+      if (await isProcessedEnvelope(token)) return;
+      if (timer.elapsedMilliseconds >= 3000) {
+        throw StateError('Delivery is still being processed by another engine');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    try {
+      await apply();
+      if (!await isProcessedEnvelope(token)) {
+        throw StateError('Delivery not committed');
+      }
+    } finally {
+      _db.execute('DELETE FROM delivery_claim WHERE token=? AND owner=?', [token, owner]);
+    }
   }
 
   Future<bool> isProcessedEnvelope(Uint8List deliveryToken) async {
