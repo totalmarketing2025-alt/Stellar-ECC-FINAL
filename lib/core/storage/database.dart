@@ -1184,6 +1184,36 @@ class MessageDao {
     return rows.isEmpty ? null : rows.first;
   }
 
+  Future<Map<String, Object?>?> displayRow(String chatId, String messageId) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final rows = _db.select(
+      '''
+      SELECT m.*,
+             (
+               SELECT blob_id
+               FROM media_blob mb
+               WHERE mb.message_id = m.message_id
+               LIMIT 1
+             ) AS media_blob_id,
+             (
+               SELECT mime_type
+               FROM media_blob mb
+               WHERE mb.message_id = m.message_id
+               LIMIT 1
+             ) AS media_mime_type,
+             EXISTS(
+               SELECT 1 FROM pinned_message pm
+               WHERE pm.chat_id = m.chat_id AND pm.message_id = m.message_id
+             ) AS is_pinned
+      FROM message m
+      WHERE m.chat_id = ? AND m.message_id = ? AND m.expires_at > ?
+      LIMIT 1
+      ''',
+      [chatId, messageId, now],
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
   Future<List<Map<String, Object?>>> forChat(String chatId) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     return _db.select(
@@ -1951,7 +1981,11 @@ class TransportOutboxDao {
     return rows.isEmpty ? null : rows.first;
   }
 
-  Future<List<Map<String, Object?>>> due({int limit = 10}) async {
+  Future<List<Map<String, Object?>>> due({
+    int limit = 10,
+    bool? uploads,
+    int directLimit = 512 * 1024,
+  }) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     return _db.select(
       '''
@@ -1959,10 +1993,11 @@ class TransportOutboxDao {
       FROM transport_outbox
       WHERE next_attempt_at <= ?
         AND state IN ('pending', 'relay_sent')
-      ORDER BY next_attempt_at ASC, created_at ASC
+        AND (? IS NULL OR (length(envelope_bytes) > ?) = ?)
+      ORDER BY next_attempt_at ASC, created_at ASC, rowid ASC
       LIMIT ?
       ''',
-      [now, limit],
+      [now, uploads == null ? null : 1, directLimit, uploads == true ? 1 : 0, limit],
     );
   }
 

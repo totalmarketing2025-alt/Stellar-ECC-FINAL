@@ -30,8 +30,8 @@ class OutgoingTransportOutboxService {
   Timer? _timer;
   Timer? _retryTimer;
   int? _retryAtSeconds;
-  bool _flushRequested = false;
-  Completer<void>? _activeFlush;
+  final _direct = _Drain();
+  final _uploads = _Drain();
   bool _disposed = false;
 
   Future<void> start() async {
@@ -47,28 +47,41 @@ class OutgoingTransportOutboxService {
 
   void scheduleFlush() {
     if (_disposed) return;
-    unawaited(flush());
+    unawaited(flush().catchError((Object error) {
+      print('TRANSPORT_FLUSH_ERROR: ${error.runtimeType}');
+    }));
   }
 
   Future<void> flush() async {
+    await Future.wait([
+      _drain(_direct, false),
+      _drain(_uploads, true),
+    ]);
+  }
+
+  Future<void> _drain(_Drain lane, bool uploads) async {
     if (_disposed) return;
 
-    final active = _activeFlush;
+    final active = lane.active;
     if (active != null) {
-      _flushRequested = true;
+      lane.requested = true;
       await active.future;
       return;
     }
 
     final completion = Completer<void>();
-    _activeFlush = completion;
+    lane.active = completion;
 
     try {
       do {
-        _flushRequested = false;
+        lane.requested = false;
 
         while (!_disposed) {
-          final rows = await db.transportOutboxDao.due(limit: 10);
+          final rows = await db.transportOutboxDao.due(
+            limit: uploads ? 1 : 10,
+            uploads: uploads,
+            directLimit: RelayClient.directEnvelopeMaxBytes,
+          );
 
           if (rows.isEmpty) {
             break;
@@ -79,9 +92,9 @@ class OutgoingTransportOutboxService {
             await _process(row);
           }
         }
-      } while (!_disposed && _flushRequested);
+      } while (!_disposed && lane.requested);
     } finally {
-      _activeFlush = null;
+      lane.active = null;
       completion.complete();
     }
   }
@@ -255,4 +268,10 @@ class OutgoingTransportOutboxService {
     _retryTimer = null;
     _retryAtSeconds = null;
   }
+}
+
+
+class _Drain {
+  bool requested = false;
+  Completer<void>? active;
 }

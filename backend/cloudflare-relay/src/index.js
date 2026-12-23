@@ -1092,19 +1092,19 @@ export class RelayRoom {
       }
     }
 
-    // The durable queue is authoritative, but its online socket status can
-    // outlive a suspended Android process. Send every accepted envelope through
-    // FCM as a visible message wake. A stable digest makes relay retries replace
-    // the same Android notification instead of producing another one.
-    const wakeId = await sha256Hex(bytes);
-    this.ctx.waitUntil(
-      this.sendPushWake(recipient, null, {
-        wakeKind,
-        wakeId,
-      }).catch(() => {
-        console.error("FCM_MESSAGE_WAKE_FAILED");
-      }),
-    );
+    // New clients identify signaling receipts. Online signaling already went
+    // over the socket. CALL_WAKE still rings independently on sleeping phones.
+    // Offline signals retain a silent sync fallback for older receivers.
+    const onlineSignal = deliveredOnline && wakeKind === "receipt" &&
+      /^sig_[0-9a-f]{32}$/.test(receiptId);
+    if (!onlineSignal) {
+      const wakeId = await sha256Hex(bytes);
+      this.ctx.waitUntil(
+        this.sendPushWake(recipient, null, { wakeKind, wakeId }).catch(() => {
+          console.error("FCM_MESSAGE_WAKE_FAILED");
+        }),
+      );
+    }
 
     console.log(
       "RELAY_SEND_RECEIPT_ACCEPTED",

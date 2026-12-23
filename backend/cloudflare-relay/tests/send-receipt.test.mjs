@@ -751,3 +751,17 @@ test("recipient retrieves reaction envelope and ACK removes its queued row", asy
     `STELLAR_RELAY_ACK_OK_V1:${deliveryId}`,
   );
 });
+
+for (const online of [false, true]) {
+  test('call signal keeps durable receipt and offline fallback, online=' + online, async () => {
+    const h = createReceiptWakeHarness({ online });
+    await h.room.handleSendWithReceipt(
+      h.senderSocket, 'sig_' + 'a'.repeat(32), makeEnvelope('recipient-a'),
+      { wakeKind: 'receipt' },
+    );
+    await Promise.all(h.pending);
+    assert.equal(h.queue.length, 1);
+    assert.equal(h.senderSocket.sent.length, 1);
+    assert.deepEqual(h.wakes, online ? [] : ['recipient-a']);
+  });
+}

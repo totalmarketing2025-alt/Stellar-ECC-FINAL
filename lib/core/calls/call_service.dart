@@ -273,6 +273,9 @@ class CallService {
         'video=$video callId=$_callId',
       );
 
+      // Observe early errors even if permission is denied or the call ends.
+      final iceReady = _buildIceConfiguration();
+      iceReady.ignore();
       phase = 'getUserMedia';
       final acquiredStream =
           await navigator.mediaDevices.getUserMedia({
@@ -311,7 +314,7 @@ class CallService {
       localRenderer?.srcObject = _localStream;
 
       phase = 'buildIceConfiguration';
-      final iceConfiguration = await _buildIceConfiguration();
+      final iceConfiguration = await iceReady;
 
       if (!_isCurrentGeneration(generation)) return;
 

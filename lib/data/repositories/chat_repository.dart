@@ -794,10 +794,10 @@ class ChatRepository {
       );
 
       // The durable outbox worker is the sole relay sender.
-      // Await its flush so this send gets an immediate delivery attempt.
+      // Return after durable enqueue. Relay completion updates the status.
       print('SEND_STEP_5_OUTBOX_FLUSH');
-      await transportOutbox.flush();
-      print('SEND_STEP_6_OUTBOX_FLUSH_COMPLETE');
+      transportOutbox.scheduleFlush();
+      print('SEND_STEP_6_OUTBOX_SCHEDULED');
     } catch (e, st) {
       final pendingTransport =
           await db.transportOutboxDao.byId(messageId);
@@ -817,11 +817,9 @@ class ChatRepository {
       print('SEND_DIRECT_MESSAGE_STACK: $st');
       rethrow;
     }
-    final rows = await db.messageDao.forChat(chatId);
-    print('SEND_STEP_7_BEFORE_RETURN rows=${rows.length} messageId=$messageId');
-    return rows
-        .map(Message.fromRow)
-        .firstWhere((m) => m.messageId == messageId);
+    final row = await db.messageDao.displayRow(chatId, messageId);
+    if (row == null) throw StateError('Message unavailable after enqueue');
+    return Message.fromRow(row);
   }
 
 
@@ -1030,7 +1028,7 @@ class ChatRepository {
 
       // The durable outbox worker is the sole relay sender for all
       // recipients. Failed recipient rows remain retryable.
-      await transportOutbox.flush();
+      transportOutbox.scheduleFlush();
     } catch (error, stack) {
       // Do not mark the message failed merely because one group delivery
       // failed; durable recipient rows may still be retried.
@@ -1039,10 +1037,9 @@ class ChatRepository {
       rethrow;
     }
 
-    final rows = await db.messageDao.forChat(chatId);
-    return rows
-        .map(Message.fromRow)
-        .firstWhere((message) => message.messageId == messageId);
+    final row = await db.messageDao.displayRow(chatId, messageId);
+    if (row == null) throw StateError('Message unavailable after enqueue');
+    return Message.fromRow(row);
   }
 
   /// Decrypts one inbound Stellar envelope exactly once and returns the
@@ -1348,7 +1345,7 @@ class ChatRepository {
       createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
 
-    await transportOutbox.flush();
+    transportOutbox.scheduleFlush();
   }
 
   /// Processes an envelope after it has already been decrypted by
@@ -2307,6 +2304,7 @@ class ChatRepository {
 
     // The message has been successfully decrypted and stored locally.
     await db.messageDao.updateStatus(messageId, 'delivered');
+    onChatChanged?.call(chatId);
 
     // Ephemeral media is intentionally excluded from the moderation copy so
     // its content does not outlive the receiver's local viewing window.
@@ -2362,10 +2360,9 @@ class ChatRepository {
       print('DELIVERY_ACK_SEND_STACK: $stackTrace');
     }
 
-    final rows = await db.messageDao.forChat(chatId);
-    return rows
-        .map(Message.fromRow)
-        .firstWhere((m) => m.messageId == messageId);
+    final row = await db.messageDao.displayRow(chatId, messageId);
+    if (row == null) return null;
+    return Message.fromRow(row);
   }
 
   /// Compatibility entry point for existing callers.
