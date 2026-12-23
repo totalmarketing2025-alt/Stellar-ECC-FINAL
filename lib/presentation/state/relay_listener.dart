@@ -173,14 +173,23 @@ class RelayListener {
               return;
             }
 
-            final result = await _routePlaintextCallSignal(
+            var result = await _routePlaintextCallSignal(
               plaintext: plaintextCall,
               senderNickname: senderNickname,
             );
 
-            if (result == _CallSignalRouteResult.retry) {
-              return;
+            // The relay suppresses repeat signals on a live socket. Retry
+            // transient Directory failures locally in the ordered call lane.
+            for (final delay in [150, 450]) {
+              if (result != _CallSignalRouteResult.retry) break;
+              await Future<void>.delayed(Duration(milliseconds: delay));
+              if (_disposed) return;
+              result = await _routePlaintextCallSignal(
+                plaintext: plaintextCall,
+                senderNickname: senderNickname,
+              );
             }
+            if (result == _CallSignalRouteResult.retry) return;
 
             await database.messageDao.markEnvelopeProcessed(
               envelope.deliveryToken,
@@ -198,30 +207,21 @@ class RelayListener {
             return;
           }
 
-          // IMPORTANT:
-          // This remains the single Signal decrypt path for messages.
-          final decrypted = await _chatRepository.decryptEnvelope(
-            rawEnvelope: bytes,
-            senderNickname: delivery.senderNickname,
-          );
-
-          final message = await _chatRepository.receiveDecryptedEnvelope(
-            decrypted: decrypted,
-          );
-          if (message != null && !_disposed) {
-            notifyStellarIncomingMessage();
-            unawaited(_notifyAndroidIncomingMessage(bytes));
-          }
-
-          /*
-           * Persist the envelope-level dedupe marker only after
-           * Signal decrypt and application processing succeeded.
-           * The marker is written before Relay ACK so a later
-           * duplicate delivery can be safely skipped.
-           */
-          await database.messageDao.markEnvelopeProcessed(
-            envelope.deliveryToken,
-          );
+          await database.messageDao.processDeliveryOnce(envelope.deliveryToken, () async {
+            if (_disposed) throw StateError('Listener disposed');
+            final decrypted = await _chatRepository.decryptEnvelope(
+              rawEnvelope: bytes,
+              senderNickname: delivery.senderNickname,
+            );
+            final message = await _chatRepository.receiveDecryptedEnvelope(
+              decrypted: decrypted,
+            );
+            await database.messageDao.markEnvelopeProcessed(envelope.deliveryToken);
+            if (message != null && !_disposed) {
+              notifyStellarIncomingMessage();
+              unawaited(_notifyAndroidIncomingMessage(bytes));
+            }
+          });
 
           /*
            * A queued relay envelope is removed from the server

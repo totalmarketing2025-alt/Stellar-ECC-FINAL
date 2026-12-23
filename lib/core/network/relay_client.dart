@@ -78,7 +78,12 @@ class RelayClient {
   // Broadcast streams drop events when there are no listeners.
   // Keep a small bounded delivery buffer during startup so a valid
   // relay delivery cannot be lost before RelayListener subscribes.
-  static const _maxBufferedIncomingDeliveries = 64;
+  static const _maxBufferedIncomingDeliveries = 128;
+  static const _maxBufferedBytes = 16 * 1024 * 1024;
+  int _bufferedBytes = 0;
+  bool _needsReplay = false;
+  int _accountGeneration = 0;
+  final _confirming = <int, Future<void>>{};
   final List<RelayDelivery> _bufferedIncomingDeliveries =
       <RelayDelivery>[];
 
@@ -170,11 +175,16 @@ class RelayClient {
         );
 
     if (!controller.hasListener) {
-      if (_bufferedIncomingDeliveries.length >=
-          _maxBufferedIncomingDeliveries) {
-        _bufferedIncomingDeliveries.removeAt(0);
+      if (_needsReplay ||
+          _bufferedIncomingDeliveries.length >= _maxBufferedIncomingDeliveries ||
+          _bufferedBytes + delivery.bytes.length > _maxBufferedBytes) {
+        // Do not partially consume an ordered backlog. No ACK was sent.
+        _needsReplay = true;
+        _bufferedIncomingDeliveries.clear();
+        _bufferedBytes = 0;
+        return;
       }
-
+      _bufferedBytes += delivery.bytes.length;
       _bufferedIncomingDeliveries.add(delivery);
       return;
     }
@@ -185,6 +195,17 @@ class RelayClient {
   void _flushBufferedIncomingDeliveries() {
     final controller = _incomingDeliveryController;
 
+    if (_needsReplay && controller != null && controller.hasListener) {
+      _needsReplay = false;
+      final channel = _channel;
+      if (channel != null) {
+        _handleDisconnect();
+        unawaited(channel.sink.close(ws_status.goingAway).then<void>(
+          (_) {}, onError: (Object _) {},
+        ));
+      }
+      return;
+    }
     if (controller == null ||
         !controller.hasListener ||
         _bufferedIncomingDeliveries.isEmpty) {
@@ -194,6 +215,7 @@ class RelayClient {
     final buffered =
         List<RelayDelivery>.from(_bufferedIncomingDeliveries);
     _bufferedIncomingDeliveries.clear();
+    _bufferedBytes = 0;
 
     for (final delivery in buffered) {
       controller.add(delivery);
@@ -240,6 +262,9 @@ class RelayClient {
   Future<void> connect({
     required String peer,
   }) async {
+    if (_lastPeer != null && _lastPeer != peer) {
+      await disconnect();
+    }
     if (_manuallyDisconnected) {
       _manuallyDisconnected = false;
     }
@@ -786,6 +811,7 @@ class RelayClient {
 
     _channel = null;
     _ready = false;
+    _pendingDeliveries.clear();
     _expectedChunkBinary = null;
     _publishConnectionState();
 
@@ -1277,16 +1303,21 @@ class RelayClient {
     );
   }
 
-  Future<void> acknowledgeDelivery(
-    int deliveryId,
-  ) async {
-    if (deliveryId <= 0) {
-      return;
-    }
+  Future<void> acknowledgeDelivery(int deliveryId) {
+    if (deliveryId <= 0) return Future<void>.value();
+    final generation = _accountGeneration;
+    return _confirming.putIfAbsent(deliveryId, () =>
+        _confirmDelivery(deliveryId, generation).whenComplete(() {
+          if (generation == _accountGeneration) _confirming.remove(deliveryId);
+        }));
+  }
 
+  Future<void> _confirmDelivery(int deliveryId, int generation) async {
     Object? lastError;
-
     for (var attempt = 0; attempt < 3; attempt++) {
+      if (_manuallyDisconnected || generation != _accountGeneration) {
+        throw StateError('Relay account changed during ACK');
+      }
       final channel = _channel;
 
       if (channel == null || _ready != true) {
@@ -1295,13 +1326,6 @@ class RelayClient {
         );
       } else {
         final waiter = Completer<void>();
-
-        final previous = _ackWaiters[deliveryId];
-        if (previous != null && !previous.isCompleted) {
-          previous.completeError(
-            StateError('Relay ACK waiter replaced'),
-          );
-        }
 
         _ackWaiters[deliveryId] = waiter;
 
@@ -1342,43 +1366,15 @@ class RelayClient {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
 
-    final authCompleter = _authCompleter;
-    if (authCompleter != null && !authCompleter.isCompleted) {
-      authCompleter.completeError(
-        StateError('Relay manually disconnected before authentication'),
-      );
-    }
-
-    _authCompleter = null;
-
-    for (final waiter in _ackWaiters.values) {
-      if (!waiter.isCompleted) {
-        waiter.completeError(
-          StateError(
-            'Relay manually disconnected before ACK confirmation',
-          ),
-        );
-      }
-    }
-
-    _ackWaiters.clear();
-
-    for (final waiter in _sendReceiptWaiters.values) {
-      if (!waiter.isCompleted) {
-        waiter.completeError(
-          StateError(
-            'Relay manually disconnected before send receipt confirmation',
-          ),
-        );
-      }
-    }
-
-    _sendReceiptWaiters.clear();
-
+    _accountGeneration++;
+    _confirming.clear();
+    _connectFuture = null;
+    _lastPeer = null;
+    _bufferedIncomingDeliveries.clear();
+    _bufferedBytes = 0;
+    _needsReplay = false;
     final channel = _channel;
-    _channel = null;
-    _ready = false;
-    _publishConnectionState();
+    _handleDisconnect();
 
     await channel?.sink.close(
       ws_status.normalClosure,
