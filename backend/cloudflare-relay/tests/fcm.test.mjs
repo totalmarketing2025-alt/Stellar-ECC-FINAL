@@ -602,3 +602,38 @@ test("receipt-sync wake uses high FCM priority", async () => {
   assert.equal(fcmMessages[0].android.notification, undefined);
   assert.equal(fcmMessages[0].android.collapse_key, "stellar-receipt");
 });
+
+test("parallel wakes share OAuth only, refresh on 401 and before expiry", async () => {
+  let oauth = 0, directory = 0, sent = 0;
+  const room = configuredRoom(async (url, options) => {
+    switch (new URL(url).hostname) {
+      case "directory.test":
+        directory++;
+        return jsonResponse({push: {platform: "android", token: "phone"}});
+      case "oauth2.googleapis.com":
+        return jsonResponse({access_token: "t" + ++oauth, expires_in: 3600});
+      case "fcm.googleapis.com":
+        sent++;
+        if (sent === 4) return jsonResponse({}, 401);
+        assert.equal(options.headers.Authorization, "Bearer t" + oauth);
+        return jsonResponse({});
+      default: throw Error("unexpected destination");
+    }
+  });
+  await Promise.all([room.sendPushWake("alice"), room.sendPushWake("bob")]);
+  await room.sendPushWake("bob");
+  assert.deepEqual([oauth, directory, sent], [1,3,3]);
+  await room.sendPushWake("alice");
+  assert.deepEqual([oauth, directory, sent], [2,4,5]);
+  room.fcmToken.refreshAt = Date.now() - 1;
+  await room.sendPushWake("bob");
+  assert.deepEqual([oauth, directory, sent], [3,5,6]);
+});
+
+test("OAuth outage does not poison subsequent requests", async () => {
+  let calls = 0;
+  const room = configuredRoom(async () => ++calls === 1
+    ? jsonResponse({}, 503) : jsonResponse({access_token:"ok",expires_in:3600}));
+  await assert.rejects(room.fcmBearer());
+  assert.equal(await room.fcmBearer(), "ok");
+});

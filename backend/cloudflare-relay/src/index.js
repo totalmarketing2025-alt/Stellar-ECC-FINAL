@@ -266,6 +266,7 @@ async function removePushToken(directoryUrl, sharedSecret, nickname, token) {
 async function sendFcmMessage({
   projectId,
   accessToken,
+  refreshAccessToken,
   token,
   data,
   eventKind = "message",
@@ -350,6 +351,13 @@ async function sendFcmMessage({
       return "sent";
     }
 
+    // Refresh a rejected bearer once, within the existing three-attempt budget.
+    if (response.status === 401 && refreshAccessToken && attempt < 2) {
+      await response.body?.cancel().catch(() => {});
+      accessToken = await refreshAccessToken(accessToken);
+      refreshAccessToken = null;
+      continue;
+    }
     const responseKind = await classifyFcmResponse(response);
 
     if (responseKind === "invalid-token") {
@@ -475,7 +483,13 @@ async function createFcmAccessToken(clientEmail, privateKey) {
     throw new Error("FCM OAuth access token missing");
   }
 
-  return tokenBody.access_token;
+  const ttl = Number(tokenBody.expires_in);
+  return {
+    token: tokenBody.access_token,
+    refreshAt: Number.isFinite(ttl)
+      ? (now + Math.min(ttl, 3600) - 120) * 1000
+      : 0,
+  };
 }
 
 const RELAY_AUTH_CHALLENGE_PREFIX =
@@ -685,6 +699,10 @@ export class RelayRoom {
       )
     `);
 
+    this.ctx.storage.sql.exec(
+      "CREATE INDEX IF NOT EXISTS relay_recipient_id ON relay_queue(recipient, id)",
+    );
+
     const columns = this.ctx.storage.sql.exec(
       `PRAGMA table_info(relay_queue)`,
     );
@@ -768,6 +786,20 @@ export class RelayRoom {
         PRIMARY KEY (upload_id, chunk_index)
       )
     `);
+  }
+
+  recipientSockets(recipient) {
+    // Tags only narrow the search. Every caller still checks authenticated identity.
+    const peers = this.ctx.getWebSockets(recipient);
+    if (!this.ctx.getTags) return peers;
+    // Support sockets accepted before tags were introduced, including hibernation.
+    if (!this.untagged) {
+      this.untagged = this.ctx.getWebSockets().filter(ws => !this.ctx.getTags(ws).length);
+    }
+    if (this.untagged.length) {
+      this.untagged = this.untagged.filter(ws => ws.readyState === 1);
+    }
+    return peers.concat(this.untagged);
   }
 
   async queueEnvelope(recipient, sender, message) {
@@ -1025,6 +1057,7 @@ export class RelayRoom {
       throw new Error("Missing envelope recipient");
     }
 
+    const started = Date.now();
     const result = await this.queueEnvelopeWithReceipt(
       recipient,
       sender,
@@ -1035,11 +1068,12 @@ export class RelayRoom {
     // The envelope and idempotency record are durable before this ACK.
     ws.send(`${RELAY_SEND_OK_PREFIX}${receiptId}`);
 
+    const accepted = Date.now();
     // Online delivery still uses the existing queue/chunk/recipient-ACK
     // protocol. The queued row is NOT deleted by this sender receipt.
     let deliveredOnline = false;
 
-    for (const peer of this.ctx.getWebSockets()) {
+    for (const peer of this.recipientSockets(recipient)) {
       if (peer === ws) continue;
 
       try {
@@ -1078,6 +1112,8 @@ export class RelayRoom {
         sender,
         recipient,
         receiptId,
+        acceptMs: accepted - started,
+        routeMs: Date.now() - accepted,
         deliveryId: result.deliveryId,
         duplicate: result.duplicate,
         deliveredOnline,
@@ -1497,7 +1533,7 @@ export class RelayRoom {
           transfer.receipt_id,
         );
         delivery = "accepted";
-        for (const peer of this.ctx.getWebSockets()) {
+        for (const peer of this.recipientSockets(transfer.recipient)) {
           if (peer === ws) continue;
           try {
             const peerAttachment = peer.deserializeAttachment();
@@ -1564,7 +1600,7 @@ export class RelayRoom {
   async deliverUploadedEnvelope(senderSocket, recipient, sender, envelope) {
     await this.queueEnvelope(recipient, sender, envelope);
     let deliveredOnline = false;
-    for (const peer of this.ctx.getWebSockets()) {
+    for (const peer of this.recipientSockets(recipient)) {
       if (peer === senderSocket) continue;
 
       try {
@@ -1598,6 +1634,13 @@ export class RelayRoom {
   async flushQueue(ws, recipient) {
     const now = Date.now();
 
+    // A short, fixed window avoids resending the same unacknowledged files on
+    // every burst. A new socket, hibernation or a failed flush always replays.
+    this.flushWindows ??= new WeakMap();
+    const prior = this.flushWindows.get(ws);
+    const window = prior?.recipient === recipient && prior.until > now
+      ? prior : { recipient, until: now + 2000, last: 0 };
+    let last = window.last;
     const result = this.ctx.storage.sql.exec(
       `SELECT
          id,
@@ -1607,9 +1650,9 @@ export class RelayRoom {
          chunked,
          chunk_count
        FROM relay_queue
-       WHERE recipient = ?
+       WHERE recipient = ? AND id > ?
        ORDER BY id ASC`,
-      recipient,
+      recipient, window.last,
     );
 
     for (const row of result) {
@@ -1692,6 +1735,7 @@ export class RelayRoom {
         } else {
           ws.send(new Uint8Array(row.envelope));
         }
+        last = Number(row.id);
       } catch (error) {
         console.error(
           "RELAY_QUEUE_FLUSH_FAILED",
@@ -1700,11 +1744,29 @@ export class RelayRoom {
             error: String(error?.message || error),
           }),
         );
+        this.flushWindows.delete(ws);
         return false;
       }
     }
 
+    this.flushWindows.set(ws, { ...window, last });
     return true;
+  }
+
+  // Only cache service credentials in this room's memory. Device registrations
+  // are always read fresh from Directory, including after logout or rotation.
+  async fcmBearer(rejected) {
+    if (rejected && this.fcmToken?.token === rejected) this.fcmToken = null;
+    if (this.fcmToken?.refreshAt > Date.now()) return this.fcmToken.token;
+    if (!this.fcmRefresh) {
+      this.fcmRefresh = createFcmAccessToken(
+        this.env.FCM_CLIENT_EMAIL, this.env.FCM_PRIVATE_KEY,
+      ).then(entry => {
+        this.fcmToken = entry;
+        return entry.token;
+      }).finally(() => { this.fcmRefresh = null; });
+    }
+    return this.fcmRefresh;
   }
 
   async sendPushWake(
@@ -1712,6 +1774,7 @@ export class RelayRoom {
     callMeta = null,
     { wakeKind = "message", wakeId: stableWakeId = null } = {},
   ) {
+    const started = Date.now();
     const directoryUrl = this.env.DIRECTORY_URL;
     const sharedSecret = this.env.RELAY_SHARED_SECRET;
     const projectId = this.env.FCM_PROJECT_ID;
@@ -1818,22 +1881,22 @@ export class RelayRoom {
         ? stableWakeId
         : crypto.randomUUID();
 
+    const directoryDone = Date.now();
     let accessToken;
 
     try {
-      accessToken = await createFcmAccessToken(
-        clientEmail,
-        privateKey,
-      );
+      accessToken = await this.fcmBearer();
     } catch (error) {
       console.error("FCM_ACCESS_TOKEN_ERROR", String(error));
       return;
     }
 
+    const authDone = Date.now();
     const sends = validRegistrations.map(async (registration) => {
       const result = await sendFcmMessage({
         projectId,
         accessToken,
+        refreshAccessToken: rejected => this.fcmBearer(rejected),
         token: registration.token,
         data: {
           wake: "1",
@@ -1894,6 +1957,9 @@ export class RelayRoom {
 
     console.log("FCM_SEND_SUMMARY", JSON.stringify({
       kind: callMeta ? "call" : wakeKind,
+      directoryMs: directoryDone - started,
+      oauthMs: authDone - directoryDone,
+      pushMs: Date.now() - authDone,
       total: results.length,
       sent,
       failed,
@@ -1996,7 +2062,7 @@ export class RelayRoom {
     const client = pair[0];
     const server = pair[1];
 
-    this.ctx.acceptWebSocket(server);
+    this.ctx.acceptWebSocket(server, [normalizedPeer]);
 
     const challenge = createRelayChallenge();
 
@@ -2551,7 +2617,7 @@ export class RelayRoom {
 
     let recipientOnline = false;
 
-    for (const peer of this.ctx.getWebSockets()) {
+    for (const peer of this.recipientSockets(recipient)) {
       if (peer === ws) {
         continue;
       }
@@ -5893,6 +5959,7 @@ export default {
       return Response.json({
         ok: true,
         service: "stellar-relay",
+        relayRevision: "latency-v1",
         runtime: {
           DIRECTORY_URL: Boolean(env.DIRECTORY_URL),
           RELAY_SHARED_SECRET: Boolean(env.RELAY_SHARED_SECRET),
