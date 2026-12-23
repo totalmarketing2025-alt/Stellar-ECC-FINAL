@@ -213,7 +213,7 @@ class ChatRepository {
       'TRANSPORT_OUTBOX_COMPLETE: '
       'messageId=$messageId transportId=$transportId',
     );
-    if (Platform.isAndroid) onChatChanged?.call(chatId);
+    onChatChanged?.call(chatId);
   }
 
   static const String _ackPrefix = 'STELLAR_ACK_V1:';
@@ -526,17 +526,7 @@ class ChatRepository {
     required String peerName,
     required int peerDeviceId,
   }) async {
-    final chats = await db.chatDao.all();
-
-    for (final chat in chats) {
-      if (chat['chat_type'] == 'direct' &&
-          chat['peer_name'] == peerName &&
-          chat['peer_device_id'] == peerDeviceId) {
-        return chat['chat_id'] as String;
-      }
-    }
-
-    return null;
+    return db.chatDao.directIdForDevice(peerName, peerDeviceId);
   }
 
   Future<List<({String chatId, String peerName, int peerDeviceId})>>
@@ -1164,7 +1154,6 @@ class ChatRepository {
     }
 
     final normalizedSender = senderNickname?.trim().toLowerCase();
-    final knownPeers = await _knownDirectPeers();
 
     final peers =
         normalizedSender != null && normalizedSender.isNotEmpty
@@ -1180,7 +1169,7 @@ class ChatRepository {
                   peerDeviceId: 1,
                 ),
               ]
-            : knownPeers;
+            : await _knownDirectPeers();
 
     if (peers.isEmpty) {
       throw StateError(
@@ -1307,7 +1296,7 @@ class ChatRepository {
       createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
 
-    await transportOutbox.flush();
+    transportOutbox.scheduleFlush();
   }
 
   Future<void> _sendDeliveryAck({
@@ -1941,7 +1930,7 @@ class ChatRepository {
             token,
             senderNickname,
           );
-          if (Platform.isAndroid && updated) onChatChanged?.call(chatId);
+          if (updated) onChatChanged?.call(chatId);
         }
       } on FormatException {
         print('READ_RECEIPT_INVALID_FORMAT');
@@ -1955,7 +1944,7 @@ class ChatRepository {
         ackToken,
         senderNickname,
       );
-      if (Platform.isAndroid && updated) onChatChanged?.call(chatId);
+      if (updated) onChatChanged?.call(chatId);
       return null;
     }
 

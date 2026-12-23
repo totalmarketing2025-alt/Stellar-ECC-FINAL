@@ -717,6 +717,25 @@ class ChatDao {
     ]);
   }
 
+  Future<String?> directIdForDevice(String peer, int device) async {
+    // Common case: no preview, history or unread counts. For old duplicate
+    // chats preserve the original pinned/recency selection.
+    final rows = _db.select(
+      "SELECT chat_id FROM chat WHERE chat_type = 'direct' "
+      "AND peer_name = ? AND peer_device_id = ? "
+      "AND COALESCE(is_hidden, 0) = 0 LIMIT 2",
+      [peer, device],
+    );
+    if (rows.length < 2) {
+      return rows.isEmpty ? null : rows.first['chat_id'] as String;
+    }
+    final matches = await all();
+    return matches.firstWhere((row) =>
+        row['chat_type'] == 'direct' &&
+        row['peer_name'] == peer &&
+        row['peer_device_id'] == device)['chat_id'] as String;
+  }
+
   Future<Map<String, Object?>?> directByPeer(String peerName) async {
     final normalizedPeer = peerName.trim().toLowerCase();
     if (normalizedPeer.isEmpty) return null;
