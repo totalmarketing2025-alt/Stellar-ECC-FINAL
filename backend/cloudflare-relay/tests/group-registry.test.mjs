@@ -509,7 +509,7 @@ test("admin group list applies limit and offset", async () => {
   );
 });
 
-test("admin group history returns active messages with attachment metadata", async () => {
+test("admin group history excludes private messages and media", async () => {
   const { room } = createHarness();
 
   const response = await room.fetch(
@@ -522,21 +522,7 @@ test("admin group history returns active messages with attachment metadata", asy
 
   const data = await response.json();
   assert.equal(data.groupId, "group-a");
-  assert.equal(data.messages.length, 2);
-
-  assert.equal(data.messages[0].message_id, "a-1");
-  assert.equal(data.messages[0].sender, "alice");
-  assert.equal(data.messages[0].recipient, "group:group-a");
-  assert.equal(data.messages[0].plaintext, "Hello group A");
-
-  assert.equal(data.messages[1].message_id, "a-2");
-  assert.equal(data.messages[1].content_type, "image");
-  assert.equal(data.messages[1].attachment_mime_type, "image/jpeg");
-
-  assert.equal(
-    data.messages.some((m) => m.message_id === "expired"),
-    false,
-  );
+  assert.deepEqual(data.messages, []);
 });
 
 test("admin group history rejects non-admin sessions", async () => {
@@ -563,7 +549,7 @@ test("admin group history validates pagination", async () => {
   assert.equal(response.status, 400);
 });
 
-test("admin group history supports message pagination", async () => {
+test("pagination cannot expose legacy group messages", async () => {
   const { room } = createHarness();
 
   const response = await room.fetch(
@@ -575,6 +561,5 @@ test("admin group history supports message pagination", async () => {
   assert.equal(response.status, 200);
 
   const data = await response.json();
-  assert.equal(data.messages.length, 1);
-  assert.equal(data.messages[0].message_id, "a-2");
+  assert.deepEqual(data.messages, []);
 });

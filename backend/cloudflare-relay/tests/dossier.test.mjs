@@ -202,7 +202,7 @@ test("dossier rejects invalid nicknames", async () => {
   assert.equal(response.status, 400);
 });
 
-test("admin dossier returns active messages in Flutter field format", async () => {
+test("profile management excludes private chat and historical attachments", async () => {
   const { room } = createHarness();
   const response = await room.fetch(
     request("/v1/moderation/admin/users/alice/dossier", {
@@ -215,22 +215,11 @@ test("admin dossier returns active messages in Flutter field format", async () =
 
   const data = await response.json();
   assert.equal(data.nickname, "alice");
-  assert.equal(data.stats.messageCount, 2);
-  assert.equal(typeof data.stats.lastMessageAt, "number");
-  assert.equal(data.messages.length, 2);
+  assert.equal(data.stats.messageCount, 0);
+  assert.equal(data.stats.lastMessageAt, null);
+  assert.deepEqual(data.messages, []);
+  assert.equal(data.hasMore, false);
   assert.equal(data.messagesLimit, 100);
-
-  assert.equal(data.messages[0].id, "msg-1");
-  assert.equal(data.messages[0].text, "Hello Bob");
-  assert.equal(data.messages[0].createdAt > 0, true);
-  assert.equal(data.messages[0].expiresAt > Date.now(), true);
-  assert.equal(data.messages[0].chatId, "chat-1");
-  assert.equal(data.messages[0].contentType, "text");
-  assert.equal(data.messages[0].attachmentMimeType, null);
-
-  assert.equal(data.messages[1].id, "msg-2");
-  assert.equal(data.messages[1].attachmentMimeType, "image/jpeg");
-  assert.equal(data.messages.some((m) => m.id === "expired"), false);
 });
 
 test("dossier room does not expose POST as a successful request", async () => {

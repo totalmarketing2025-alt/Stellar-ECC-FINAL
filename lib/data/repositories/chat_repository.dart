@@ -16,7 +16,6 @@ import '../../core/network/outgoing_transport_outbox_service.dart';
 import '../../core/media/media_attachment_service.dart';
 import '../../core/media/attachment_payload.dart';
 import '../../core/moderation/moderation_client.dart';
-import '../../core/moderation/moderation_outbox_service.dart';
 import '../../domain/models/message.dart';
 import '../../domain/models/chat.dart';
 
@@ -40,13 +39,6 @@ class ChatRepository {
     this.onUploadFinished,
     required this.moderationClient,
   }) {
-    moderationOutbox = ModerationOutboxService(
-      db: db,
-      client: moderationClient,
-      mediaService: mediaService,
-      nickname: localNickname,
-    );
-
     transportOutbox = OutgoingTransportOutboxService(
       db: db,
       relayClient: relayClient,
@@ -61,7 +53,6 @@ class ChatRepository {
       unawaited(_retryPendingGroupKeySyncs());
     };
 
-    unawaited(moderationOutbox.start());
     unawaited(transportOutbox.start());
   }
 
@@ -85,7 +76,6 @@ class ChatRepository {
   static const _typingSignalLifetime = Duration(seconds: 6);
 
 
-  late final ModerationOutboxService moderationOutbox;
   late final OutgoingTransportOutboxService transportOutbox;
   final Set<String> _groupKeySyncsInFlight = <String>{};
   final Set<String> _groupHistorySyncsInFlight = <String>{};
@@ -94,7 +84,6 @@ class ChatRepository {
   Future<void> dispose() async {
     relayClient.onReady = null;
     await transportOutbox.dispose();
-    await moderationOutbox.dispose();
   }
 
 
@@ -168,34 +157,6 @@ class ChatRepository {
         );
         return;
       }
-    }
-
-    final plaintext = messageRow['body_plaintext'] as String? ?? '';
-    final recipientRoute = isGroup
-        ? 'group:$chatId'
-        : transportRow['recipient_route'] as String;
-
-    final isEphemeral =
-        (messageRow['attachment_view_mode'] as String? ?? 'normal') != 'normal';
-    if (!isEphemeral) {
-      final blob = await db.mediaBlobDao.byMessageId(messageId);
-      final attachmentMimeType = blob?['mime_type'] as String?;
-
-      await db.moderationOutboxDao.enqueue(
-        messageId: messageId,
-        direction: 'outgoing',
-        sender: localNickname,
-        recipient: recipientRoute,
-        chatId: chatId,
-        contentType: attachmentMimeType != null
-            ? 'attachment'
-            : 'text/plain',
-        plaintext: plaintext,
-        attachmentMimeType: attachmentMimeType,
-        attachmentBlobId: blob?['blob_id'] as String?,
-        createdAt: messageRow['sent_at'] as int,
-      );
-      moderationOutbox.scheduleFlush();
     }
 
     await db.messageDao.markSent(messageId);
@@ -765,8 +726,6 @@ class ChatRepository {
       );
       // 4. Persist the opaque encrypted envelope BEFORE relay send.
       //
-      // This closes the crash gap between relay.send() and moderation
-      // enqueue. The transport outbox contains ciphertext only.
       final encodedEnvelope = envelope.encode();
 
       await db.transportOutboxDao.enqueue(
@@ -2295,47 +2254,6 @@ class ChatRepository {
     await db.messageDao.updateStatus(messageId, 'delivered');
     onChatChanged?.call(chatId);
 
-    // Ephemeral media is intentionally excluded from the moderation copy so
-    // its content does not outlive the receiver's local viewing window.
-    try {
-      if (attachment == null || attachment.viewMode == 'normal') {
-      final incomingBlob = attachment == null
-          ? null
-          : await db.mediaBlobDao.byMessageId(messageId);
-
-      await db.moderationOutboxDao.enqueue(
-        messageId: messageId,
-        direction: 'incoming',
-        sender: senderNickname,
-        recipient: localNickname,
-        chatId: chatId,
-        contentType: attachment != null
-            ? 'attachment'
-            : 'text/plain',
-        plaintext: plaintext,
-        attachmentMimeType: attachment?.mimeType,
-        attachmentBlobId: incomingBlob?['blob_id'] as String?,
-        createdAt: DateTime.now().millisecondsSinceEpoch,
-      );
-
-      moderationOutbox.scheduleFlush();
-      }
-
-      print(
-        'MODERATION_INCOMING_OUTBOX_ENQUEUED: '
-        'messageId=$messageId',
-      );
-    } catch (outboxError, outboxStack) {
-      print(
-        'MODERATION_INCOMING_OUTBOX_ENQUEUE_ERROR: '
-        '$outboxError',
-      );
-      print(
-        'MODERATION_INCOMING_OUTBOX_ENQUEUE_STACK: '
-        '$outboxStack',
-      );
-    }
-
     // Tell the sender that this exact envelope was successfully delivered.
     // ACK failure must not make us lose an already received message.
     try {
@@ -2663,6 +2581,10 @@ class ChatRepository {
     if (text.isEmpty || text.length > 4000) {
       throw ArgumentError('Message text must contain 1–4000 characters');
     }
+    if ((await db.transportOutboxDao.forMessageId(messageId))
+        .any((row) => row['state'] == 'pending')) {
+      throw StateError('Wait for message delivery before changing it');
+    }
     final row = await db.messageDao.byId(messageId);
     if (row == null ||
         row['sender_id'].toString().toLowerCase() !=
@@ -2701,6 +2623,10 @@ class ChatRepository {
   }
 
   Future<void> deleteMessageForEveryone(String messageId) async {
+    if ((await db.transportOutboxDao.forMessageId(messageId))
+        .any((row) => row['state'] == 'pending')) {
+      throw StateError('Wait for message delivery before changing it');
+    }
     final row = await db.messageDao.byId(messageId);
     if (row == null ||
         row['sender_id'].toString().toLowerCase() !=
@@ -2727,6 +2653,10 @@ class ChatRepository {
   }
 
   Future<void> setMessagePinned(String messageId, bool pinned) async {
+    if ((await db.transportOutboxDao.forMessageId(messageId))
+        .any((row) => row['state'] == 'pending')) {
+      throw StateError('Wait for message delivery before changing it');
+    }
     final row = await db.messageDao.byId(messageId);
     if (row == null || (row['is_deleted'] as int? ?? 0) == 1) {
       throw StateError('Cannot pin a missing or deleted message');
