@@ -150,6 +150,10 @@ jobs:
           release_notes="Signed Android release for Stellar ECC $version. Includes user blocking, message and Story reporting, improved call recovery and updated Android permissions."
           if [[ "$version" == "0.1.13+53" || "$version" == "0.1.12+52" ]]; then release_notes="Stellar ECC $version — Android APK and Windows installer."; fi
 
+          if [[ "$version" == "0.1.14+54" ]]; then
+            release_title="Stellar ECC $version — Android"
+            release_notes="Stellar ECC $version — Android APK."
+          fi
           if gh release view "$tag" --json tagName >/dev/null 2>&1; then
             gh release upload "$tag" "$apk#Stellar ECC $version APK" --clobber
           else
