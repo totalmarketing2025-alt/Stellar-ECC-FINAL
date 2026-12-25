@@ -41,7 +41,13 @@ class StellarCallForegroundService : Service() {
                 putExtra(EXTRA_CALL_ID, callId)
             }
 
-            context.startService(intent)
+            // Android may forbid starting an idle service from a locked screen.
+            // Continue Telecom teardown and notification cancellation in that case.
+            try {
+                context.startService(intent)
+            } catch (_: IllegalStateException) {
+                android.util.Log.w("StellarTelecom", "Background stop request restricted")
+            }
         }
     }
 

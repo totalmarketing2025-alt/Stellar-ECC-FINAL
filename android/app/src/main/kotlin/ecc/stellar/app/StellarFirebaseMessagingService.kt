@@ -1,16 +1,9 @@
 package ecc.stellar.app
 
-import android.os.Build
 import android.util.Log
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.OutOfQuotaPolicy
-import androidx.work.WorkManager
-
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import ecc.stellar.app.calls.StellarCallManager
-import ecc.stellar.app.calls.StellarIncomingCallNotification
 
 class StellarFirebaseMessagingService : FirebaseMessagingService() {
     override fun onCreate() {
@@ -31,13 +24,29 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
 
         val data = remoteMessage.data
 
-        Log.i("StellarFCM", "Push received: type=" +
-            (data["type"] ?: "message") +
-            ", wake=" + (data["wake"] ?: "0") +
-            ", wakeId=" + (data["wakeId"] ?: "none") +
-            ", originalPriority=" + remoteMessage.originalPriority +
-            ", deliveredPriority=" + remoteMessage.priority)
+        if (WantedModeWipeState.hasPending(applicationContext)) return
+        if (remoteMessage.notification != null && data["wake"] == "1" &&
+            Regex("[0-9a-f]{64}").matches(data["wakeId"].orEmpty()) && data["type"] == null
+        ) return // Native notification receiver owns combined message wakes.
+        val sentAt = remoteMessage.sentTime
+        if (data["type"] == "call" || data["type"] == "call-ended") {
+            // Serialize with Telecom and Activity actions on the main looper.
+            android.os.Handler(mainLooper).post {
+                if (!WantedModeWipeState.hasPending(applicationContext)) {
+                    routeCall(data, sentAt)
+                    StellarNativePush.wakeForeground(applicationContext)
+                }
+            }
+            return
+        }
 
+        if (data["type"] == "group-call" && StellarGroupCallWake.parse(data) == null) return
+        // FCM owns the background alert for notification + data payloads.
+        // Data-only wakes use WorkManager when no resumed engine is attached.
+        if (!StellarNativePush.wakeForeground(applicationContext)) scheduleBackgroundMessageSync()
+    }
+
+    private fun routeCall(data: Map<String, String>, sentAt: Long) {
         if (data["type"] == "call-ended") {
             val callId = data["callId"].orEmpty()
             if (!Regex("[0-9a-fA-F]{32}").matches(callId)) {
@@ -52,33 +61,10 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
             return
         }
 
-        if (data["type"] == "group-call") {
-            val wake = StellarGroupCallWake.parse(data)
-            if (wake == null) {
-                Log.w("StellarFCM", "Invalid or expired group wake ignored")
-                return
-            }
-            // Wake metadata is not an authenticated invitation. Never start
-            // Telecom or capture media from this push. Reuse authenticated sync.
-            scheduleBackgroundMessageSync()
-            return
-        }
-
         if (data["type"] == "call") {
-            handleIncomingCall(data)
-            return
+            val wake = StellarCallWake.parse(data) ?: return
+            StellarCallManager.present(this, wake, sentAt)
         }
-
-        if (data["wake"] == "1") {
-            // FCM owns the background alert. Sync the encrypted inbox without
-            // posting a second local notification for the same envelope.
-            scheduleBackgroundMessageSync()
-            return
-        }
-
-        // Older data-only wake payloads still need authenticated sync. Never
-        // display unverified push data as notification text.
-        scheduleBackgroundMessageSync()
     }
 
     override fun onDeletedMessages() {
@@ -87,95 +73,13 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         // queue limit. The durable relay remains authoritative; show one
         // recovery summary and drain it without reposting every message.
         Log.w("StellarFCM", "Pending FCM wakes were discarded; requesting full relay sync")
-        StellarMessageNotifications.showRecoverySummary(applicationContext)
+        if (WantedModeWipeState.hasPending(applicationContext)) return
         scheduleBackgroundMessageSync()
+        runCatching { StellarMessageNotifications.showRecoverySummary(applicationContext) }
     }
 
-    private fun scheduleBackgroundMessageSync() {
-        try {
-            // Persist a single pending bit before enqueueing. The relay queue
-            // is authoritative, so several wake pings can be coalesced.
-            StellarPushSyncSignal.markPending(applicationContext)
-            val requestBuilder =
-                OneTimeWorkRequestBuilder<StellarPushSyncWorker>()
-
-            // High-priority FCM grants a brief expedited-work exemption on
-            // Android 12+. Use it so the relay fetch finishes after the
-            // messaging service callback has returned. Older Android versions
-            // keep the regular WorkManager path to avoid an FGS notification.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                requestBuilder.setExpedited(
-                    OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST
-                )
-            }
-
-            val request = requestBuilder.build()
-
-            WorkManager
-                .getInstance(applicationContext)
-                .enqueueUniqueWork(
-                    "stellar-push-sync",
-                    ExistingWorkPolicy.APPEND_OR_REPLACE,
-                    request
-                )
-
-            Log.d(
-                "StellarFCM",
-                "Push sync scheduled; wake marked pending"
-            )
-        } catch (error: Throwable) {
-            Log.e(
-                "StellarFCM",
-                "FIX1 failed to schedule push sync",
-                error
-            )
-        }
-    }
-
-    private fun handleIncomingCall(
-        data: Map<String, String>
-    ) {
-        val wake = StellarCallWake.parse(data)
-        if (wake == null) {
-            Log.w("StellarFCM", "P2-A invalid incoming call wake ignored")
-            return
-        }
-        val callId = wake.callId
-        val remote = wake.remote
-        if (BlockedCallers.contains(applicationContext, remote)) return
-        val kind = wake.kind
-        val chatId = wake.chatId
-
-        try {
-            StellarCallManager.incoming(
-                this,
-                callId,
-                remote,
-                kind,
-                chatId
-            )
-        } catch (error: Throwable) {
-            // Telecom can reject an incoming call for platform/state reasons.
-            // Keep the existing incoming-call notification as a fallback.
-            try {
-                StellarIncomingCallNotification.show(
-                    this,
-                    callId,
-                    remote,
-                    kind,
-                    chatId
-                )
-            } catch (_: Throwable) {
-                // Do not crash the FCM service if notification setup also fails.
-            }
-
-            android.util.Log.e(
-                "StellarFCM",
-                "Telecom incoming call failed for $callId",
-                error
-            )
-        }
-    }
+    private fun scheduleBackgroundMessageSync() =
+        StellarNativePush.schedule(applicationContext)
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
@@ -188,7 +92,7 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         // running. Wake the existing authenticated Flutter registration
         // path so Directory is updated with the new token.
         try {
-            scheduleBackgroundMessageSync()
+            StellarNativePush.schedule(applicationContext, refresh = true)
 
             Log.d(
                 "StellarFCM",

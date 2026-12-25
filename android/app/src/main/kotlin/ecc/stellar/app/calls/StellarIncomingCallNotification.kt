@@ -68,6 +68,7 @@ object StellarIncomingCallNotification {
             StellarIncomingCallActivity::class.java
         ).apply {
             action = StellarIncomingCallActivity.ACTION_INCOMING
+            data = android.net.Uri.parse("stellar-call://incoming/$callId")
             putExtra(StellarCallManager.EXTRA_CALL_ID, callId)
             putExtra(
                 StellarCallManager.EXTRA_REMOTE_NICKNAME,
@@ -93,6 +94,7 @@ object StellarIncomingCallNotification {
             // here is allowed on modern Android, unlike starting one from a
             // background BroadcastReceiver or Telecom callback.
             action = StellarIncomingCallActivity.ACTION_ANSWER
+            data = android.net.Uri.parse("stellar-call://incoming/$callId")
             putExtra(StellarCallManager.EXTRA_CALL_ID, callId)
             putExtra(
                 StellarCallManager.EXTRA_REMOTE_NICKNAME,
@@ -115,6 +117,7 @@ object StellarIncomingCallNotification {
             StellarIncomingCallActivity::class.java
         ).apply {
             action = StellarIncomingCallActivity.ACTION_REJECT
+            data = android.net.Uri.parse("stellar-call://incoming/$callId")
             putExtra(StellarCallManager.EXTRA_CALL_ID, callId)
             putExtra(
                 StellarCallManager.EXTRA_REMOTE_NICKNAME,
@@ -187,6 +190,8 @@ object StellarIncomingCallNotification {
                 .setCategory(
                     android.app.Notification.CATEGORY_CALL
                 )
+                .setTimeoutAfter(StellarCallManager.remaining(callId).coerceAtLeast(1L))
+                .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setContentIntent(contentPending)
@@ -224,7 +229,7 @@ object StellarIncomingCallNotification {
             )
         }
 
-        manager.notify(id(callId), builder.build())
+        manager.notify("stellar.call.$callId", id(callId), builder.build())
         Log.i("StellarFCM", "CALL_NOTIFICATION_POSTED: $callId")
     }
 
@@ -233,6 +238,6 @@ object StellarIncomingCallNotification {
             context.getSystemService(Context.NOTIFICATION_SERVICE)
                 as NotificationManager
 
-        manager.cancel(id(callId))
+        manager.cancel("stellar.call.$callId", id(callId))
     }
 }

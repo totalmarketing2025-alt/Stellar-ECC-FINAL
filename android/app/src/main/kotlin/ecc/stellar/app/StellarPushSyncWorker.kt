@@ -4,47 +4,33 @@ import android.content.Context
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 
 class StellarPushSyncWorker(
     appContext: Context,
     workerParams: WorkerParameters
 ) : CoroutineWorker(appContext, workerParams) {
-
-    override suspend fun doWork(): Result {
-        return try {
-            var shouldSync = StellarPushSyncSignal.consumePending(applicationContext)
-            if (!shouldSync) {
-                Log.d(
-                    "StellarFCM",
-                    "Skipping redundant queued push sync"
-                )
-                return Result.success()
-            }
-
-            // A wake received during a sync sets the pending bit. Drain again
-            // in the same worker instead of starting another Flutter engine.
-            while (shouldSync) {
-                Log.d("StellarFCM", "Push sync started")
-                val success = StellarPushBackgroundRunner.run(applicationContext)
-                if (!success) {
-                    StellarPushSyncSignal.markPending(applicationContext)
-                    Log.w("StellarFCM", "Push sync incomplete; retrying")
-                    return Result.retry()
+    override suspend fun doWork(): Result = try {
+        runInterruptible(Dispatchers.IO) {
+            // Bound a burst. Each new ticket also has a successor in the unique chain.
+            repeat(3) {
+                val ticket = StellarPushSyncSignal.pending(applicationContext)
+                    ?: return@runInterruptible Result.success()
+                val register = StellarPushSyncSignal.needsToken(applicationContext, ticket)
+                if (!StellarPushBackgroundRunner.run(applicationContext, register)) {
+                    return@runInterruptible Result.retry()
                 }
-                shouldSync = StellarPushSyncSignal.consumePending(applicationContext)
+                StellarPushSyncSignal.finish(applicationContext, ticket)
             }
-
-            Log.d("StellarFCM", "Push sync completed")
-            Result.success()
-        } catch (error: Throwable) {
-            StellarPushSyncSignal.markPending(applicationContext)
-            Log.e(
-                "StellarFCM",
-                "Push sync worker failed",
-                error
-            )
-
-            Result.retry()
+            if (StellarPushSyncSignal.pending(applicationContext) == null) Result.success()
+            else Result.retry()
         }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Log.e("StellarFCM", "Push sync failed", error)
+        Result.retry()
     }
 }

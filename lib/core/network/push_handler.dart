@@ -1,14 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 
 import '../crypto/session_manager.dart';
 import '../network/directory_client.dart';
 import '../network/relay_client.dart';
-import '../network/push_notification_identity.dart';
+import 'package:flutter/services.dart';
 
 /// FCM carries a generic wake and an opaque SHA-256 envelope digest used
 /// only to deduplicate the Android notification. Sender, chat, message text,
@@ -61,6 +60,16 @@ class PushHandler {
       print('FCM token registration failed after retries: $error');
     }));
 
+    if (Platform.isAndroid) {
+      const channel = MethodChannel('ecc.stellar.app/push_foreground');
+      channel.setMethodCallHandler((call) async {
+        if (call.method != 'wakeRelay') throw MissingPluginException();
+        await _handleWakeSafely();
+        return relayClient.isConnected;
+      });
+      return;
+    }
+
     messaging.onTokenRefresh.listen(
       (token) => unawaited(_enqueueTokenRegistration(token).catchError(
         (error, stackTrace) {
@@ -73,15 +82,19 @@ class PushHandler {
       (_) => unawaited(_handleWakeSafely()),
     );
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
-      _markOpenedMessageNotification(message);
       unawaited(_handleWakeSafely());
     });
 
     final initialMessage = await messaging.getInitialMessage();
     if (initialMessage != null) {
-      _markOpenedMessageNotification(initialMessage);
       await _handleWakeSafely();
     }
+  }
+
+  Future<void> registerTokenOnce() async {
+    final token = await messaging.getToken();
+    if (token == null || token.isEmpty) throw StateError('No push token');
+    await _registerToken(token);
   }
 
   Future<void> registerCurrentToken() async {
@@ -212,11 +225,6 @@ class PushHandler {
       challenge: challenge,
       signature: base64Encode(signature),
     );
-  }
-
-  void _markOpenedMessageNotification(RemoteMessage message) {
-    if (!Platform.isAndroid) return;
-    OpenedMessageNotificationWakes.markOpened(message.data['wakeId']);
   }
 
   Future<void> _handleWake() async {

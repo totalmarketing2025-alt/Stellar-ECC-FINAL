@@ -8,7 +8,7 @@ import ecc.stellar.app.calls.StellarGroupCallManager
 import ecc.stellar.app.calls.StellarGroupCallNotification
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
-import io.flutter.embedding.engine.loader.FlutterLoader
+import io.flutter.FlutterInjector
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -21,7 +21,7 @@ object StellarPushBackgroundRunner {
 
     private val engineLock = Any()
 
-    fun run(context: Context): Boolean {
+    fun run(context: Context, registerToken: Boolean): Boolean {
         // WorkManager треба да заврши успешно без да отвора база/Flutter
         // кога е побарано локално бришење.
         if (WantedModeWipeState.hasPending(context)) {
@@ -45,7 +45,7 @@ object StellarPushBackgroundRunner {
                 }
 
                 try {
-                    val loader = FlutterLoader()
+                    val loader = FlutterInjector.instance().flutterLoader()
 
                     loader.startInitialization(context)
                     loader.ensureInitializationComplete(context, null)
@@ -58,8 +58,27 @@ object StellarPushBackgroundRunner {
                         CHANNEL
                     )
 
+                    val main = Handler(Looper.getMainLooper())
+                    var idle: Runnable? = null
                     channel.setMethodCallHandler { call, result ->
-                        if (call.method == "registerVerifiedGroupInvitation") {
+                        if (completed.get()) {
+                            result.success(false)
+                        } else if (call.method == "needsTokenRegistration") {
+                            result.success(registerToken)
+                        } else if (call.method == "relayActivity") {
+                            val generation = call.arguments as? Number
+                            if (generation == null) {
+                                result.success(false)
+                            } else {
+                                idle?.let { main.removeCallbacks(it) }
+                                val check = Runnable {
+                                    if (!completed.get()) channel.invokeMethod("drain", generation.toInt())
+                                }
+                                idle = check
+                                main.postDelayed(check, 3000L)
+                                result.success(true)
+                            }
+                        } else if (call.method == "registerVerifiedGroupInvitation") {
                             val arguments = call.arguments as? Map<*, *>
                             val roomId = arguments?.get("roomId") as? String
                             if (roomId.isNullOrBlank() ||
@@ -87,7 +106,7 @@ object StellarPushBackgroundRunner {
                             )
                         } else if (call.method == "backgroundComplete") {
                             val backgroundSuccess =
-                                call.arguments as? Boolean ?: true
+                                call.arguments as? Boolean ?: false
 
                             if (completed.compareAndSet(false, true)) {
                                 success.set(backgroundSuccess)
@@ -176,6 +195,7 @@ object StellarPushBackgroundRunner {
 
             return success.get()
         } catch (error: InterruptedException) {
+            completed.set(true)
             Thread.currentThread().interrupt()
 
             Log.e(

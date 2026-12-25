@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/network/delivery_scheduler.dart';
@@ -106,16 +105,8 @@ class RelayListener {
   Future<void> _notifyAndroidIncomingMessage(
     List<int> envelopeBytes,
   ) async {
-    if (!Platform.isAndroid ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-      return;
-    }
-
+    if (!Platform.isAndroid) return;
     final messageKey = messageNotificationKey(envelopeBytes);
-    if (OpenedMessageNotificationWakes.consume(messageKey)) {
-      print('ANDROID_MESSAGE_NOTIFICATION_ALREADY_OPENED');
-      return;
-    }
     try {
       final shown = await _foregroundPushChannel.invokeMethod<bool>(
         'showMessageNotification',

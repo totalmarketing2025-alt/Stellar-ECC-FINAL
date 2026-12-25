@@ -128,6 +128,8 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    private lateinit var pushChannel: MethodChannel
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         callProximityController =
@@ -162,10 +164,8 @@ class MainActivity : FlutterFragmentActivity() {
                     else result.error("SAVE_FAILED", "Could not save blocked callers", null)
                 } else result.notImplemented()
             }
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            FOREGROUND_PUSH_CHANNEL
-        ).setMethodCallHandler { call, result ->
+        pushChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FOREGROUND_PUSH_CHANNEL)
+        pushChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "showMessageNotification" -> {
                     val messageKey = call.arguments as? String
@@ -173,7 +173,7 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("INVALID_MESSAGE_KEY", "Missing message key", null)
                     } else {
                         result.success(
-                            StellarMessageNotifications.show(applicationContext, messageKey)
+                            StellarNativePush.post(applicationContext, pushChannel, messageKey)
                         )
                     }
                 }
@@ -294,6 +294,19 @@ class MainActivity : FlutterFragmentActivity() {
                         callActionHandlerReady = true
                         result.success(pending)
                     }
+                    "presentVerifiedCall" -> {
+                        val wake = StellarCallWake.parse(mapOf(
+                            "type" to "call",
+                            "callId" to call.argument<String>("callId").orEmpty(),
+                            "from" to call.argument<String>("remoteNickname").orEmpty(),
+                            "kind" to call.argument<String>("kind").orEmpty(),
+                            "chatId" to call.argument<String>("chatId").orEmpty()
+                        ))
+                        val sentAt = call.argument<Number>("sentAt")?.toLong()
+                        result.success(if (wake != null && sentAt != null && sentAt > 0L)
+                            ecc.stellar.app.calls.StellarCallManager.present(applicationContext, wake, sentAt)
+                            else null)
+                    }
                     METHOD_SET_CALL_ACTIVE -> {
                         val callId = call.argument<String>("callId").orEmpty()
                         if (callId.isBlank()) {
@@ -301,7 +314,7 @@ class MainActivity : FlutterFragmentActivity() {
                         } else {
                             result.success(
                                 ecc.stellar.app.calls.StellarCallManager
-                                    .setCallActive(callId)
+                                    .setCallActive(this@MainActivity, callId)
                             )
                         }
                     }
@@ -380,7 +393,7 @@ class MainActivity : FlutterFragmentActivity() {
                         if (callId.isBlank()) {
                             result.success(null)
                         } else {
-                            ecc.stellar.app.calls.StellarCallAudio.stop(callId)
+                            ecc.stellar.app.calls.StellarCallManager.silence(applicationContext, callId)
                             result.success(null)
                         }
                     }
@@ -634,6 +647,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::pushChannel.isInitialized) StellarNativePush.resume(pushChannel)
         if (fullScreenSettingsInProgress) {
             fullScreenSettingsInProgress = false
             pendingFullScreenCallAccessResult?.success(
@@ -651,6 +665,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onPause() {
+        if (::pushChannel.isInitialized) StellarNativePush.pause(pushChannel)
         if (::callProximityController.isInitialized) {
             callProximityController.onActivityPaused()
         }
@@ -1196,6 +1211,9 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun deliverIntent(intent: Intent?) {
+        if (intent?.hasExtra("google.message_id") == true) {
+            StellarNativePush.opened(intent.getStringExtra("wakeId"))
+        }
         if (intent?.action == Intent.ACTION_SEND ||
             intent?.action == Intent.ACTION_SEND_MULTIPLE) {
             storeIncomingShare(intent)

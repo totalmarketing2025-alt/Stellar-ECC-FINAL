@@ -164,6 +164,11 @@ class StellarIncomingCallActivity : Activity() {
             return
         }
 
+        if (action == ACTION_INCOMING && StellarCallManager.silenced(callId)) {
+            finish()
+            return
+        }
+
         when (action) {
             ACTION_ANSWER -> {
                 // Answer is an explicit call action. The incoming-call route
@@ -430,6 +435,9 @@ class StellarIncomingCallActivity : Activity() {
         kind: String,
         chatId: String? = null,
     ) {
+        if (action == "answer") {
+            StellarCallManager.silence(applicationContext, callId)
+        }
         if (action == "reject" || action == "end") {
             // Clear the lock-screen/heads-up card at the tap; Flutter still
             // performs authenticated relay signaling after its PIN unlock.

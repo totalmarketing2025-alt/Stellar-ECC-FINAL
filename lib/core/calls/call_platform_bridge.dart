@@ -237,6 +237,29 @@ class CallPlatformBridge {
     _emitAction(action);
   }
 
+  Future<int?> presentVerifiedCall({
+    required String callId,
+    required String remoteNickname,
+    required String kind,
+    required String chatId,
+    required int sentAt,
+  }) async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<int>('presentVerifiedCall', {
+        'callId': callId,
+        'remoteNickname': remoteNickname,
+        'kind': kind,
+        'chatId': chatId,
+        'sentAt': sentAt,
+      });
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   Future<bool> setCallActive(String callId) async {
     if (callId.isEmpty) {
       return false;

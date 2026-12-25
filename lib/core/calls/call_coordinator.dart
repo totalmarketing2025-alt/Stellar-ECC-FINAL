@@ -1048,7 +1048,7 @@ class CallCoordinator {
 
       _sessionController.add(_activeSession);
 
-      _ringTimeout = Timer(const Duration(seconds: 45), () {
+      void expireOffer() {
         final currentSession = _activeSession;
         if (currentSession?.callId != session.callId ||
             currentSession?.state != CallState.ringing) {
@@ -1056,6 +1056,7 @@ class CallCoordinator {
         }
 
         _stopCallAudio(session.callId);
+        unawaited(_platformBridge.setCallEnded(session.callId));
         _publishHistory(
           session,
           phase: 'ended',
@@ -1090,7 +1091,27 @@ class CallCoordinator {
         _pendingIncomingMediaSignals.clear();        _pendingPlatformActions.remove(session.callId);
         _pendingPreOfferIceSignals.remove(session.callId);
         _sessionController.add(null);
-      });
+      }
+
+      // Keep a watchdog for platforms without Telecom and lost channel replies.
+      final watchdog = Timer(const Duration(seconds: 45), expireOffer);
+      _ringTimeout = watchdog;
+      final sentAt = signal.payload['sentAt'];
+      if (sentAt is int && offerRemote != null && offerRemote.isNotEmpty) {
+        unawaited(_platformBridge.presentVerifiedCall(
+          callId: session.callId,
+          remoteNickname: offerRemote,
+          kind: session.kind == CallKind.video ? 'video' : 'voice',
+          chatId: session.chatId,
+          sentAt: sentAt,
+        ).then((remaining) {
+          if (remaining == null || !watchdog.isActive || _ringTimeout != watchdog ||
+              _activeSession?.callId != session.callId ||
+              _activeSession?.state != CallState.ringing) return;
+          watchdog.cancel();
+          _ringTimeout = Timer(Duration(milliseconds: remaining), expireOffer);
+        }));
+      }
 
       final pendingAction =
           _pendingPlatformActions.takeFor(session);
@@ -1103,6 +1124,7 @@ class CallCoordinator {
   }
 
   Future<void> _sendBusyForIncomingOffer(CallSession session) async {
+    unawaited(_platformBridge.setCallEnded(session.callId));
     final remote = session.remoteNickname;
     if (remote == null || remote.trim().isEmpty) return;
     try {

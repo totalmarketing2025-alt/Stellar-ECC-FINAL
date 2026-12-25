@@ -64,12 +64,16 @@ void main() {
   test('foreground notifications use the same envelope digest after decrypt', () {
     expect(relayListener, contains('_notifyAndroidIncomingMessage(bytes)'));
     expect(relayListener, contains('messageNotificationKey(envelopeBytes)'));
-    expect(relayListener, contains('OpenedMessageNotificationWakes.consume'));
+    final native = File(
+      'android/app/src/main/kotlin/ecc/stellar/app/StellarNativePush.kt',
+    ).readAsStringSync();
+    expect(native, contains('policy.shouldPost(key, foreground === channel'));
+    expect(native, contains('policy.remember('));
     expect(relayListener, contains("'showMessageNotification'"));
-    expect(relayListener, contains('AppLifecycleState.resumed'));
+    expect(pushHandler, contains("'wakeRelay'"));
     expect(
-      pushHandler,
-      contains("OpenedMessageNotificationWakes.markOpened(message.data['wakeId'])"),
+      File('android/app/src/main/kotlin/ecc/stellar/app/MainActivity.kt').readAsStringSync(),
+      contains('StellarNativePush.opened(intent.getStringExtra("wakeId"))'),
     );
     expect(
       relayListener.indexOf('receiveDecryptedEnvelope'),
@@ -85,7 +89,12 @@ void main() {
 
   test('call push stays on separate call notification path', () {
     expect(service, contains('if (data["type"] == "call")'));
-    expect(service, contains('handleIncomingCall(data)'));
-    expect(service, contains('StellarIncomingCallNotification.show('));
+    final manager = File(
+      'android/app/src/main/kotlin/ecc/stellar/app/calls/StellarCallManager.kt',
+    ).readAsStringSync();
+    expect(service, contains('StellarCallManager.present(this, wake, sentAt)'));
+    expect(manager, contains('StellarIncomingCallNotification.show('));
+    expect(manager, contains('BlockedCallers.contains('));
+    expect(manager, contains('beginRing(context, id, budget)'));
   });
 }
