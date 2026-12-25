@@ -8,7 +8,7 @@ import ecc.stellar.app.calls.StellarGroupCallManager
 import ecc.stellar.app.calls.StellarGroupCallNotification
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
-import io.flutter.embedding.engine.loader.FlutterLoader
+import io.flutter.FlutterInjector
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -45,7 +45,7 @@ object StellarPushBackgroundRunner {
                 }
 
                 try {
-                    val loader = FlutterLoader()
+                    val loader = FlutterInjector.instance().flutterLoader()
 
                     loader.startInitialization(context)
                     loader.ensureInitializationComplete(context, null)

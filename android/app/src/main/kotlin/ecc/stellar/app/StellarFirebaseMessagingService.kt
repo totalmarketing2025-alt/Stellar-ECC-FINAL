@@ -4,7 +4,6 @@ import android.util.Log
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import ecc.stellar.app.calls.StellarCallManager
-import ecc.stellar.app.calls.StellarIncomingCallNotification
 
 class StellarFirebaseMessagingService : FirebaseMessagingService() {
     override fun onCreate() {
@@ -63,10 +62,8 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         if (data["type"] == "call") {
-            val budget = NativeCallWindow.budget(sentAt, System.currentTimeMillis())
-            val id = data["callId"]?.trim() ?: return
-            if (!Regex("[a-fA-F0-9]{32}").matches(id) || StellarCallWake.parse(data) == null) return
-            if (StellarCallManager.beginRing(applicationContext, id, budget)) handleIncomingCall(data)
+            val wake = StellarCallWake.parse(data) ?: return
+            StellarCallManager.present(this, wake, sentAt)
         }
     }
 
@@ -83,55 +80,6 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
 
     private fun scheduleBackgroundMessageSync() =
         StellarNativePush.schedule(applicationContext)
-
-    private fun handleIncomingCall(
-        data: Map<String, String>
-    ) {
-        val wake = StellarCallWake.parse(data)
-        if (wake == null) {
-            Log.w("StellarFCM", "P2-A invalid incoming call wake ignored")
-            return
-        }
-        val callId = wake.callId
-        val remote = wake.remote
-        if (BlockedCallers.contains(applicationContext, remote)) {
-            StellarCallManager.silence(applicationContext, callId)
-            return
-        }
-        val kind = wake.kind
-        val chatId = wake.chatId
-
-        try {
-            StellarCallManager.incoming(
-                this,
-                callId,
-                remote,
-                kind,
-                chatId
-            )
-        } catch (error: Throwable) {
-            // Telecom can reject an incoming call for platform/state reasons.
-            // Keep the existing incoming-call notification as a fallback.
-            try {
-                ecc.stellar.app.calls.StellarCallAudio.startIncomingRingtone(this, callId)
-                StellarIncomingCallNotification.show(
-                    this,
-                    callId,
-                    remote,
-                    kind,
-                    chatId
-                )
-            } catch (_: Throwable) {
-                // Do not crash the FCM service if notification setup also fails.
-            }
-
-            android.util.Log.e(
-                "StellarFCM",
-                "Telecom incoming call failed for $callId",
-                error
-            )
-        }
-    }
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)

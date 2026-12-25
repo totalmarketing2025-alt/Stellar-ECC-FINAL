@@ -1,5 +1,9 @@
 package ecc.stellar.app.calls
 
+import ecc.stellar.app.BlockedCallers
+import ecc.stellar.app.NativeCallWindow
+import ecc.stellar.app.StellarCallWake
+import ecc.stellar.app.WantedModeWipeState
 import android.content.ComponentName
 import android.content.Intent
 import android.content.Context
@@ -20,7 +24,38 @@ object StellarCallManager {
     private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     private fun now() = android.os.SystemClock.elapsedRealtime()
 
-    fun beginRing(context: Context, id: String, budget: Long): Boolean {
+    // Both a verified live offer and a data-only wake enter through this gate.
+    // Neither starts media. Only the authenticated coordinator can negotiate it.
+    internal fun present(context: Context, wake: StellarCallWake, sentAt: Long): Long? {
+        val id = wake.callId
+        if (!Regex("[a-fA-F0-9]{32}").matches(id) ||
+            WantedModeWipeState.hasPending(context) ||
+            BlockedCallers.contains(context.applicationContext, wake.remote)) return null
+        val budget = NativeCallWindow.budget(sentAt, System.currentTimeMillis())
+        if (budget == 0L) return 0L
+        if (!beginRing(context, id, budget)) {
+            return remaining(id).takeIf { it > 0L }?.coerceAtMost(budget)
+        }
+        try {
+            incoming(context, id, wake.remote, wake.kind, wake.chatId)
+        } catch (error: Exception) {
+            android.util.Log.w("StellarTelecom", "Using incoming notification fallback", error)
+            fallback(context, id, wake.remote, wake.kind, wake.chatId)
+        }
+        return remaining(id)
+    }
+
+    internal fun fallback(context: Context, id: String, remote: String, kind: String, chat: String?) {
+        if (remaining(id) <= 0L) return
+        try {
+            StellarIncomingCallNotification.show(context, id, remote, kind, chat)
+            StellarCallAudio.startIncomingRingtone(context, id)
+        } catch (error: Exception) {
+            android.util.Log.w("StellarTelecom", "Incoming fallback unavailable", error)
+        }
+    }
+
+    private fun beginRing(context: Context, id: String, budget: Long): Boolean {
         if (activeConnections.containsKey(id) || !window.begin(id, now(), budget)) return false
         val app = context.applicationContext
         handler.postDelayed({
@@ -141,7 +176,7 @@ object StellarCallManager {
         telecom.registerPhoneAccount(account)
     }
 
-    fun incoming(
+    private fun incoming(
         context: Context,
         callId: String,
         remoteNickname: String,
@@ -244,34 +279,8 @@ class StellarConnectionService : ConnectionService() {
 
         if (StellarCallManager.remaining(callId) <= 0L) return
         StellarCallManager.incomingFailed(callId)
-        StellarCallAudio.startIncomingRingtone(this, callId)
-        if (callId.isNotBlank() && remote.isNotBlank() &&
-            (kind == "voice" || kind == "video")
-        ) {
-            try {
-                StellarIncomingCallNotification.show(
-                    this,
-                    callId,
-                    remote,
-                    kind,
-                    chatId
-                )
-                android.util.Log.w(
-                    "StellarTelecom",
-                    "Telecom rejected incoming call; fallback notification posted for $callId"
-                )
-            } catch (error: Throwable) {
-                android.util.Log.e(
-                    "StellarTelecom",
-                    "Telecom rejected incoming call and fallback notification failed for $callId",
-                    error
-                )
-            }
-        } else {
-            android.util.Log.e(
-                "StellarTelecom",
-                "Telecom rejected incoming call with invalid fallback metadata"
-            )
+        if (remote.isNotBlank() && (kind == "voice" || kind == "video")) {
+            StellarCallManager.fallback(this, callId, remote, kind, chatId)
         }
     }
 
@@ -378,7 +387,7 @@ class StellarConnection(
     private var terminalHandled = false
 
     override fun onAnswer() {
-        if (terminalHandled || state == STATE_ACTIVE || StellarCallManager.remaining(callId) <= 0L) return
+        if (terminalHandled || state == Connection.STATE_ACTIVE || StellarCallManager.remaining(callId) <= 0L) return
         StellarCallManager.silence(appContext, callId)
         // The user has accepted the call. Reflect that immediately in Android
         // Telecom while Flutter completes microphone and WebRTC negotiation.

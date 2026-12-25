@@ -89,7 +89,12 @@ void main() {
 
   test('call push stays on separate call notification path', () {
     expect(service, contains('if (data["type"] == "call")'));
-    expect(service, contains('handleIncomingCall(data)'));
-    expect(service, contains('StellarIncomingCallNotification.show('));
+    final manager = File(
+      'android/app/src/main/kotlin/ecc/stellar/app/calls/StellarCallManager.kt',
+    ).readAsStringSync();
+    expect(service, contains('StellarCallManager.present(this, wake, sentAt)'));
+    expect(manager, contains('StellarIncomingCallNotification.show('));
+    expect(manager, contains('BlockedCallers.contains('));
+    expect(manager, contains('beginRing(context, id, budget)'));
   });
 }

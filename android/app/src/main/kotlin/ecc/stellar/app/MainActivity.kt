@@ -294,6 +294,19 @@ class MainActivity : FlutterFragmentActivity() {
                         callActionHandlerReady = true
                         result.success(pending)
                     }
+                    "presentVerifiedCall" -> {
+                        val wake = StellarCallWake.parse(mapOf(
+                            "type" to "call",
+                            "callId" to call.argument<String>("callId").orEmpty(),
+                            "from" to call.argument<String>("remoteNickname").orEmpty(),
+                            "kind" to call.argument<String>("kind").orEmpty(),
+                            "chatId" to call.argument<String>("chatId").orEmpty()
+                        ))
+                        val sentAt = call.argument<Number>("sentAt")?.toLong()
+                        result.success(if (wake != null && sentAt != null && sentAt > 0L)
+                            ecc.stellar.app.calls.StellarCallManager.present(applicationContext, wake, sentAt)
+                            else null)
+                    }
                     METHOD_SET_CALL_ACTIVE -> {
                         val callId = call.argument<String>("callId").orEmpty()
                         if (callId.isBlank()) {
