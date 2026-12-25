@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:developer' as developer;
 import 'dart:io';
-import 'core/network/push_background_handler.dart';
+import 'core/network/push_background_handler.dart' as background;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -24,6 +24,10 @@ import 'presentation/state/security_providers.dart';
 
 
 
+
+// FlutterEngine resolves named entry points in the root library.
+@pragma('vm:entry-point')
+Future<void> stellarPushBackgroundMain() => background.stellarPushBackgroundMain();
 
 const MethodChannel _wantedWipeChannel =
     MethodChannel('ecc.stellar.app/wanted_mode_monitor');
@@ -436,9 +440,9 @@ Future<void> main() async {
     return;
   }
 
-  if (firebaseAvailable) {
+  if (firebaseAvailable && !Platform.isAndroid) {
     FirebaseMessaging.onBackgroundMessage(
-      firebaseMessagingBackgroundHandler,
+      background.firebaseMessagingBackgroundHandler,
     );
   }
 

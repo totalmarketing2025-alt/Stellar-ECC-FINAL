@@ -42,11 +42,8 @@ jobs:
       - name: Build debug APK
         run: flutter build apk --debug
 
-      - name: Test Android Wanted Mode battery threshold policy
-        run: cd android && ./gradlew :app:testDebugUnitTest --tests 'ecc.stellar.app.WantedModeBatteryGuardPolicyTest' --no-daemon
-
-      - name: Test Android purple edge lighting opt-in policy
-        run: cd android && ./gradlew :app:testDebugUnitTest --tests 'ecc.stellar.app.StellarEdgeLightingPolicyTest' --no-daemon
+      - name: Test Android policies and native delivery lifecycle
+        run: cd android && ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

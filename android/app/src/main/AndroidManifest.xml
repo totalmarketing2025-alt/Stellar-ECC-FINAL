@@ -85,7 +85,19 @@
             android:stopWithTask="true"
             android:foregroundServiceType="microphone|camera" />
 
-        <!-- Silent/high-priority FCM wake pings only — no content in payload. -->
+        <!-- Keep the Firebase SDK receiver. Replace only FlutterFire's parallel
+             Dart background dispatch on Android. -->
+        <receiver android:name=".StellarNotificationWakeReceiver"
+            android:permission="com.google.android.c2dm.permission.SEND"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.c2dm.intent.RECEIVE" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name="io.flutter.plugins.firebase.messaging.FlutterFirebaseMessagingReceiver"
+            tools:node="remove" />
+        <service android:name="io.flutter.plugins.firebase.messaging.FlutterFirebaseMessagingService"
+            tools:node="remove" />
 
 
         <receiver
@@ -111,7 +123,7 @@
         <service
             android:name=".StellarFirebaseMessagingService"
             android:exported="false">
-            <intent-filter>
+            <intent-filter android:priority="1">
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>

@@ -51,8 +51,7 @@ Future<void> stellarPushBackgroundMain() async {
   // WorkManager job can retry when FCM registration fails.
   var tokenRegistrationFailed = false;
 
-  Timer? idleTimer;
-  Timer? hardTimeout;
+
 
   var completed = false;
 
@@ -65,8 +64,7 @@ Future<void> stellarPushBackgroundMain() async {
 
     completed = true;
 
-    idleTimer?.cancel();
-    hardTimeout?.cancel();
+
 
     try {
       await relayClient?.disconnect();
@@ -96,23 +94,10 @@ Future<void> stellarPushBackgroundMain() async {
   }
 
   try {
-    // ----------------------------------------------------------
-    // Firebase must be initialized again in the headless isolate.
-    // ----------------------------------------------------------
-    try {
-      await Firebase.initializeApp(
-        options: DefaultFirebaseOptions.currentPlatform,
-      );
-    } catch (error) {
-      // Firebase may already be initialized inside this isolate.
-      developer.log(
-        'FIX5-B Firebase initialization note.',
-        name: 'stellar_ecc.push.background',
-        error: error,
-      );
-    }
+    final registerToken = await backgroundChannel.invokeMethod<bool>(
+      'needsTokenRegistration',
+    ) == true;
 
-    // ----------------------------------------------------------
     // Open the SAME SQLCipher database used by the application.
     // ----------------------------------------------------------
     final db = await StellarDatabase.open();
@@ -166,46 +151,25 @@ Future<void> stellarPushBackgroundMain() async {
         providerContainer.read(chatRepositoryProvider);
 
     // ----------------------------------------------------------
-    // FIX4:
-    // FCM may rotate its token while the Flutter application is
-    // not running. Register the current token through the same
-    // challenge + Signal identity signature path used by the
-    // foreground PushHandler.
-    //
-    // This is deliberately done before relay synchronization so
-    // a newly issued FCM token is persisted in Directory even when
-    // the token-refresh callback arrived while the app was closed.
-    // ----------------------------------------------------------
-    try {
-      final pushHandler = PushHandler(
-        relayClient: client,
-        messaging: FirebaseMessaging.instance,
-        directoryClient: container.read(
-          directoryClientProvider,
-        ),
-        sessionManager: container.read(
-          sessionManagerProvider,
-        ),
-        getLocalNickname: () async => nickname,
-      );
-
-      await pushHandler.registerCurrentToken();
-
-      developer.log(
-        'FIX4 FCM token registration completed.',
-        name: 'stellar_ecc.push.background',
-      );
-    } catch (error, stackTrace) {
-      tokenRegistrationFailed = true;
-
-      developer.log(
-        'FIX4 FCM token registration failed; '
-        'background job will request a retry.',
-        name: 'stellar_ecc.push.background',
-        error: error,
-        stackTrace: stackTrace,
-      );
+    // WorkManager retries a failed token refresh. Ordinary inbox wakes
+    // skip Firebase startup and Directory registration entirely.
+    Future<void> refreshToken() async {
+      try {
+        await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+        final pushHandler = PushHandler(
+          relayClient: client,
+          messaging: FirebaseMessaging.instance,
+          directoryClient: providerContainer.read(directoryClientProvider),
+          sessionManager: providerContainer.read(sessionManagerProvider),
+          getLocalNickname: () async => nickname,
+        );
+        await pushHandler.registerTokenOnce();
+      } catch (_) {
+        tokenRegistrationFailed = true;
+      }
     }
+
+    final registration = registerToken ? refreshToken() : Future<void>.value();
 
     Future<bool> showVerifiedGroupInvitation({
       required String plaintext,
@@ -306,7 +270,6 @@ Future<void> stellarPushBackgroundMain() async {
     var processingQueue = Future<void>.value();
 
     final acknowledgements = <Future<void>>{};
-    var receivedAny = false;
     var processingFailed = false;
 
     void confirm(int id) {
@@ -320,13 +283,25 @@ Future<void> stellarPushBackgroundMain() async {
     late final StreamSubscription<RelayDelivery> subscription;
 
     var generation = 0;
+    void signalActivity() {
+      unawaited(backgroundChannel.invokeMethod<void>('relayActivity', ++generation));
+    }
+    backgroundChannel.setMethodCallHandler((call) async {
+      if (call.method != 'drain') throw MissingPluginException();
+      if (call.arguments != generation || completed) return;
+      await processingQueue;
+      await Future.wait(acknowledgements.toList());
+      await registration;
+      if (call.arguments != generation || completed) return;
+      await subscription.cancel();
+      await complete(success: !processingFailed && !tokenRegistrationFailed);
+    });
     subscription =
         client.incomingDelivery.listen(
       (delivery) {
         final bytes = delivery.bytes;
         final deliveryId = delivery.deliveryId;
-        receivedAny = true;
-        final current = ++generation;
+        signalActivity();
 
         processingQueue = processingQueue.then(
           (_) async {
@@ -409,69 +384,11 @@ Future<void> stellarPushBackgroundMain() async {
           },
         );
 
-        // Give the relay a short idle period after the last
-        // received envelope. The Future chain above guarantees that
-        // envelopes are processed strictly one at a time.
-        idleTimer?.cancel();
-
-        idleTimer = Timer(
-          const Duration(seconds: 3),
-          () async {
-            await processingQueue;
-            await Future.wait(acknowledgements.toList());
-            if (current != generation || completed) return;
-            await subscription.cancel();
-            await complete(success: !processingFailed && !tokenRegistrationFailed);
-          },
-        );
       },
     );
 
-    // ----------------------------------------------------------
-    // Connect to the authenticated relay.
-    // ----------------------------------------------------------
-    await relayClient.connect(
-      peer: nickname,
-    );
-
-    developer.log(
-      'FIX5-B authenticated relay connection established.',
-      name: 'stellar_ecc.push.background',
-    );
-
-    // ----------------------------------------------------------
-    // If there are no queued messages, finish after a short
-    // bounded idle period.
-    // ----------------------------------------------------------
-    idleTimer ??= Timer(
-      const Duration(seconds: 3),
-      () async {
-        if (!receivedAny) {
-          try {
-            await subscription.cancel();
-          } finally {
-            await complete(
-              success: !tokenRegistrationFailed,
-            );
-          }
-        }
-      },
-    );
-
-    // ----------------------------------------------------------
-    // Absolute safety timeout.
-    // Never leave the headless isolate running indefinitely.
-    // ----------------------------------------------------------
-    hardTimeout = Timer(
-      const Duration(seconds: 45),
-      () {
-        // Native StellarPushBackgroundRunner owns the real hard cutoff.
-        // Never await processingQueue here: a stuck queue must not block
-        // the 15s safety path.
-        unawaited(subscription.cancel());
-        unawaited(relayClient?.disconnect());
-      },
-    );
+    await client.connect(peer: nickname);
+    if (!completed) signalActivity();
   } catch (error, stackTrace) {
     developer.log(
       'FIX5-B background message sync failed.',

@@ -64,12 +64,16 @@ void main() {
   test('foreground notifications use the same envelope digest after decrypt', () {
     expect(relayListener, contains('_notifyAndroidIncomingMessage(bytes)'));
     expect(relayListener, contains('messageNotificationKey(envelopeBytes)'));
-    expect(relayListener, contains('OpenedMessageNotificationWakes.consume'));
+    final native = File(
+      'android/app/src/main/kotlin/ecc/stellar/app/StellarNativePush.kt',
+    ).readAsStringSync();
+    expect(native, contains('policy.shouldPost(key, foreground === channel'));
+    expect(native, contains('policy.remember('));
     expect(relayListener, contains("'showMessageNotification'"));
-    expect(relayListener, contains('AppLifecycleState.resumed'));
+    expect(pushHandler, contains("'wakeRelay'"));
     expect(
-      pushHandler,
-      contains("OpenedMessageNotificationWakes.markOpened(message.data['wakeId'])"),
+      File('android/app/src/main/kotlin/ecc/stellar/app/MainActivity.kt').readAsStringSync(),
+      contains('StellarNativePush.opened(intent.getStringExtra("wakeId"))'),
     );
     expect(
       relayListener.indexOf('receiveDecryptedEnvelope'),

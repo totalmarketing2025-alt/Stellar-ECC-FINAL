@@ -16,6 +16,31 @@ import android.telecom.TelecomManager
 import android.telecom.VideoProfile
 
 object StellarCallManager {
+    private val window = ecc.stellar.app.NativeCallWindow()
+    private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private fun now() = android.os.SystemClock.elapsedRealtime()
+
+    fun beginRing(context: Context, id: String, budget: Long): Boolean {
+        if (activeConnections.containsKey(id) || !window.begin(id, now(), budget)) return false
+        val app = context.applicationContext
+        handler.postDelayed({
+            if (!window.suppressed(id, now()) && remaining(id) == 0L) {
+                setCallEnded(app, id)
+            }
+        }, budget)
+        return true
+    }
+
+    fun remaining(id: String) = window.remaining(id, now())
+    fun silenced(id: String) = window.suppressed(id, now())
+
+    fun silence(context: Context, id: String) {
+        window.close(id, now())
+        pendingIncomingCalls.remove(id)
+        StellarCallAudio.stop(id)
+        StellarIncomingCallNotification.cancel(context, id)
+    }
+
 
     const val EXTRA_CALL_ID = "stellar.call.id"
     const val EXTRA_REMOTE_NICKNAME = "stellar.call.remote"
@@ -50,7 +75,8 @@ object StellarCallManager {
         return true
     }
 
-    fun setCallActive(callId: String): Boolean {
+    fun setCallActive(context: Context, callId: String): Boolean {
+        silence(context, callId)
         val connection = activeConnections[callId] ?: return false
         StellarCallAudio.stop(callId)
         connection.setActive()
@@ -58,6 +84,7 @@ object StellarCallManager {
     }
 
     fun setCallEnded(context: Context, callId: String): Boolean {
+        window.close(callId, now())
         pendingIncomingCalls.remove(callId)
         StellarCallAudio.stop(callId)
 
@@ -82,6 +109,7 @@ object StellarCallManager {
     }
 
     fun removeConnection(callId: String) {
+        window.close(callId, now())
         activeConnections.remove(callId)
         pendingIncomingCalls.remove(callId)
     }
@@ -214,7 +242,9 @@ class StellarConnectionService : ConnectionService() {
             StellarCallManager.EXTRA_CHAT_ID
         )
 
+        if (StellarCallManager.remaining(callId) <= 0L) return
         StellarCallManager.incomingFailed(callId)
+        StellarCallAudio.startIncomingRingtone(this, callId)
         if (callId.isNotBlank() && remote.isNotBlank() &&
             (kind == "voice" || kind == "video")
         ) {
@@ -280,6 +310,9 @@ class StellarConnectionService : ConnectionService() {
             )
         }
 
+        if (StellarCallManager.remaining(callId) <= 0L) {
+            return Connection.createFailedConnection(DisconnectCause(DisconnectCause.CANCELED))
+        }
         val connection = StellarConnection(this)
 
         connection.callId = callId
@@ -345,7 +378,8 @@ class StellarConnection(
     private var terminalHandled = false
 
     override fun onAnswer() {
-        StellarCallAudio.stop(callId)
+        if (terminalHandled || state == STATE_ACTIVE || StellarCallManager.remaining(callId) <= 0L) return
+        StellarCallManager.silence(appContext, callId)
         // The user has accepted the call. Reflect that immediately in Android
         // Telecom while Flutter completes microphone and WebRTC negotiation.
         setActive()
