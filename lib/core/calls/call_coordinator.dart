@@ -4,6 +4,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../domain/models/call_session.dart';
 import '../../domain/models/call_event.dart';
+import '../windows/windows_call_timing.dart';
 import 'call_media_state.dart';
 import 'pending_incoming_call_gate.dart';
 import 'pending_call_platform_actions.dart';
@@ -1009,6 +1010,12 @@ class CallCoordinator {
         return;
       }
 
+      final ringTime = incomingRingTimeout(signal.payload['sentAt']);
+      if (ringTime == Duration.zero) {
+        _pendingPlatformActions.remove(session.callId);
+        _pendingPreOfferIceSignals.remove(session.callId);
+        return;
+      }
       _ringTimeout?.cancel();
       _disconnectGraceTimeout?.cancel();
       _disconnectGraceTimeout = null;
@@ -1095,7 +1102,7 @@ class CallCoordinator {
       }
 
       // Keep a watchdog for platforms without Telecom and lost channel replies.
-      final watchdog = Timer(const Duration(seconds: 45), expireOffer);
+      final watchdog = Timer(ringTime, expireOffer);
       _ringTimeout = watchdog;
       final sentAt = signal.payload['sentAt'];
       if (sentAt is int && offerRemote != null && offerRemote.isNotEmpty) {

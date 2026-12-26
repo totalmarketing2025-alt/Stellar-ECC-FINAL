@@ -164,6 +164,16 @@ try {
     Start-Sleep -Seconds 6
     [void](Wait-StellarWindow $startup hidden $hwnd)
     Write-Host 'PASS Startup launch remained hidden.'
+    # Simulate an automatic resume followed by user activity. This checks
+    # window state only. Relay recovery is tested with a loopback server.
+    foreach ($kind in @(18, 7)) {
+        if (![StellarWindowProbe]::PostMessage($hwnd, 0x0218, [IntPtr]$kind, [IntPtr]::Zero)) {
+            throw 'Could not send power resume.'
+        }
+    }
+    Start-Sleep -Seconds 1
+    [void](Wait-StellarWindow $startup hidden $hwnd)
+    Write-Host 'PASS Resume broadcasts kept the background window hidden.'
     Test-StellarReactivation $startup $hwnd
     Stop-StellarTestProcess $startup $hwnd
     Write-Host 'PASS Login preference unchanged.'

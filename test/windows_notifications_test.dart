@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stellar_ecc/core/calls/call_signal_router.dart';
 import 'package:stellar_ecc/core/windows/windows_notifications.dart';
+import 'package:stellar_ecc/core/windows/windows_call_timing.dart';
 import 'package:stellar_ecc/domain/models/call_session.dart';
 import 'package:stellar_ecc/domain/models/group_call_room.dart';
 
@@ -39,6 +40,19 @@ void main() {
     type: type,
     payload: {'sentAt': DateTime.now().millisecondsSinceEpoch - age},
   );
+
+  test('replayed invitations only ring for their remaining time', () {
+    Duration left(int age) => incomingRingTimeout(
+        100000 - age, nowMs: 100000, windows: true);
+    expect(left(0), const Duration(seconds: 45));
+    expect(left(43000), const Duration(seconds: 2));
+    expect(left(45000), Duration.zero);
+    expect(left(120000), Duration.zero);
+    expect(left(-1000), const Duration(seconds: 45));
+    expect(left(-45000), Duration.zero);
+    expect(incomingRingTimeout(null, windows: true), Duration.zero);
+    expect(incomingRingTimeout(null, windows: false), const Duration(seconds: 45));
+  });
 
   test('only a live incoming offer rings, with priority over an invitation', () {
     expect(windowsIncomingCall(session: session, offer: offer(), room: group),

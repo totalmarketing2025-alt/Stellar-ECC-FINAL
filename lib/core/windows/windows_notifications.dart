@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../domain/models/call_session.dart';
 import '../../domain/models/group_call_room.dart';
 import '../calls/call_signal_router.dart';
+import 'windows_call_timing.dart';
 
 /// No sender, chat name or message content crosses this desktop channel.
 class WindowsNotifications {
@@ -113,8 +114,7 @@ WindowsIncomingCall? windowsIncomingCall({
       return null;
     }
     final sent = offer.payload['sentAt'];
-    if (sent is! int ||
-        (DateTime.now().millisecondsSinceEpoch - sent).abs() >= 45000) {
+    if (incomingRingTimeout(sent, windows: true) == Duration.zero) {
       return null;
     }
     return (id: session.callId, video: session.kind == CallKind.video, group: false);

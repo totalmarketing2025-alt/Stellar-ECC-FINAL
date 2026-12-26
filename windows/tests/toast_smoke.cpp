@@ -79,6 +79,7 @@ int main() {
     const bool call = alerts.Call(L"first", L"Stellar", L"Voice call", L"Yes", L"No");
     std::printf("Notification service accepted message=%d incoming=%d\n",
                 message ? 1 : 0, call ? 1 : 0);
+    if (shell) assert(message && call);
     stale = alerts.TestCallActivation();
     stale(L"answer");
     alerts.Call(L"next", L"Stellar", L"Video call", L"Answer", L"Decline");
