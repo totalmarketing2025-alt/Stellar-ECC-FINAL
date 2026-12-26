@@ -23,7 +23,7 @@ jobs:
       - name: Build instrumented test APKs
         run: |
           flutter pub get
-          flutter build apk --debug
+          flutter build apk --debug --target-platform android-x64
           cd android
           ./gradlew :app:assembleDebugAndroidTest
       - name: Exercise system notification intents on Android 15
@@ -32,13 +32,16 @@ jobs:
           sudo chown "$(id -un)" /dev/kvm
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           image='system-images;android-35;google_apis;x86_64'
-          "$sdk/sdkmanager" "$image" emulator >/dev/null
+          "$sdk/sdkmanager" "$image" emulator platform-tools >/dev/null
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
+          adb start-server
           echo no | "$sdk/avdmanager" create avd --name stellar --package "$image" --force
           "$ANDROID_HOME/emulator/emulator" -avd stellar -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot > /tmp/stellar-emu.log 2>&1 &
-          trap 'adb logcat -d -s AndroidRuntime:E TestRunner:E | tail -90; tail -10 /tmp/stellar-emu.log' EXIT
+          trap 'tail -12 /tmp/stellar-emu.log; adb logcat -d -s AndroidRuntime:E TestRunner:E ActivityTaskManager:W | tail -100 || true' EXIT
           timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done'
           adb shell input keyevent 82
-          adb install -g build/app/outputs/flutter-apk/app-debug.apk
-          adb install -g "$(find build/app/outputs/apk/androidTest -name '*.apk' | head -1)"
+          adb install -t -g build/app/outputs/flutter-apk/app-debug.apk
+          adb install -t -g "$(find build/app/outputs/apk/androidTest -name '*.apk' | head -1)"
           adb shell am instrument -w ecc.stellar.app.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/calls.log
           grep -q 'OK (4 tests)' /tmp/calls.log

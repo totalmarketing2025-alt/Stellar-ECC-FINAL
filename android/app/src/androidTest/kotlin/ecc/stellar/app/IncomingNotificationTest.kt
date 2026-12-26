@@ -1,6 +1,8 @@
 package ecc.stellar.app
 
 import android.app.Activity
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.app.Instrumentation
 import android.app.NotificationManager
 import android.content.Intent
@@ -27,6 +29,16 @@ class IncomingNotificationTest {
         is Button -> listOf(root)
         is ViewGroup -> (0 until root.childCount).flatMap { buttons(root.getChildAt(it)) }
         else -> emptyList()
+    }
+
+    // The test process sends these intents in place of Android SystemUI.
+    private fun tap(target: PendingIntent) {
+        val options = ActivityOptions.makeBasic()
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            options.setPendingIntentBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+        }
+        target.send(app, 0, null, null, null, null, options.toBundle())
     }
 
     @Test fun voiceAnswerFromCard() = exercise("voice", "answer", true)
@@ -69,7 +81,7 @@ class IncomingNotificationTest {
                 SystemClock.elapsedRealtime() < limit) SystemClock.sleep(100)
             val card = manager.activeNotifications.single { it.tag == "stellar.call.$id" }.notification
             assertEquals(2, card.actions.size)
-            card.contentIntent.send()
+            tap(card.contentIntent)
             val until = SystemClock.elapsedRealtime() + 4000
             while (activity.intent.getLongExtra(StellarIncomingCallActivity.EXTRA_EXPIRES, 0L) ==
                 screen.getLongExtra(StellarIncomingCallActivity.EXTRA_EXPIRES, 0L) &&
@@ -81,7 +93,7 @@ class IncomingNotificationTest {
             assertNotEquals(screen.getLongExtra(StellarIncomingCallActivity.EXTRA_EXPIRES, 0L),
                 activity.intent.getLongExtra(StellarIncomingCallActivity.EXTRA_EXPIRES, 0L))
             if (fromCard) {
-                card.actions[if (action == "answer") 1 else 0].actionIntent.send()
+                tap(card.actions[if (action == "answer") 1 else 0].actionIntent)
             } else {
                 inst.runOnMainSync {
                     val controls = buttons(activity.window.decorView)

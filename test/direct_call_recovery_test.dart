@@ -35,6 +35,15 @@ class _Service extends Fake implements CallService {
     ends++;
     if (failEnd) throw StateError('native call already closed');
   }
+  int rejections = 0;
+  @override
+  Future<void> reject(String remoteNickname, {
+    String? callId,
+    String? chatId,
+    CallKind? kind,
+  }) async {
+    rejections++;
+  }
   int answers = 0;
   @override
   void Function(RTCPeerConnectionState state)? onConnectionStateChanged;
@@ -103,6 +112,48 @@ void main() {
   tearDown(() async {
     await calls.dispose();
     await router.dispose();
+  });
+
+  CallPlatformAction tap(String action, {String remote = 'Caller'}) =>
+      CallPlatformAction(
+        action: action,
+        callId: incoming.callId,
+        remoteNickname: remote,
+        kind: 'voice',
+        chatId: incoming.chatId,
+      );
+
+  test('notification Answer before offer opens exactly one authenticated session', () async {
+    final events = <CallState>[];
+    final sub = calls.sessionStream.listen((session) {
+      if (session != null) events.add(session.state);
+    });
+    await calls.handlePlatformAction(tap('answer'));
+    expect(service.starts, 0);
+    await deliver(incoming, 'offer');
+    expect(calls.incomingOffer?.session.callId, incoming.callId);
+    expect(service.starts, 0);
+    bridge.accepted.complete(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(events.where((state) => state == CallState.answering), hasLength(1));
+    expect(service.starts, 1);
+    await sub.cancel();
+  });
+
+  test('notification Decline before offer rejects without opening media', () async {
+    await calls.handlePlatformAction(tap('reject'));
+    await deliver(incoming, 'offer');
+    expect(service.rejections, 1);
+    expect(service.starts, 0);
+    expect(calls.activeSession, isNull);
+  });
+
+  test('a different caller cannot consume a queued notification answer', () async {
+    bridge.accepted.complete(true);
+    await calls.handlePlatformAction(tap('answer', remote: 'unrelated'));
+    await deliver(incoming, 'offer');
+    expect(service.starts, 0);
+    expect(calls.activeSession?.state, CallState.ringing);
   });
 
   test('local chat follows the caller and preserves the signed wire ID', () async {
