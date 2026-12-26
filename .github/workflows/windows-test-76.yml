@@ -28,7 +28,7 @@ jobs:
                   with urlopen(Request(u, headers={"User-Agent":"IWORKS-Site-Publisher/1.0 (+https://www.i-works.com.co/)"}),timeout=15) as r:
                       html=r.read().decode("utf-8")
                       flags=[url in html, url+".sha256" in html, "SmartScreen" in html, "windows-test-note" in html, "StellarECCSetup-0.1.13-x64.exe" not in html]
-                      print("PUBLIC",u,r.status,r.url,flags,flush=True)
+                      print("PUBLIC",u,r.status,r.url,flags, "android="+str("v0.1.15%2B55/app-release.apk" in html), "script="+str("script-android-callfix-01848.js?v=win76" in html), "css="+str("discovery.css?v=win76b" in html),flush=True)
                       return all(flags)
               except Exception as e:
                   print("Failed to check",u,e,flush=True)
@@ -82,6 +82,17 @@ jobs:
                           if sub=='#download':
                               assert page.locator('[href="'+android+'"]').count()==1
                               assert page.locator('#download').is_visible()
+                              cta=page.locator('.site-header .nav-cta')
+                              if width>=701: assert cta.is_visible()
+                              for header_item in ['.nav-cta','.language-select','.brand','.menu-toggle','.nav-links']:
+                                  node=page.locator('.site-header '+header_item)
+                                  if node.is_visible():
+                                      bounds=node.bounding_box()
+                                      assert bounds['x']>=-1 and bounds['x']+bounds['width']<=width+1 and bounds['height']<=85,(width,lan,header_item,bounds)
+                              if width<=1040:
+                                  page.locator('.menu-toggle').click()
+                                  assert page.locator('.nav-links').is_visible()
+                                  page.locator('.menu-toggle').click()
                           for item in [a,note]:
                               box=item.bounding_box()
                               assert box['x']>=-1 and box['x']+box['width']<=width+1,(width,lan,sub,box)
