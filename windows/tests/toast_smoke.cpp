@@ -5,12 +5,48 @@
 #include <cassert>
 #include <cstdio>
 #include <shobjidl.h>
+#include <shlobj.h>
+#include <propkey.h>
+#include <propvarutil.h>
+#include <wrl/client.h>
+
+// Mirror the installer's Start-menu identity on this disposable test VM.
+// A loose executable with no AUMID shortcut can get ERROR_NOT_FOUND.
+std::wstring InstallTestShortcut() {
+  using Microsoft::WRL::ComPtr;
+  wchar_t programs[MAX_PATH]{};
+  wchar_t executable[MAX_PATH]{};
+  assert(SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PROGRAMS | CSIDL_FLAG_CREATE,
+                                  nullptr, 0, programs)));
+  assert(GetModuleFileNameW(nullptr, executable, MAX_PATH));
+  const auto path = std::wstring(programs) + L"\\Stellar toast test.lnk";
+  assert(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES);
+  ComPtr<IShellLinkW> shortcut;
+  assert(SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(&shortcut))));
+  assert(SUCCEEDED(shortcut->SetPath(executable)));
+  ComPtr<IPropertyStore> properties;
+  assert(SUCCEEDED(shortcut.As(&properties)));
+  PROPVARIANT value{};
+  assert(SUCCEEDED(InitPropVariantFromString(L"IWorks.StellarECC", &value)));
+  assert(SUCCEEDED(properties->SetValue(PKEY_AppUserModel_ID, value)));
+  PropVariantClear(&value);
+  assert(SUCCEEDED(properties->Commit()));
+  ComPtr<IPersistFile> file;
+  assert(SUCCEEDED(shortcut.As(&file)));
+  assert(SUCCEEDED(file->Save(path.c_str(), TRUE)));
+  SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSH, path.c_str(), nullptr);
+  return path;
+}
 
 int main() {
   // Only run on disposable CI runners. The app defaults to no login entry.
   wchar_t actions[8]{};
   if (!GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) ||
       wcscmp(actions, L"true") != 0) return 2;
+  assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
+  const auto shortcut = InstallTestShortcut();
+  Sleep(3000);
   assert(SUCCEEDED(SetCurrentProcessExplicitAppUserModelID(L"IWorks.StellarECC")));
   assert(!stellar::StartsAtLogin());
   assert(stellar::SetStartsAtLogin(true));
@@ -75,6 +111,8 @@ int main() {
   }
   stale(L"answer");
   DestroyWindow(window);
+  assert(DeleteFileW(shortcut.c_str()));
+  CoUninitialize();
   std::puts("PASS native toast routing, duplicate and stale actions, shutdown");
   return 0;
 }

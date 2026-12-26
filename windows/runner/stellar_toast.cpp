@@ -232,6 +232,9 @@ struct StellarToast::Impl {
 #endif
       if (!notifier) return false;
       const auto setting = notifier.Setting();
+#ifdef STELLAR_TOAST_TESTING
+      std::puts("Toast settings accessible");
+#endif
       if (setting != NotificationSetting::Enabled) {
 #ifdef STELLAR_TOAST_TESTING
         std::printf("NotificationSetting=%d\n", static_cast<int>(setting));

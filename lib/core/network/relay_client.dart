@@ -202,7 +202,7 @@ class RelayClient {
       final channel = _channel;
       if (channel != null) {
         _handleDisconnect();
-        unawaited(channel.sink.close(ws_status.goingAway).then<void>(
+        unawaited(channel.sink.close(ws_status.normalClosure).then<void>(
           (_) {}, onError: (Object _) {},
         ));
       }
@@ -282,7 +282,8 @@ class RelayClient {
       if (!powerResume) return;
       final stale = _channel!;
       _handleDisconnect();
-      unawaited(stale.sink.close(ws_status.goingAway).then<void>(
+      // The client API accepts 1000 or an application code, not 1001.
+      unawaited(stale.sink.close(ws_status.normalClosure).then<void>(
         (_) {}, onError: (Object _) {},
       ));
     }
@@ -726,7 +727,7 @@ class RelayClient {
       if (identical(_channel, channel)) {
         _channel = null;
         if (channel != null) {
-          unawaited(channel.sink.close(ws_status.goingAway).then<void>(
+          unawaited(channel.sink.close(ws_status.normalClosure).then<void>(
             (_) {}, onError: (Object _) {},
           ));
         }
