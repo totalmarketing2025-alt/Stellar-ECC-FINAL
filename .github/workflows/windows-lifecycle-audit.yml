@@ -1,0 +1,65 @@
+name: Windows lifecycle audit
+on:
+  push:
+    branches: ['audit/windows-call-lifecycle-75']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [51432781901,51943664435]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.run }}
+          name: stellar-ecc-windows-x64-release
+          path: stellar
+      - name: Verify minimize, restore and close on a clean Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class WindowAudit {
+            [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int n);
+            [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+          }
+          '@
+          $exe = Get-ChildItem stellar -Recurse -Filter stellar_ecc.exe | Select-Object -First 1
+          if (!$exe) { throw 'No Stellar binary in Windows artifact' }
+          Write-Host "Source run ${{ matrix.run }}, file version $($exe.VersionInfo.FileVersion)"
+          $process = Start-Process $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
+          try {
+            for ($i = 0; $i -lt 80; $i++) {
+              Start-Sleep -Milliseconds 500
+              $process.Refresh()
+              if ($process.HasExited) {throw "App exited during startup $($process.ExitCode)"}
+              if ($process.MainWindowHandle -ne 0) {break}
+            }
+            $hwnd = $process.MainWindowHandle
+            if ($hwnd -eq 0) {throw 'No visible Stellar window'}
+            Write-Host 'PASS Opened desktop window'
+            [void][WindowAudit]::ShowWindowAsync($hwnd, 6)
+            Start-Sleep -Seconds 10
+            if ($process.HasExited -or ![WindowAudit]::IsIconic($hwnd)) {throw 'Did not stay minimized'}
+            Write-Host 'PASS Process remained alive for 10 seconds while minimized'
+            [void][WindowAudit]::ShowWindowAsync($hwnd, 9)
+            Start-Sleep -Seconds 3
+            if ($process.HasExited -or [WindowAudit]::IsIconic($hwnd) -or ![WindowAudit]::IsWindowVisible($hwnd)) {throw 'Restore failed'}
+            Write-Host 'PASS Restored visible window'
+            if (![WindowAudit]::PostMessage($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {throw 'Close request failed'}
+            $exited = $process.WaitForExit(15000)
+            Write-Host "RESULT WM_CLOSE exited=$exited"
+            if ($exited) { Write-Host "Exit status $($process.ExitCode)" }
+          } finally {
+            if (!$process.HasExited) { $process.Kill() }
+          }
