@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.repository == 'totalmarketing2025-alt/Stellar-ECC-FINAL' && github.event.before == '6f53dba0d2ded27ad83dc1c0b9e6dcf55b16b03a' && github.ref == 'refs/heads/release/stellar-56-verified-downloads'
+    if: github.repository == 'totalmarketing2025-alt/Stellar-ECC-FINAL' && github.event.before == '356f735e7f465ca8674ae6243c173b98f157d04a' && github.ref == 'refs/heads/release/stellar-56-verified-downloads'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
@@ -52,7 +52,57 @@ jobs:
           extract(51990662145,17928828556,'stellar-ecc-windows-x64-installer','374bebc6edc78d2596bfb35a5bacc92134767548823f37e919ac33bbcc7ba775','StellarECCSetup-0.1.16-x64.exe','ac2aee15b78f4a9bf2c9c2b58c35df663f6dccf82651e74aca3f585f4c875332',False)
           PY
           sha256sum -c *.sha256
-          "$ANDROID_HOME/build-tools/$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --print-certs app-release.apk > signature.txt
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          fi
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs app-release.apk > signature.txt
+          grep -E '^Verified using v[23] scheme .*: true
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 0149d51958c64c81acd1cf35e4ef62f17fbf9bfabb98cf90d3dd45d369c1a665' signature.txt
+      - name: Publish Android and a separate Windows test prerelease without replacing existing releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, hashlib, pathlib
+          def gh(*args):
+              return subprocess.check_output(['gh',*args],text=True).strip()
+          def api(path,*args):
+              return json.loads(gh('api','repos/'+os.environ['GH_REPO']+'/'+path,*args))
+          source=os.environ['SOURCE']
+          builds=[
+              ('v0.1.16+56','app-release.apk',False,'Stellar ECC 0.1.16+56 — Android','Signed Android APK. Optional on-device checks against signed Vulcan and I-WORKS Cyber Intelligence Lab lists are off by default. Enable them in Security Center. A match can block a known threat or trigger a warning. Absence of a match does not establish safety.'),
+              ('windows-test-0.1.16-56','StellarECCSetup-0.1.16-x64.exe',True,'Stellar ECC 0.1.16+56 · Windows x64 test','For testing only. This installer is unsigned. Microsoft Defender SmartScreen may warn about an unknown publisher. The SHA-256 checksum is included. The Android pilot does not establish feature parity on Windows.')]
+          refs={ref['ref'] for ref in api('git/matching-refs/tags/')}
+          releases=api('releases?per_page=100')
+          for tag,*_ in builds:
+              if 'refs/tags/'+tag in refs or any(r['tag_name']==tag for r in releases):
+                  raise SystemExit('Existing tag or release. No replacement allowed.')
+          verified=[]
+          for tag,name,test,title,notes in builds:
+              args=['release','create',tag,name,name+'.sha256','--draft','--title',title,'--target',source,'--notes',notes]
+              if test:
+                  args.append('--prerelease')
+              gh(*args)
+              matches=[r for r in api('releases?per_page=100') if r['tag_name']==tag and r['draft'] and r['target_commitish']==source]
+              if len(matches)!=1:
+                  raise SystemExit('Check draft identity')
+              release=api('releases/'+str(matches[0]['id']))
+              assets={a['name']:a['digest'] for a in release['assets']}
+              expected={n:'sha256:'+hashlib.sha256(pathlib.Path(n).read_bytes()).hexdigest() for n in (name,name+'.sha256')}
+              if assets!=expected or release['prerelease']!=test:
+                  raise SystemExit('Draft metadata mismatch')
+              verified.append((release['id'],test))
+          for rid,test in verified:
+              result=api('releases/'+str(rid),'--method','PATCH','-F','draft=false','-F','prerelease='+str(test).lower(),'-f','make_latest='+str(not test).lower())
+              if result['draft'] or result['prerelease']!=test:
+                  raise SystemExit('Unexpected publication status')
+              print(result['html_url'])
+              for asset in result['assets']:
+                  print(asset['browser_download_url'],asset['digest'])
+          PY
+ signature.txt
           grep -Fx 'Signer #1 certificate SHA-256 digest: 0149d51958c64c81acd1cf35e4ef62f17fbf9bfabb98cf90d3dd45d369c1a665' signature.txt
       - name: Publish Android and a separate Windows test prerelease without replacing existing releases
         shell: bash
