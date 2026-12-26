@@ -5,7 +5,7 @@ name: Play Store Android Release
 on:
   push:
     branches: [main]
-    paths: [pubspec.yaml]
+    paths: [pubspec.yaml, '.github/workflows/playstore-release.yml']
   workflow_dispatch:
     inputs:
       version:
@@ -30,7 +30,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' &&
-       github.event.before == 'cf1ba6c4f81bf93c36c9b8b2621a45dbbd0570a3' &&
+       github.event.before == '67f21436147da895e9c11e321ad6c8101e5d17c0' &&
        startsWith(github.event.head_commit.message, '[android-only] [sign-0.1.16+56] ')))
     runs-on: ubuntu-latest
     env:
@@ -94,8 +94,8 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             flutter build appbundle --release --no-pub
           fi
-          flutter build apk --release --no-pub
           (cd android && ./gradlew :app:testReleaseUnitTest --no-daemon)
+          flutter build apk --release --no-pub --build-name="${VERSION%+*}" --build-number="${VERSION##*+}"
       - name: Validate package, version, permissions, native alignment and signer
         shell: bash
         run: |
@@ -103,8 +103,11 @@ jobs:
           export LC_ALL=C
           aab=build/app/outputs/bundle/release/app-release.aab
           apk=build/app/outputs/flutter-apk/app-release.apk
-          tools="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          test -x "$tools"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/aapt2" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          fi
+          test -s "$apk" || { echo "::error::Release APK missing"; exit 1; }
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             python3 android/verify_play_bundle.py "$aab"
             jarsigner -verify -certs "$aab"
@@ -112,11 +115,32 @@ jobs:
             test "$aab_cert" = "$EXPECTED_CERT"
             (cd "$(dirname "$aab")" && sha256sum app-release.aab > app-release.aab.sha256)
           fi
-          report="$("$tools" verify --verbose --print-certs "$apk")"
-          apk_cert="$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/{print $NF}' <<< "$report")"
-          test "$apk_cert" = "$EXPECTED_CERT"
-          package="$("$(dirname "$tools")/aapt2" dump badging "$apk" | sed -n '1p')"
-          [[ "$package" == "package: name='ecc.stellar.app' versionCode='${VERSION##*+}' versionName='${VERSION%+*}' "* ]]
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > signer.txt || {
+            echo "::error::Could not verify APK signature"
+            exit 1
+          }
+          "$tools/aapt2" dump badging "$apk" > package.txt
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          python3 - <<'PY'
+          import os, pathlib, re
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit('::error::' + message)
+          report = pathlib.Path('signer.txt').read_text()
+          certs = re.findall(r'^Signer #\d+ certificate SHA-256 digest:\s*([a-fA-F0-9:]+)\s*$', report, re.M)
+          require([x.lower().replace(':','') for x in certs] == [os.environ['EXPECTED_CERT']], 'APK signer count or certificate mismatch')
+          require(re.search(r'^Verified using v[23] scheme .*: true$', report, re.M), 'Missing v2/v3 signature')
+          info = pathlib.Path('package.txt').read_text()
+          pkg = next((s for s in info.splitlines() if s.startswith('package:')), '')
+          print(pkg)
+          fields = dict(re.findall(r"(\w+)='([^']*)'", pkg))
+          version, code = os.environ['VERSION'].split('+')
+          for key, value in [('name','ecc.stellar.app'), ('versionName',version), ('versionCode',code)]:
+              require(fields.get(key) == value, f"Expected {key}={value}, got {fields.get(key)}")
+          require("targetSdkVersion:'36'" in info and "minSdkVersion:'26'" in info, 'SDK mismatch')
+          require("application-debuggable" not in info, 'Debug APK refused')
+          PY
+          apk_cert="$EXPECTED_CERT"
           (cd "$(dirname "$apk")" && sha256sum app-release.apk > app-release.apk.sha256)
           echo "Verified $VERSION at $GITHUB_SHA with certificate $apk_cert"
           cat "$apk.sha256"
