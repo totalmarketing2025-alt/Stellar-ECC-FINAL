@@ -250,6 +250,7 @@ class RelayClient {
   bool? _ready;
   Timer? _reconnectTimer;
   Future<void>? _connectFuture;
+  DateTime? _lastPowerResume;
   Completer<void>? _authCompleter;
   final Map<int, Completer<void>> _ackWaiters =
       <int, Completer<void>>{};
@@ -260,6 +261,37 @@ class RelayClient {
   final Map<String, Completer<Map<String, dynamic>>>
       _uploadAckWaiters =
       <String, Completer<Map<String, dynamic>>>{};
+
+  /// A socket can still appear ready after a long sleep. Retire the transport
+  /// without logging out or resetting the account's delivery generation.
+  /// Ordinary tray restores only accelerate an outstanding reconnect.
+  Future<void> resumeWindowsRelay({
+    required String peer,
+    required bool powerResume,
+  }) async {
+    if (_manuallyDisconnected || peer.isEmpty || _lastPeer != peer ||
+        _connectFuture != null) return;
+    if (powerResume) {
+      final now = DateTime.now();
+      final previous = _lastPowerResume;
+      if (previous != null &&
+          now.difference(previous).abs() < const Duration(seconds: 3)) return;
+      _lastPowerResume = now;
+    }
+    if (isConnected) {
+      if (!powerResume) return;
+      final stale = _channel!;
+      _handleDisconnect();
+      unawaited(stale.sink.close(ws_status.goingAway).then<void>(
+        (_) {}, onError: (Object _) {},
+      ));
+    }
+    try {
+      await connect(peer: peer);
+    } catch (_) {
+      // connect() schedules the ordinary retry with backoff when offline.
+    }
+  }
 
   Future<void> connect({
     required String peer,
@@ -1370,6 +1402,7 @@ class RelayClient {
 
   Future<void> disconnect() async {
     _manuallyDisconnected = true;
+    _lastPowerResume = null;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
 

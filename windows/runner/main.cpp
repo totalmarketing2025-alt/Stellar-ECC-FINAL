@@ -1,6 +1,9 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
+#include <shobjidl.h>
+#include <algorithm>
+#include "stellar_desktop.h"
 
 #include "flutter_window.h"
 #include "utils.h"
@@ -13,18 +16,24 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
+  auto arguments = GetCommandLineArguments();
+  const bool background =
+      std::find(arguments.begin(), arguments.end(), "--startup") != arguments.end();
+  stellar::Instance instance_guard;
+  if (instance_guard.RedirectIfRunning(background)) return EXIT_SUCCESS;
+  SetCurrentProcessExplicitAppUserModelID(L"IWorks.StellarECC");
+
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
 
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
+  arguments.erase(std::remove(arguments.begin(), arguments.end(), "--startup"),
+                  arguments.end());
+  project.set_dart_entrypoint_arguments(std::move(arguments));
 
-  project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
-
-  FlutterWindow window(project);
+  FlutterWindow window(project, background);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1440, 900);
   if (!window.Create(L"Stellar", origin, size)) {

@@ -43,7 +43,7 @@ Type: files; Name: "{group}\Stellar🔒.lnk"
 Type: files; Name: "{autodesktop}\Stellar🔒.lnk"; Tasks: desktopicon
 
 [Icons]
-Name: "{group}\Stellar"; Filename: "{app}\stellar_ecc.exe"
+Name: "{group}\Stellar"; Filename: "{app}\stellar_ecc.exe"; AppUserModelID: "IWorks.StellarECC"
 Name: "{autodesktop}\Stellar"; Filename: "{app}\stellar_ecc.exe"; Tasks: desktopicon
 
 [Tasks]
@@ -73,8 +73,16 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
+  StartupCommand: String;
   StellarDataDir: String;
 begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Stellar', StartupCommand) and
+       (CompareText(StartupCommand, '"' + ExpandConstant('{app}\stellar_ecc.exe') + '" --startup') = 0) then
+      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Stellar');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\AppUserModelId\IWorks.StellarECC');
+  end;
   if (CurUninstallStep = usPostUninstall) and DeleteStellarUserData then
   begin
     StellarDataDir := ExpandConstant('{userappdata}\I-WORKS\Stellar ECC');

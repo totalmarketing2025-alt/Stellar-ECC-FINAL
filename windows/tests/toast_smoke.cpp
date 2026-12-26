@@ -1,0 +1,60 @@
+// Windows-only smoke test. No live identity, remote peer or media is used.
+#include "../runner/stellar_toast.h"
+#include "../runner/stellar_desktop.h"
+
+#include <cassert>
+#include <cstdio>
+
+int main() {
+  // Only run on disposable CI runners. The app defaults to no login entry.
+  assert(!stellar::StartsAtLogin());
+  assert(stellar::SetStartsAtLogin(true));
+  assert(stellar::StartsAtLogin());
+  assert(stellar::SetStartsAtLogin(false));
+  assert(!stellar::StartsAtLogin());
+  std::puts("PASS opt-in and opt-out at login");
+  HWND window = CreateWindowExW(0, L"STATIC", L"Stellar test", 0, 0, 0, 0, 0,
+                                HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+  if (!window) return 1;
+  std::function<void(const std::wstring&)> stale;
+  {
+    StellarToast alerts(window);
+    const bool message = alerts.Message(L"Stellar", L"Message <test> & notification");
+    const bool call = alerts.Call(L"first", L"Stellar", L"Voice call", L"Yes", L"No");
+    std::printf("Notification service accepted message=%d incoming=%d\n",
+                message ? 1 : 0, call ? 1 : 0);
+    stale = alerts.TestCallActivation();
+    stale(L"answer");
+    alerts.Call(L"next", L"Stellar", L"Video call", L"Answer", L"Decline");
+    alerts.Stop(L"first");
+    stale(L"reject");
+    assert(alerts.TakeAction().first.empty());
+    const auto activate = alerts.TestCallActivation();
+    activate(L"other");
+    assert(alerts.TakeAction().first.empty());
+    activate(L"show");
+    const auto shown = alerts.TakeAction();
+    assert(shown.first == "show" && shown.second == L"next");
+    activate(L"answer");
+    activate(L"reject");
+    const auto accepted = alerts.TakeAction();
+    assert(accepted.first == "answer" && accepted.second == L"next");
+    assert(alerts.TakeAction().first.empty());
+    alerts.Call(L"third", L"Stellar", L"Voice", L"Answer", L"Decline");
+    alerts.TestCallActivation()(L"reject");
+    const auto declined = alerts.TakeAction();
+    assert(declined.first == "reject" && declined.second == L"third");
+    alerts.Call(L"last", L"Stellar", L"Voice", L"Answer", L"Decline");
+    stale = alerts.TestCallActivation();
+    alerts.Clear();
+    stale(L"answer");
+    assert(alerts.TakeAction().first.empty());
+    MSG event{};
+    assert(PeekMessageW(&event, window, WM_APP + 35, WM_APP + 35, PM_REMOVE));
+    assert(!event.wParam && !event.lParam);
+  }
+  stale(L"answer");
+  DestroyWindow(window);
+  std::puts("PASS native toast routing, duplicate and stale actions, shutdown");
+  return 0;
+}

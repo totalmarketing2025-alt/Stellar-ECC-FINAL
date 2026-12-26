@@ -10,6 +10,7 @@ import '../../core/network/relay_client.dart';
 import '../../core/storage/providers.dart';
 import '../../core/network/envelope.dart';
 import '../../core/network/push_notification_identity.dart';
+import '../../core/windows/windows_notifications.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../domain/models/call_session.dart';
 import '../../core/calls/call_signal_authenticator.dart';
@@ -215,6 +216,7 @@ class RelayListener {
             if (message != null && !_disposed) {
               notifyStellarIncomingMessage();
               unawaited(_notifyAndroidIncomingMessage(bytes));
+              if (Platform.isWindows) unawaited(WindowsNotifications.message());
             }
           });
 
