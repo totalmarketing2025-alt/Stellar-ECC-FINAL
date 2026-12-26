@@ -57,6 +57,8 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "toggleFullScreen") {
           SetFullScreen(!IsFullScreen());
           result->Success(Value(IsFullScreen()));
+        } else if (method == "isInTray") {
+          result->Success(Value(background_));
         } else if (method == "getStartAtLogin") {
           result->Success(Value(stellar::StartsAtLogin()));
         } else if (method == "setStartAtLogin") {

@@ -14,6 +14,17 @@ class WindowsWindowController {
 
   final ValueNotifier<bool> isFullScreen = ValueNotifier<bool>(false);
 
+  Future<bool> isInTray() async {
+    if (!Platform.isWindows) return false;
+    try {
+      return await _channel.invokeMethod<bool>('isInTray') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   Future<void> refresh() async {
     if (!Platform.isWindows) return;
     try {

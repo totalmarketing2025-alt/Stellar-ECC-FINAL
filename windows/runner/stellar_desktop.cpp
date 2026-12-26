@@ -117,6 +117,7 @@ void Tray::Attach(HWND window) {
   data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
   data.uCallbackMessage = kTray;
   data.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON));
+  if (!data.hIcon) data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   StringCchCopyW(data.szTip, ARRAYSIZE(data.szTip), L"Stellar");
   added_ = Shell_NotifyIconW(NIM_ADD, &data) != FALSE;
   if (added_) {

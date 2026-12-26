@@ -17,6 +17,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#ifdef STELLAR_TOAST_TESTING
+#include <cstdio>
+#endif
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -169,7 +172,12 @@ struct StellarToast::Impl {
     RegisterIdentity();
     try {
       notifier = ToastNotificationManager::CreateToastNotifier(kAppId);
-    } catch (const winrt::hresult_error&) {
+    } catch (const winrt::hresult_error& error) {
+#ifdef STELLAR_TOAST_TESTING
+      std::printf("Toast notifier initialization HRESULT=0x%08X\n", static_cast<unsigned>(error.code().value));
+#else
+      (void)error;
+#endif
       // Shell-less sessions and notification-disabled installs use the tray.
     }
   }
@@ -197,9 +205,6 @@ struct StellarToast::Impl {
             const std::wstring& body, const std::wstring& answer,
             const std::wstring& decline) {
     try {
-      if (!notifier || notifier.Setting() != NotificationSetting::Enabled) {
-        return false;
-      }
       XmlDocument xml;
       // Only localized generic strings enter the DOM. InnerText and
       // SetAttribute handle XML escaping for all UI languages.
@@ -222,6 +227,17 @@ struct StellarToast::Impl {
       const auto texts = xml.GetElementsByTagName(L"text");
       texts.Item(0).InnerText(title);
       texts.Item(1).InnerText(body);
+#ifdef STELLAR_TOAST_TESTING
+      std::printf("Toast XML parsed for %s\n", incoming ? "incoming" : "message");
+#endif
+      if (!notifier) return false;
+      const auto setting = notifier.Setting();
+      if (setting != NotificationSetting::Enabled) {
+#ifdef STELLAR_TOAST_TESTING
+        std::printf("NotificationSetting=%d\n", static_cast<int>(setting));
+#endif
+        return false;
+      }
       ToastNotification toast{xml};
       const auto expiry = winrt::clock::now() + (incoming ? kCallLimit : 5min);
       toast.ExpirationTime(winrt::box_value(expiry).as<IReference<DateTime>>());
@@ -246,7 +262,12 @@ struct StellarToast::Impl {
         messages.push_back(toast);
       }
       return true;
-    } catch (const winrt::hresult_error&) {
+    } catch (const winrt::hresult_error& error) {
+#ifdef STELLAR_TOAST_TESTING
+      std::printf("Toast creation or delivery HRESULT=0x%08X\n", static_cast<unsigned>(error.code().value));
+#else
+      (void)error;
+#endif
       return false;
     }
   }

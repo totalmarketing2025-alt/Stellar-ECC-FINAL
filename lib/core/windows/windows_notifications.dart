@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:ui' show PlatformDispatcher;
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 
@@ -11,7 +11,7 @@ import '../calls/call_signal_router.dart';
 class WindowsNotifications {
   static const _channel = MethodChannel('ecc.stellar.app/windows_window');
   static _Labels get _labels =>
-      _Labels.forLanguage(PlatformDispatcher.instance.locale.languageCode);
+      _Labels.forLanguage(ui.PlatformDispatcher.instance.locale.languageCode);
 
   // Track the currently displayed alert independently of the coordinator.
   // An outgoing call can be ringing too, but must never produce a toast.
@@ -32,16 +32,19 @@ class WindowsNotifications {
       if (request.method != 'callAction') throw MissingPluginException();
       final displayed = _visible;
       if (args is! Map || displayed == null || _handled ||
-          args['callId'] != displayed.id) return false;
+          args['callId'] != displayed.id) {
+        return false;
+      }
       final action = args['action'];
-      if (action != 'answer' && action != 'reject' && action != 'show') {
+      if (action is! String ||
+          (action != 'answer' && action != 'reject' && action != 'show')) {
         return false;
       }
       if (action != 'show') {
         _handled = true;
         unawaited(_stop(displayed.id));
       }
-      await onCallAction(action as String, displayed);
+      await onCallAction(action, displayed);
       return true;
     });
   }
@@ -98,17 +101,25 @@ WindowsIncomingCall? windowsIncomingCall({
   required GroupCallRoom? room,
 }) {
   if (session != null && !session.isTerminal) {
-    if (session.state != CallState.ringing || offer == null ||
-        offer.type != 'offer' || offer.session.callId != session.callId ||
-        offer.session.chatId != session.chatId || offer.session.kind != session.kind ||
-        offer.session.remoteNickname != session.remoteNickname) return null;
+    if (session.state != CallState.ringing ||
+        session.callId.isEmpty ||
+        session.remoteNickname?.isNotEmpty != true ||
+        offer == null ||
+        offer.type != 'offer' ||
+        offer.session.callId != session.callId ||
+        offer.session.chatId != session.chatId ||
+        offer.session.kind != session.kind ||
+        offer.session.remoteNickname != session.remoteNickname) {
+      return null;
+    }
     final sent = offer.payload['sentAt'];
-    if (sent is! int || DateTime.now().millisecondsSinceEpoch - sent >= 45000) {
+    if (sent is! int ||
+        (DateTime.now().millisecondsSinceEpoch - sent).abs() >= 45000) {
       return null;
     }
     return (id: session.callId, video: session.kind == CallKind.video, group: false);
   }
-  if (room == null || !room.isIncoming) return null;
+  if (room == null || !room.isIncoming || room.roomId.isEmpty) return null;
   return (id: room.roomId, video: room.video, group: true);
 }
 

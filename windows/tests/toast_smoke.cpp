@@ -4,9 +4,14 @@
 
 #include <cassert>
 #include <cstdio>
+#include <shobjidl.h>
 
 int main() {
   // Only run on disposable CI runners. The app defaults to no login entry.
+  wchar_t actions[8]{};
+  if (!GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, 8) ||
+      wcscmp(actions, L"true") != 0) return 2;
+  assert(SUCCEEDED(SetCurrentProcessExplicitAppUserModelID(L"IWorks.StellarECC")));
   assert(!stellar::StartsAtLogin());
   assert(stellar::SetStartsAtLogin(true));
   assert(stellar::StartsAtLogin());
@@ -14,8 +19,23 @@ int main() {
   assert(!stellar::StartsAtLogin());
   std::puts("PASS opt-in and opt-out at login");
   HWND window = CreateWindowExW(0, L"STATIC", L"Stellar test", 0, 0, 0, 0, 0,
-                                HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+                                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
   if (!window) return 1;
+  stellar::Tray tray;
+  tray.Attach(window);
+  const bool shell = FindWindowW(L"Shell_TrayWnd", nullptr) != nullptr;
+  const bool messageBalloon = tray.Balloon(L"Stellar", L"Notification", false);
+  const bool callBalloon = tray.Balloon(L"Stellar", L"Call", true);
+  std::printf("Explorer tray=%d fallback message=%d call=%d\n",
+      shell ? 1 : 0, messageBalloon ? 1 : 0, callBalloon ? 1 : 0);
+  if (shell) assert(messageBalloon && callBalloon);
+  if (callBalloon) {
+    assert(tray.IsCallBalloon());
+    assert(!tray.Balloon(L"Stellar", L"Notification", false));
+    tray.ClearBalloon();
+    assert(!tray.IsCallBalloon());
+  }
+  tray.Detach();
   std::function<void(const std::wstring&)> stale;
   {
     StellarToast alerts(window);

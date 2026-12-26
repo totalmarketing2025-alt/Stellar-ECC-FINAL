@@ -43,10 +43,25 @@ void main() {
   test('only a live incoming offer rings, with priority over an invitation', () {
     expect(windowsIncomingCall(session: session, offer: offer(), room: group),
         incoming);
-    for (final signal in [null, offer(type: 'answer'), offer(age: 46000)]) {
+    for (final signal in [
+      null,
+      offer(type: 'answer'),
+      offer(age: 46000),
+      offer(age: -46000),
+    ]) {
       expect(windowsIncomingCall(session: session, offer: signal, room: group),
           isNull);
     }
+    const differentCaller = CallSession(
+      callId: callId,
+      chatId: 'direct_local',
+      kind: CallKind.video,
+      state: CallState.ringing,
+      remoteNickname: 'someone_else',
+    );
+    expect(windowsIncomingCall(
+      session: differentCaller, offer: offer(), room: null,
+    ), isNull);
     for (final state in [CallState.answering, CallState.connected]) {
       expect(windowsIncomingCall(
         session: session.copyWith(state: state), offer: offer(), room: group,
@@ -85,10 +100,13 @@ void main() {
   });
 
   Future<bool> send(String method, Map<String, Object> args) async {
-    final reply = await messenger.handlePlatformMessage(
-      channel.name, channel.codec.encodeMethodCall(MethodCall(method, args)), null,
+    late bool accepted;
+    await messenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(MethodCall(method, args)),
+      (reply) => accepted = channel.codec.decodeEnvelope(reply!) as bool,
     );
-    return channel.codec.decodeEnvelope(reply!) as bool;
+    return accepted;
   }
 
   Future<bool> tap(String id, String action) =>
@@ -101,6 +119,15 @@ void main() {
     expect(args.keys, unorderedEquals(['title', 'body']));
     expect(args['title'], 'Stellar');
     expect(args['body'], isNotEmpty);
+  });
+
+  test('a disabled toast or a missing runner never fails a delivery', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      throw PlatformException(code: 'NOTIFICATIONS_DISABLED');
+    });
+    await WindowsNotifications.message();
+    messenger.setMockMethodCallHandler(channel, null);
+    await WindowsNotifications.message();
   });
 
   test('ignore stale, invalid and repeated actions and stop ringing once', () async {
