@@ -9,17 +9,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: totalmarketing2025-alt/Stellar-ECC-Website
-          ref: '5e797c938323e6f63b73efbdf0b1566897a0cb22'
-          persist-credentials: false
       - name: Verify the live pages
         id: live
-        continue-on-error: true
         run: |
           python3 - <<'PY'
           from urllib.request import urlopen,Request
+          from pathlib import Path
           from concurrent.futures import ThreadPoolExecutor
           host="https://www.stellarecc.com"
           url="https://github.com/totalmarketing2025-alt/Stellar-ECC-FINAL/releases/download/windows-test-0.1.15-55-pr76/StellarECCSetup-0.1.15-x64.exe"
@@ -29,6 +24,14 @@ jobs:
                       html=r.read().decode("utf-8")
                       flags=[url in html, url+".sha256" in html, "SmartScreen" in html, "windows-test-note" in html, "StellarECCSetup-0.1.13-x64.exe" not in html]
                       print("PUBLIC",u,r.status,r.url,flags, "android="+str("v0.1.15%2B55/app-release.apk" in html), "script="+str("script-android-callfix-01848.js?v=win76" in html), "css="+str("discovery.css?v=win76b" in html),flush=True)
+                      if u.startswith(host):
+                          name=u[len(host):]
+                          target=Path(name[1:]+("index.html" if name.endswith("/") else ".html"))
+                          target.parent.mkdir(parents=True,exist_ok=True)
+                          target.write_text(html)
+                          if u.endswith("/"):
+                              assert "v0.1.15%2B55/app-release.apk" in html
+                              assert "discovery.css?v=win76b" in html
                       return all(flags)
               except Exception as e:
                   print("Failed to check",u,e,flush=True)
@@ -36,6 +39,13 @@ jobs:
           with ThreadPoolExecutor(3) as pool:
               results=list(pool.map(visit,[host+prefix+p for prefix in ["/","/mk/","/fr/","/it/","/ru/","/sq/"] for p in ["","download"]]+["https://stellarecc.com/"]))
               assert all(results)
+          for item in ("script-android-callfix-01848.js?v=win76","discovery.css?v=win76b","styles.css","android-showcase.css?v=1","android-showcase.js?v=1"):
+              with urlopen(Request(host+"/"+item,headers={"User-Agent":"IWORKS-Site-Publisher/1.0 (+https://www.i-works.com.co/)"}),timeout=15) as r:
+                  data=r.read()
+                  if item.startswith('script-'): assert data.count(b"Microsoft Defender SmartScreen")>=6
+                  if item.startswith('discovery'): assert b'.site-header .nav-cta' in data
+                  Path(item.split('?')[0]).write_bytes(data)
+                  print('Live asset',item,len(data))
           PY
       - name: Check all six languages at phone, tablet and desktop sizes with Chrome
         run: |
@@ -102,6 +112,3 @@ jobs:
               assert not errors
               b.close()
           PY
-      - name: Confirm the published links
-        if: steps.live.outcome != 'success'
-        run: exit 1
