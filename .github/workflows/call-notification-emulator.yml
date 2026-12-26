@@ -38,7 +38,17 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb version
           adb start-server
-          echo no | "$sdk/avdmanager" create avd --name stellar --package "$image" --force
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd="$ANDROID_AVD_HOME/stellar.avd"
+          "$sdk/avdmanager" create avd --name stellar --package "$image" --path "$avd" --device pixel_5 --force <<< no
+          "$sdk/avdmanager" list avd
+          test -s "$avd/config.ini"
+          if [[ ! -s "$ANDROID_AVD_HOME/stellar.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd" > "$ANDROID_AVD_HOME/stellar.ini"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -x stellar
           "$ANDROID_HOME/emulator/emulator" -avd stellar -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot -no-metrics -cores 2 -memory 2048 > /tmp/stellar-emu.log 2>&1 &
           emulator_pid=$!
           trap 'tail -30 /tmp/stellar-emu.log; timeout 8 adb logcat -d -s AndroidRuntime:E TestRunner:I ActivityTaskManager:W | tail -100 || true' EXIT
