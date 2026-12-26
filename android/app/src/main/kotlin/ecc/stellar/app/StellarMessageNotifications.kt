@@ -16,6 +16,8 @@ object StellarMessageNotifications {
     private const val CHANNEL_ID = "stellar_messages"
     private const val LEGACY_SUMMARY_TAG = "stellar.messages.summary"
     private const val LEGACY_SUMMARY_ID = 42010
+    // All generic message alerts share one inbox item instead of stacking one per message.
+    private const val INBOX_NOTIFICATION_TAG = "stellar.messages.inbox"
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -88,7 +90,7 @@ object StellarMessageNotifications {
             )
         }
 
-        val tag = notificationTag(messageKey)
+        val tag = INBOX_NOTIFICATION_TAG
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_stellar)
             .setContentTitle(
@@ -119,13 +121,6 @@ object StellarMessageNotifications {
         // card for the same message.
         manager.notify(tag, 0, notification)
         return true
-    }
-
-    private fun notificationTag(messageKey: String): String {
-        val safeId = messageKey.filter {
-            it.isLetterOrDigit() || it == '-' || it == '_'
-        }.take(80).ifEmpty { "unknown" }
-        return "stellar.message.$safeId"
     }
 
     private fun stableId(messageKey: String): Int = messageKey.hashCode()
