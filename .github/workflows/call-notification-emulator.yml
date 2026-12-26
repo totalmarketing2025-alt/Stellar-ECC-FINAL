@@ -26,22 +26,31 @@ jobs:
           flutter build apk --debug --target-platform android-x64
           cd android
           ./gradlew :app:assembleDebugAndroidTest
+          ./gradlew --stop
       - name: Exercise system notification intents on Android 15
         run: |
           set -euo pipefail
           sudo chown "$(id -un)" /dev/kvm
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           image='system-images;android-35;google_apis;x86_64'
-          "$sdk/sdkmanager" "$image" emulator platform-tools >/dev/null
+          timeout 200 "$sdk/sdkmanager" "$image" emulator platform-tools >/dev/null
+          df -h /
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb version
           adb start-server
           echo no | "$sdk/avdmanager" create avd --name stellar --package "$image" --force
-          "$ANDROID_HOME/emulator/emulator" -avd stellar -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot > /tmp/stellar-emu.log 2>&1 &
-          trap 'tail -12 /tmp/stellar-emu.log; adb logcat -d -s AndroidRuntime:E TestRunner:E ActivityTaskManager:W | tail -100 || true' EXIT
-          timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done'
-          adb shell input keyevent 82
-          adb install -t -g build/app/outputs/flutter-apk/app-debug.apk
-          adb install -t -g "$(find build/app/outputs/apk/androidTest -name '*.apk' | head -1)"
-          adb shell am instrument -w ecc.stellar.app.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/calls.log
+          "$ANDROID_HOME/emulator/emulator" -avd stellar -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot -no-metrics -cores 2 -memory 2048 > /tmp/stellar-emu.log 2>&1 &
+          emulator_pid=$!
+          trap 'tail -30 /tmp/stellar-emu.log; timeout 8 adb logcat -d -s AndroidRuntime:E TestRunner:I ActivityTaskManager:W | tail -100 || true' EXIT
+          for n in {1..90}; do
+            kill -0 "$emulator_pid" || exit 1
+            if timeout 4 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
+            sleep 2
+          done
+          timeout 10 adb shell getprop sys.boot_completed | grep -q 1
+          timeout 10 adb shell wm dismiss-keyguard
+          timeout 10 adb shell input keyevent 82
+          timeout 60 adb install -t -g build/app/outputs/flutter-apk/app-debug.apk
+          timeout 60 adb install -t -g "$(find build/app/outputs/apk/androidTest -name '*.apk' | head -1)"
+          timeout 125 adb shell am instrument -w ecc.stellar.app.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/calls.log
           grep -q 'OK (4 tests)' /tmp/calls.log

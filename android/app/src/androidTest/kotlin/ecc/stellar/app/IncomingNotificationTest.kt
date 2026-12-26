@@ -66,7 +66,12 @@ class IncomingNotificationTest {
             putExtra(StellarCallManager.EXTRA_CHAT_ID, "chat")
             putExtra(StellarIncomingCallActivity.EXTRA_EXPIRES, SystemClock.elapsedRealtime() + 45000)
         }
-        val activity = inst.startActivitySync(screen)
+        val incoming = inst.addMonitor(StellarIncomingCallActivity::class.java.name, null, false)
+        app.startActivity(screen)
+        val activity = checkNotNull(inst.waitForMonitorWithTimeout(incoming, 8000)) {
+            "The incoming call activity did not open"
+        }
+        inst.waitForIdleSync()
         try {
             inst.runOnMainSync {
                 val begin = StellarCallManager::class.java.getDeclaredMethod("beginRing",
