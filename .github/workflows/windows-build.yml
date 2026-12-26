@@ -11,6 +11,29 @@ permissions:
   contents: write
 
 jobs:
+  desktop-tests:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Windows desktop services
+        shell: pwsh
+        run: |
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) {
+            Start-Process "$env:WINDIR\explorer.exe" -ErrorAction Continue
+            Start-Sleep -Seconds 8
+          }
+          Get-Process -Id $PID | Select-Object ProcessName,SessionId
+          Get-Service -Name Wpn* -ErrorAction SilentlyContinue | Select-Object Name,Status
+      - name: Check notification callbacks and reversible login preference
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cl /std:c++17 /EHsc /W4 /WX /wd4100 /utf-8 /DSTELLAR_TOAST_TESTING /DNOMINMAX /DUNICODE /D_UNICODE windows\runner\stellar_toast.cpp windows\runner\stellar_desktop.cpp windows\tests\toast_smoke.cpp /Fe:toast_smoke.exe /link windowsapp.lib advapi32.lib user32.lib winmm.lib shell32.lib ole32.lib propsys.lib uuid.lib
+          if errorlevel 1 exit /b 1
+          toast_smoke.exe
+
   windows:
     # Flutter 3.27 maps the installed VS 2022 toolchain to this CMake
     # generator. Pin the runner so the toolchain remains predictable.
@@ -31,6 +54,10 @@ jobs:
 
       - name: Build Windows release
         run: flutter build windows --release
+
+      - name: Check tray, second launch and background startup
+        shell: pwsh
+        run: ./windows/tests/background_smoke.ps1 -Exe 'build/windows/x64/runner/Release/stellar_ecc.exe'
 
       - name: Download and verify Microsoft C++ runtime
         shell: pwsh
@@ -79,6 +106,11 @@ jobs:
           if (-not (Test-Path $installer)) { throw "Windows installer not found: $installer" }
           if ($fullVersion -in @('0.1.14+54', '0.1.15+55')) {
             Write-Host 'Android-only release. Skip Windows publication.'
+            exit 0
+          }
+          $auth = Get-AuthenticodeSignature -FilePath $installer
+          if ($auth.Status -ne 'Valid') {
+            Write-Host 'Skipping public Windows upload until the installer has a trusted signature.'
             exit 0
           }
           gh release view "$tag" --json tagName *> $null

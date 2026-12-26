@@ -14,6 +14,7 @@ import '../../../l10n/stellar_translations.dart';
 import '../../../l10n/app_localizations.dart';
 import 'stellar_security_screen.dart';
 import 'stellar_guard_screen.dart';
+import 'windows_startup_tile.dart';
 import '../../state/app_providers.dart';
 import '../../../core/storage/providers.dart';
 import '../../state/security_providers.dart';
@@ -482,6 +483,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       body: ListView(
         children: [
           _SectionHeader(stellarText(context, "General")),
+          if (Platform.isWindows) const WindowsStartupTile(),
           ListTile(
             leading: const Icon(Icons.language, color: StellarColors.accentBlue),
             title: Text(l10n.language),

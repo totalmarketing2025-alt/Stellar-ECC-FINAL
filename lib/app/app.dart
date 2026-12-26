@@ -19,6 +19,7 @@ import '../presentation/state/security_providers.dart';
 import '../core/calls/call_coordinator.dart';
 import '../core/calls/group_call_coordinator.dart';
 import '../core/windows/windows_window_controller.dart';
+import '../core/windows/windows_notifications.dart';
 import '../core/calls/call_platform_bridge.dart';
 import '../domain/models/call_session.dart';
 import '../domain/models/group_call_room.dart';
@@ -41,6 +42,9 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
   bool _pendingNativeActionScheduled = false;
   StreamSubscription<CallSession?>? _callSessionSubscription;
   StreamSubscription<GroupCallRoom?>? _groupCallSubscription;
+  WindowsNotifications? _windowsNotifications;
+  String? _windowsAccount;
+  WindowsIncomingCall? _pendingWindowsJoin;
   StreamSubscription<List<SharedContentItem>>? _sharedContentSubscription;
   List<SharedContentItem>? _pendingSharedContent;
   bool _sharedContentNavigationScheduled = false;
@@ -58,6 +62,11 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (Platform.isWindows) {
+      _windowsNotifications = WindowsNotifications()
+        ..start(
+          onResume: _resumeWindowsRelay,
+          onCallAction: _handleWindowsCall,
+        );
       unawaited(WindowsWindowController.instance.refresh());
     }
     _sharedContentSubscription =
@@ -214,6 +223,74 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
     }
   }
 
+  Future<void> _resumeWindowsRelay(bool powerResume) async {
+    if (!mounted) return;
+    _syncWindowsCalls();
+    final peer = ref.read(localNicknameProvider);
+    if (peer == null || peer.isEmpty) return;
+    await ref.read(relayClientProvider).resumeWindowsRelay(
+      peer: peer,
+      powerResume: powerResume,
+    );
+  }
+
+  WindowsIncomingCall? _currentWindowsCall() {
+    if (!mounted || _windowsAccount == null || _windowsAccount!.isEmpty ||
+        _windowsAccount != ref.read(localNicknameProvider)) return null;
+    final direct = ref.read(callCoordinatorProvider);
+    return windowsIncomingCall(
+      session: direct.activeSession,
+      offer: direct.incomingOffer,
+      room: ref.read(groupCallCoordinatorProvider).activeRoom,
+    );
+  }
+
+  void _syncWindowsCalls() {
+    if (_windowsNotifications == null) return;
+    final current = _currentWindowsCall();
+    if (_pendingWindowsJoin != current) _pendingWindowsJoin = null;
+    _windowsNotifications!.sync(current);
+  }
+
+  Future<void> _handleWindowsCall(String action, WindowsIncomingCall call) async {
+    // Never accept a peer, chat or route from a desktop notification.
+    if (_currentWindowsCall() != call) return;
+    if (call.group) {
+      final groups = ref.read(groupCallCoordinatorProvider);
+      if (action == 'reject') {
+        await groups.declineInvitation();
+        return;
+      }
+      // Group screens use the usual PIN gate. Revalidate before joining.
+      if (!ref.read(isUnlockedProvider)) {
+        if (action == 'answer') _pendingWindowsJoin = call;
+        ref.read(appRouterProvider).go('/unlock');
+        return;
+      }
+      final chat = Uri.encodeComponent(groups.activeRoom!.chatId);
+      ref.read(appRouterProvider).go('/group/call/$chat?incoming=1');
+      if (action == 'answer') {
+        try {
+          await groups.acceptInvitation();
+        } catch (_) {
+          // The coordinator records media/permission failures and closes.
+        }
+      }
+      return;
+    }
+
+    final direct = ref.read(callCoordinatorProvider);
+    if (action == 'reject') {
+      await direct.rejectIncomingCall();
+    } else if (action == 'answer') {
+      await direct.answerIncomingCall();
+    } else if (action == 'show') {
+      final session = direct.activeSession!;
+      final chat = Uri.encodeComponent(session.localChatId);
+      ref.read(appRouterProvider).go('/call/${session.kind.name}/$chat?incoming=1');
+    }
+  }
+
   void _dispatchNativeCallAction(CallPlatformAction action) {
     final nickname = ref.read(localNicknameProvider);
     if (nickname == null || nickname.isEmpty) {
@@ -239,7 +316,8 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
   // The Answer tap can arrive before the signed offer. Only the coordinator
   // knows when it has accepted the action against that exact offer.
   void _showAnsweredCall(CallCoordinator coordinator, CallSession event) {
-    if (!Platform.isAndroid || event.state != CallState.answering) return;
+    if ((!Platform.isAndroid && !Platform.isWindows) ||
+        event.state != CallState.answering) return;
     final session = coordinator.activeSession;
     final offer = coordinator.incomingOffer;
     if (session == null || session.isTerminal || session.callId != event.callId ||
@@ -298,6 +376,7 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
 
     _callSessionSubscription = coordinator.sessionStream.listen((session) {
       if (!mounted) return;
+      _syncWindowsCalls();
       if (session != null) _showAnsweredCall(coordinator, session);
       if (session == null || session.state == CallState.ended ||
           session.state == CallState.failed) {
@@ -318,6 +397,8 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
   void _ensureGroupCallListener(GroupCallCoordinator coordinator) {
     if (_groupCallSubscription != null) return;
     _groupCallSubscription = coordinator.roomStream.listen((room) {
+      if (!mounted) return;
+      _syncWindowsCalls();
       if (room?.isIncoming == true) _scheduleGroupInvitationNavigation(room!);
     });
     final existing = coordinator.activeRoom;
@@ -391,6 +472,7 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _windowsNotifications?.dispose();
     _guardAccountTimer?.cancel();
     _callActionSubscription?.cancel();
     _callSessionSubscription?.cancel();
@@ -408,11 +490,21 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
     // Call services require a restored local nickname. Do not create the
     // coordinator during the initial build while the splash is loading it.
     final nickname = ref.watch(localNicknameProvider);
+    if (_windowsNotifications != null && _windowsAccount != nickname) {
+      _windowsAccount = nickname;
+      _pendingWindowsJoin = null;
+      _windowsNotifications!.sync(null);
+      _callSessionSubscription?.cancel();
+      _callSessionSubscription = null;
+      _groupCallSubscription?.cancel();
+      _groupCallSubscription = null;
+    }
     if (nickname != null && nickname.isNotEmpty) {
       final coordinator = ref.watch(callCoordinatorProvider);
       _ensureIncomingCallListener(coordinator);
       final groupCoordinator = ref.watch(groupCallCoordinatorProvider);
       _ensureGroupCallListener(groupCoordinator);
+      _syncWindowsCalls();
       _schedulePendingNativeAction();
     }
 
@@ -422,7 +514,13 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
           unawaited(_requestAndroidNotificationPermission());
         }
         WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
           _navigateToPendingIncomingCall();
+          final pendingJoin = _pendingWindowsJoin;
+          if (pendingJoin != null) {
+            _pendingWindowsJoin = null;
+            unawaited(_handleWindowsCall('answer', pendingJoin));
+          }
           final groupRoom = ref.read(groupCallCoordinatorProvider).activeRoom;
           if (groupRoom?.isIncoming == true) {
             _scheduleGroupInvitationNavigation(groupRoom!);

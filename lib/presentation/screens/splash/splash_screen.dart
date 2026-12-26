@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/theme/stellar_theme.dart';
+import '../../../core/windows/windows_window_controller.dart';
 import '../../state/app_providers.dart';
 import '../../state/app_lock_controller.dart';
 import '../../../domain/models/call_session.dart';
@@ -19,6 +21,7 @@ class SplashScreen extends ConsumerStatefulWidget {
 
 class _SplashScreenState extends ConsumerState<SplashScreen>
     with SingleTickerProviderStateMixin {
+  AppLifecycleListener? _waitForWindow;
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 700),
@@ -67,23 +70,21 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
         await lockController.isBiometricLockEnabled();
 
     if (biometricEnabled) {
-      final authenticated = await lockController.authenticate();
-
-      if (!mounted) return;
-
-      if (authenticated) {
-        context.go('/chats');
-        return;
+      if (Platform.isWindows && await WindowsWindowController.instance.isInTray()) {
+        if (!mounted) return;
+        // Login should start the relay silently. Defer Windows Hello until
+        // the user opens the private window, including on a second launch.
+        _waitForWindow = AppLifecycleListener(onResume: () {
+          _waitForWindow?.dispose();
+          _waitForWindow = null;
+          unawaited(_authenticate(hasPin));
+        });
+        if (await WindowsWindowController.instance.isInTray() ||
+            !mounted || _waitForWindow == null) return;
+        _waitForWindow?.dispose();
+        _waitForWindow = null;
       }
-
-      // Biometric was cancelled/failed. Preserve the existing PIN
-      // fallback instead of unlocking the app automatically.
-      if (hasPin) {
-        context.go('/unlock');
-      }
-      if (!hasPin) {
-        context.go('/onboarding/app-lock');
-      }
+      await _authenticate(hasPin);
       return;
     }
 
@@ -104,8 +105,26 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
     context.go('/onboarding/app-lock');
   }
 
+  Future<void> _authenticate(bool hasPin) async {
+    if (!mounted) return;
+    if (Platform.isWindows &&
+        ref.read(callCoordinatorProvider).incomingOffer != null) {
+      context.go(hasPin ? '/unlock' : '/onboarding/app-lock');
+      return;
+    }
+    final authenticated = await ref.read(appLockControllerProvider).authenticate();
+    if (!mounted) return;
+    if (authenticated) {
+      context.go('/chats');
+      return;
+    }
+    // A cancelled or failed prompt must not unlock the account.
+    context.go(hasPin ? '/unlock' : '/onboarding/app-lock');
+  }
+
   @override
   void dispose() {
+    _waitForWindow?.dispose();
     _controller.dispose();
     super.dispose();
   }

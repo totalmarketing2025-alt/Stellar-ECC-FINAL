@@ -12,6 +12,7 @@ import '../crypto/session_manager.dart';
 import '../network/directory_client.dart';
 import '../network/relay_client.dart';
 import '../storage/database.dart';
+import '../windows/windows_call_timing.dart';
 import 'call_media_state.dart';
 import 'call_signal_authenticator.dart';
 import 'call_signal_router.dart';
@@ -97,6 +98,7 @@ class GroupCallCoordinator {
   int _queuedSignals = 0;
   static const _maxQueuedSignals = 256;
   Timer? _invitationTimeout;
+  int? _incomingSentAt;
   Timer? _presenceTimer;
   bool _changingVideo = false;
   bool _ownsLocalMedia = true;
@@ -477,7 +479,8 @@ class GroupCallCoordinator {
     final directUpgradeAllowed = activePeer.isNotEmpty &&
         activePeer == room.inviter &&
         room.members.contains(activePeer);
-    if ((hasDirectCall() && !directUpgradeAllowed) || !membershipValid) {
+    if (incomingRingTimeout(_incomingSentAt) == Duration.zero ||
+        (hasDirectCall() && !directUpgradeAllowed) || !membershipValid) {
       await declineInvitation();
       return;
     }
@@ -670,6 +673,9 @@ class GroupCallCoordinator {
         return;
       }
 
+      final ringTime = incomingRingTimeout(sentAt);
+      if (ringTime == Duration.zero) return;
+      _incomingSentAt = sentAt;
       final room = GroupCallRoom(
         roomId: roomId,
         chatId: signal.session.chatId,
@@ -691,7 +697,7 @@ class GroupCallCoordinator {
       final generation = ++_generation;
       _emit();
       unawaited(_nativeInvitation('registerVerifiedInvitation', roomId));
-      _invitationTimeout = Timer(const Duration(seconds: 45), () {
+      _invitationTimeout = Timer(ringTime, () {
         if (_isCurrent(generation, roomId) &&
             _room?.phase == GroupCallPhase.ringing) {
           unawaited(declineInvitation());
@@ -1483,6 +1489,7 @@ class GroupCallCoordinator {
     _invitationTimeout = null;
     _presenceTimer?.cancel();
     _presenceTimer = null;
+    _incomingSentAt = null;
     _room = null;
     if (_directUpgradeRoomId == roomId) _directUpgradeRoomId = null;
     _finishingDirectUpgrade = false;
