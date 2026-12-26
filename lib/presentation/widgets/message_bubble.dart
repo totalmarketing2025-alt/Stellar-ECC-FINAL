@@ -138,10 +138,12 @@ Future<bool> _allowCachedMedia(BuildContext context, Uint8List bytes) async {
   try {
     await ReputationService.instance.checkAttachment(bytes);
     return context.mounted;
-  } on BlockedAttachment {
+  } catch (error) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(stellarText(context, 'Vulcan blocked this attachment'))),
+        SnackBar(content: Text(error is BlockedAttachment
+            ? stellarText(context, 'Vulcan blocked this attachment')
+            : stellarFriendlyError(context))),
       );
     }
     return false;
@@ -697,7 +699,7 @@ class _EphemeralAttachmentPreviewState
   Future<void> _open() async {
     final preview = widget;
     final blobId = preview.message.mediaBlobId;
-    if (_opening || _blocked || preview.isOutgoing || blobId == null) {
+    if (_opening || _blocked || _unavailable || preview.isOutgoing || blobId == null) {
       return;
     }
     setState(() => _opening = true);
@@ -712,16 +714,31 @@ class _EphemeralAttachmentPreviewState
       if (!mounted) return;
       final bytes = await preview.onLoadAttachment(blobId);
       if (!mounted || widget.message.mediaBlobId != blobId) return;
+      final message = widget.message;
+      var deadline = message.expiresAt;
+      if (message.attachmentViewMode == 'timed') {
+        final timedEnd = openedAt.add(Duration(seconds: message.attachmentViewSeconds));
+        if (timedEnd.isBefore(deadline)) deadline = timedEnd;
+      }
+      // A local check can finish after expiry, navigation or backgrounding.
+      if (!deadline.isAfter(DateTime.now())) {
+        setState(() => _unavailable = true);
+        return;
+      }
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if ((lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
         barrierColor: Colors.black,
         builder: (_) => _EphemeralAttachmentViewer(
           bytes: bytes,
-          mimeType: widget.message.mediaMimeType ?? '',
-          mode: widget.message.attachmentViewMode,
-          seconds: widget.message.attachmentViewSeconds,
-          openedAt: openedAt,
+          mimeType: message.mediaMimeType ?? '',
+          mode: message.attachmentViewMode,
+          deadline: deadline,
         ),
       );
     } on BlockedAttachment {
@@ -745,7 +762,14 @@ class _EphemeralAttachmentPreviewState
           if (mounted) setState(() => _unavailable = true);
         }
       }
-      if (mounted) setState(() => _opening = false);
+      if (mounted) {
+        setState(() {
+          _opening = false;
+          if (started && preview.message.attachmentViewMode == 'view_once') {
+            _unavailable = true;
+          }
+        });
+      }
     }
   }
 
@@ -765,7 +789,7 @@ class _EphemeralAttachmentPreviewState
                 ? stellarText(context, 'Tap to view once')
                 : '${stellarText(context, 'Tap to view')} · ${widget.message.attachmentViewSeconds}s';
     return InkWell(
-      onTap: (!widget.isOutgoing && !expired &&
+      onTap: (!widget.isOutgoing && !_unavailable && !expired &&
               !(mode == 'view_once' && opened))
           ? _open
           : null,
@@ -807,15 +831,13 @@ class _EphemeralAttachmentViewer extends StatefulWidget {
     required this.bytes,
     required this.mimeType,
     required this.mode,
-    required this.seconds,
-    required this.openedAt,
+    required this.deadline,
   });
 
   final Uint8List bytes;
   final String mimeType;
   final String mode;
-  final int seconds;
-  final DateTime openedAt;
+  final DateTime deadline;
 
   @override
   State<_EphemeralAttachmentViewer> createState() =>
@@ -824,44 +846,59 @@ class _EphemeralAttachmentViewer extends StatefulWidget {
 
 class _EphemeralAttachmentViewerState extends State<_EphemeralAttachmentViewer>
     with WidgetsBindingObserver {
-  Timer? _timer;
+  // Keep one video source while the countdown rebuilds every second.
+  late final Future<Uint8List> _videoBytes = Future.value(widget.bytes);
+  Timer? _expiry;
+  Timer? _ticker;
+  bool _closing = false;
   int _remaining = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.mode == 'timed') {
-      _updateRemaining();
-      _timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
-        _updateRemaining();
+    final left = widget.deadline.difference(DateTime.now());
+    _expiry = Timer(left, _close);
+    if (widget.mode == 'timed' && left > Duration.zero) {
+      _remaining = _secondsLeft(left);
+      _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) {
+        final remaining = _secondsLeft(widget.deadline.difference(DateTime.now()));
+        if (remaining <= 0) {
+          _close();
+        } else if (mounted && remaining != _remaining) {
+          setState(() => _remaining = remaining);
+        }
       });
     }
   }
 
-  void _updateRemaining() {
-    final deadline = widget.openedAt.add(Duration(seconds: widget.seconds));
-    final remaining = deadline.difference(DateTime.now()).inSeconds;
-    if (remaining <= 0) {
-      if (mounted) Navigator.of(context).pop();
-      return;
-    }
-    if (mounted && remaining != _remaining) {
-      setState(() => _remaining = remaining);
-    }
+  int _secondsLeft(Duration duration) =>
+      (duration.inMicroseconds / Duration.microsecondsPerSecond).ceil();
+
+  void _close() {
+    if (!mounted || _closing) return;
+    _expiry?.cancel();
+    _ticker?.cancel();
+    setState(() => _closing = true);
+    _popIfCurrent();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && mounted) {
+  void _popIfCurrent() {
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
       Navigator.of(context).pop();
     }
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _close();
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _timer?.cancel();
+    _expiry?.cancel();
+    _ticker?.cancel();
     if (!widget.mimeType.toLowerCase().startsWith('video/')) {
       PaintingBinding.instance.imageCache.evict(MemoryImage(widget.bytes));
     }
@@ -870,6 +907,13 @@ class _EphemeralAttachmentViewerState extends State<_EphemeralAttachmentViewer>
 
   @override
   Widget build(BuildContext context) {
+    if (_closing || !widget.deadline.isAfter(DateTime.now())) {
+      // An incoming call can sit above this route. Only dismiss our dialog.
+      if (ModalRoute.of(context)?.isCurrent == true) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _popIfCurrent());
+      }
+      return const SizedBox.shrink();
+    }
     final isVideo = widget.mimeType.toLowerCase().startsWith('video/');
     final extension = switch (widget.mimeType.toLowerCase()) {
       'video/quicktime' => 'mov',
@@ -884,7 +928,7 @@ class _EphemeralAttachmentViewerState extends State<_EphemeralAttachmentViewer>
               child: Center(
                 child: isVideo
                     ? _VideoAttachmentPlayer(
-                        bytesFuture: Future.value(widget.bytes),
+                        bytesFuture: _videoBytes,
                         extension: extension,
                       )
                     : InteractiveViewer(
@@ -915,7 +959,7 @@ class _EphemeralAttachmentViewerState extends State<_EphemeralAttachmentViewer>
               right: 8,
               child: IconButton(
                 tooltip: stellarText(context, 'Close'),
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: _close,
                 icon: const Icon(Icons.close, color: Colors.white),
               ),
             ),

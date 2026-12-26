@@ -74,7 +74,9 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _startReputationUpdates();
+    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      _startReputationUpdates();
+    }
     if (Platform.isWindows) {
       _windowsNotifications = WindowsNotifications()
         ..start(

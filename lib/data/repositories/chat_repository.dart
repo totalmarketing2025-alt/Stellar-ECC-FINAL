@@ -2775,10 +2775,11 @@ class ChatRepository {
       final viewMode = row['attachment_view_mode'] as String? ?? 'normal';
       if (blobId != null && viewMode == 'normal') {
         try {
+          final bytes = await loadAttachment(blobId);
           item['attachmentMimeType'] = row['media_mime_type'] as String?;
-          item['attachmentBytes'] = base64Encode(await loadAttachment(blobId));
-        } catch (error) {
-          print('GROUP_HISTORY_ATTACHMENT_OMITTED: messageId=${row['message_id']} error=$error');
+          item['attachmentBytes'] = base64Encode(bytes);
+        } catch (_) {
+          // Keep the message, without a dangling MIME type or sensitive logs.
         }
       }
       history.add(item);

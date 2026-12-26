@@ -688,12 +688,10 @@ class _BroadcastAnnouncementCardState
   Future<Uint8List?> _fetchAttachment() async {
     final nickname = ref.read(localNicknameProvider)?.trim();
     if (nickname == null || nickname.isEmpty) return null;
-    final bytes = await ref.read(moderationClientProvider).fetchBroadcastAttachment(
+    return ref.read(moderationClientProvider).fetchBroadcastAttachment(
           broadcastId: widget.broadcast.broadcastId,
           nickname: nickname,
         );
-    await ReputationService.instance.checkAttachment(bytes);
-    return bytes;
   }
 
   Future<void> _openAttachment() async {

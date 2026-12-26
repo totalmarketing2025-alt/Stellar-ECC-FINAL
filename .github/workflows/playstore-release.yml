@@ -1,180 +1,174 @@
 name: Play Store Android Release
 
+# The approved +56 merge can produce an APK artifact only. Subsequent
+# releases require an explicit main dispatch. No push can publish a release.
 on:
   push:
-    branches:
-      - main
-    paths:
-      - pubspec.yaml
+    branches: [main]
+    paths: [pubspec.yaml]
   workflow_dispatch:
+    inputs:
+      version:
+        description: Exact version in pubspec.yaml (including build code)
+        required: true
+        type: string
+      publish:
+        description: Also publish the signed APK to a NEW GitHub Release
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: stellar-android-release
+  cancel-in-progress: false
 
 jobs:
   release:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+       github.event.before == 'cf1ba6c4f81bf93c36c9b8b2621a45dbbd0570a3' &&
+       startsWith(github.event.head_commit.message, '[android-only] [sign-0.1.16+56] ')))
     runs-on: ubuntu-latest
+    env:
+      EXPECTED_CERT: 0149d51958c64c81acd1cf35e4ef62f17fbf9bfabb98cf90d3dd45d369c1a665
+      VERSION: ${{ github.event_name == 'push' && '0.1.16+56' || inputs.version }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check release identity before accessing signing credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]*$ ]]
+          test "$VERSION" = "$(sed -n 's/^version: //p' pubspec.yaml)"
+          test "${VERSION##*+}" -gt 55
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.27.4'
           channel: stable
           cache: true
-
-      - name: Prepare release signing key
+      - name: Test the exact checkout without signing credentials
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter gen-l10n
+          flutter analyze --no-pub --no-fatal-infos
+          flutter test --no-pub
+          flutter build appbundle --debug --no-pub
+          python3 android/verify_play_bundle.py build/app/outputs/bundle/debug/app-debug.aab
+          (cd android && ./gradlew :app:testDebugUnitTest -PstellarPlay=true --no-daemon)
+          (cd android && ./gradlew :app:testDebugUnitTest --no-daemon)
+      - name: Build with the existing upload key
         env:
           KEYSTORE_BASE64: ${{ secrets.STELLAR_RELEASE_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STELLAR_RELEASE_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.STELLAR_RELEASE_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.STELLAR_RELEASE_KEY_PASSWORD }}
+          STELLAR_RELEASE_STORE_PASSWORD: ${{ secrets.STELLAR_RELEASE_STORE_PASSWORD }}
+          STELLAR_RELEASE_KEY_ALIAS: ${{ secrets.STELLAR_RELEASE_KEY_ALIAS }}
+          STELLAR_RELEASE_KEY_PASSWORD: ${{ secrets.STELLAR_RELEASE_KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
-          missing=0
-          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            if [[ -z "${!name}" ]]; then
-              echo "A required Play Store signing secret is empty."
-              missing=1
+          for var in KEYSTORE_BASE64 STELLAR_RELEASE_STORE_PASSWORD STELLAR_RELEASE_KEY_ALIAS STELLAR_RELEASE_KEY_PASSWORD; do
+            if [[ -z "${!var}" ]]; then
+              echo "::error::Required Android signing configuration is missing."
+              exit 1
             fi
           done
-          if [[ "$missing" -ne 0 ]]; then
-            echo "Configure the Play Store signing secrets before running this workflow."
-            exit 1
+          umask 077
+          export STELLAR_RELEASE_STORE_FILE
+          STELLAR_RELEASE_STORE_FILE="$(mktemp "$RUNNER_TEMP/stellar-XXXXXX.jks")"
+          trap 'rm -f "$STELLAR_RELEASE_STORE_FILE"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$STELLAR_RELEASE_STORE_FILE"
+          unset KEYSTORE_BASE64
+          key_cert="$(keytool -exportcert -storetype JKS -keystore "$STELLAR_RELEASE_STORE_FILE" \
+            -storepass:env STELLAR_RELEASE_STORE_PASSWORD -alias "$STELLAR_RELEASE_KEY_ALIAS" | sha256sum | cut -d' ' -f1)"
+          test "$key_cert" = "$EXPECTED_CERT"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            flutter build appbundle --release --no-pub
           fi
-
-          key_path="$RUNNER_TEMP/stellar-release-upload.jks"
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key_path"
-          chmod 600 "$key_path"
-          if [[ ! -s "$key_path" ]]; then
-            echo "The release signing keystore decoded to an empty file."
-            exit 1
-          fi
-
-          {
-            echo "STELLAR_RELEASE_STORE_FILE=$key_path"
-            echo "STELLAR_RELEASE_STORE_PASSWORD=$STORE_PASSWORD"
-            echo "STELLAR_RELEASE_KEY_ALIAS=$KEY_ALIAS"
-            echo "STELLAR_RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
-          } >> "$GITHUB_ENV"
-
-      - name: Verify release signing key
+          flutter build apk --release --no-pub
+          (cd android && ./gradlew :app:testReleaseUnitTest --no-daemon)
+      - name: Validate package, version, permissions, native alignment and signer
         shell: bash
         run: |
           set -euo pipefail
-          key_file="$RUNNER_TEMP/stellar-upload-key-check.csr"
-
-          if ! listing="$(keytool -list -v \
-            -storetype JKS \
-            -keystore "$STELLAR_RELEASE_STORE_FILE" \
-            -storepass "$STELLAR_RELEASE_STORE_PASSWORD" \
-            -alias "$STELLAR_RELEASE_KEY_ALIAS" 2>&1)"; then
-            printf '%s\n' "$listing"
-            exit 1
+          export LC_ALL=C
+          aab=build/app/outputs/bundle/release/app-release.aab
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          tools="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$tools"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python3 android/verify_play_bundle.py "$aab"
+            jarsigner -verify -certs "$aab"
+            aab_cert="$(keytool -J-Duser.language=en -printcert -jarfile "$aab" | awk '/SHA256:/{print $2}' | tr -d ':' | tr 'A-F' 'a-f')"
+            test "$aab_cert" = "$EXPECTED_CERT"
+            (cd "$(dirname "$aab")" && sha256sum app-release.aab > app-release.aab.sha256)
           fi
-
-          fingerprint="$(printf '%s\n' "$listing" | awk '/SHA1:/{print $2; exit}')"
-          expected_fingerprint="28:9C:61:78:B6:1B:D4:A2:1E:5A:AA:7F:42:23:0B:23:C2:0D:67:B9"
-          echo "Decoded upload key SHA1: ${fingerprint:-not found}"
-          if [[ "$fingerprint" != "$expected_fingerprint" ]]; then
-            echo "::error::The decoded keystore is not the clean Play Store upload key whose SHA1 fingerprint was verified locally."
-            exit 1
-          fi
-
-          if ! certreq_output="$(keytool -certreq \
-            -storetype JKS \
-            -keystore "$STELLAR_RELEASE_STORE_FILE" \
-            -storepass "$STELLAR_RELEASE_STORE_PASSWORD" \
-            -alias "$STELLAR_RELEASE_KEY_ALIAS" \
-            -keypass "$STELLAR_RELEASE_KEY_PASSWORD" \
-            -file "$key_file" 2>&1)"; then
-            printf '%s\n' "$certreq_output"
-            echo "::error::keytool could not create a certificate request from the decoded upload key."
-            rm -f "$key_file"
-            exit 1
-          fi
-          rm -f "$key_file"
-          echo "The expected clean JKS upload key and private key password are valid."
-
-      - name: Get packages
-        run: flutter pub get
-
-      - name: Run Flutter tests
-        run: flutter test
-
-      - name: Build Play Store app bundle
-        run: flutter build appbundle --release
-
-      - name: Verify Play permissions and 64-bit ELF alignment
-        run: python3 android/verify_play_bundle.py build/app/outputs/bundle/release/app-release.aab
-
-      - name: Run Android release unit tests
-        run: cd android && ./gradlew :app:testReleaseUnitTest --no-daemon
-
-      - name: Build signed release APK
-        run: flutter build apk --release
-
-      - name: Verify signatures
-        shell: bash
-        run: |
-          set -euo pipefail
-          jarsigner -verify -certs build/app/outputs/bundle/release/app-release.aab
-          apk_signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          test -n "$apk_signer"
-          "$apk_signer" verify --verbose build/app/outputs/flutter-apk/app-release.apk
-
-      - name: Publish signed APK to GitHub Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(sed -n 's/^version: //p' pubspec.yaml)"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]]; then
-            echo "::error::pubspec.yaml has an invalid release version."
-            exit 1
-          fi
-          tag="v${version}"
-          apk="build/app/outputs/flutter-apk/app-release.apk"
-          test -s "$apk"
-          release_title="Stellar ECC $version — Android & Windows"
-          release_notes="Signed Android release for Stellar ECC $version. Includes user blocking, message and Story reporting, improved call recovery and updated Android permissions."
-          if [[ "$version" == "0.1.13+53" || "$version" == "0.1.12+52" ]]; then release_notes="Stellar ECC $version — Android APK and Windows installer."; fi
-
-          if [[ "$version" == "0.1.14+54" || "$version" == "0.1.15+55" ]]; then
-            release_title="Stellar ECC $version — Android"
-            release_notes="Stellar ECC $version — Android APK."
-          fi
-          if gh release view "$tag" --json tagName >/dev/null 2>&1; then
-            gh release upload "$tag" "$apk#Stellar ECC $version APK" --clobber
-          else
-            if ! gh release create "$tag" "$apk#Stellar ECC $version APK" \
-              --title "$release_title" \
-              --notes "$release_notes" \
-              --target "$GITHUB_SHA"; then
-              # Windows and Android builds can create the same release concurrently.
-              gh release view "$tag" --json tagName >/dev/null
-              gh release upload "$tag" "$apk#Stellar ECC $version APK" --clobber
-            fi
-          fi
-
-          gh release edit "$tag" --title "$release_title" --notes "$release_notes"
-
-      - name: Upload signed Play Store release
+          report="$("$tools" verify --verbose --print-certs "$apk")"
+          apk_cert="$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/{print $NF}' <<< "$report")"
+          test "$apk_cert" = "$EXPECTED_CERT"
+          package="$("$(dirname "$tools")/aapt2" dump badging "$apk" | sed -n '1p')"
+          [[ "$package" == "package: name='ecc.stellar.app' versionCode='${VERSION##*+}' versionName='${VERSION%+*}' "* ]]
+          (cd "$(dirname "$apk")" && sha256sum app-release.apk > app-release.apk.sha256)
+          echo "Verified $VERSION at $GITHUB_SHA with certificate $apk_cert"
+          cat "$apk.sha256"
+      - name: Archive verified APK
         uses: actions/upload-artifact@v4
         with:
           name: stellar-playstore-release
           if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/flutter-apk/app-release.apk.sha256
+      - name: Archive Play bundle only on request
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stellar-play-bundle
+          if-no-files-found: error
           path: |
             build/app/outputs/bundle/release/app-release.aab
-            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/bundle/release/app-release.aab.sha256
             build/app/outputs/mapping/release/mapping.txt
+
+  publish:
+    needs: release
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: stellar-playstore-release
+          path: verified
+      - name: Publish APK only, without replacing existing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find verified -type f -name app-release.apk)
+          test "${#apks[@]}" -eq 1
+          cd "$(dirname "${apks[0]}")"
+          sha256sum -c app-release.apk.sha256
+          tags="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" --jq '.[].ref')"
+          if grep -Fqx "refs/tags/v$VERSION" <<< "$tags"; then
+            echo "::error::Tag already exists. Never replace a distributed build."
+            exit 1
+          fi
+          gh release create "v$VERSION" app-release.apk app-release.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Stellar ECC $VERSION — Android" \
+            --notes "Signed Android APK for Stellar ECC $VERSION. Optional on-device domain and attachment checks with Vulcan and I-WORKS Cyber Lab."

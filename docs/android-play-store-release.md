@@ -1,54 +1,19 @@
-# Stellar Android Play Store release
+# Stellar Android release procedure
 
-Google Play release packages are built by the manually triggered
-`Play Store Android Release` workflow. It produces a signed Android App Bundle
-(`.aab`) for Play Console and a signed APK for direct installation. The release
-keystore is never committed to the repository or uploaded as a build artifact.
+The direct-install candidate is `ecc.stellar.app` version `0.1.16+56`, min SDK 26, target SDK 36. The source of truth is `pubspec.yaml`. The +55 reference APK and acceptance checks are recorded in the [integration audit](stellar-vulcan-audit-0.1.16.md).
 
-## Signing key
+## Approved Android candidate
 
-Use the existing upload keystore if Stellar already has a Play Console listing.
-For a first Play Store release, create and securely back up a new upload
-keystore. Losing the upload key can block future updates unless the upload key
-is reset in Play Console. Never commit the keystore or put its passwords in
-source files.
+- Only the reviewed push to main changing pubspec.yaml from the exact pre-merge base with the explicit +56 signing marker can start the automated signing job. Use the latest green PR head and recheck the base. Any change of base requires a new review.
+- That path signs the direct APK only. The workflow runs tests again, checks Play debug permissions and native libraries, runs Android policy tests, verifies the upload certificate, builds the release and checks its APK signature, application ID, version and digest.
+- Download the **stellar-playstore-release** artifact from this exact run of **Play Store Android Release**. It contains app-release.apk and app-release.apk.sha256 for seven days. Actions artifacts can be downloaded by users with access to the run. Never include secrets, test identities or the keystore.
+- Verify the hash using `sha256sum -c app-release.apk.sha256` and verify the embedded certificate using `apksigner verify --verbose --print-certs app-release.apk`. Compare it with the public certificate in the audit. Verify metadata with `aapt2 dump badging app-release.apk`. Keep the main SHA, run URL, APK SHA-256, version and result together.
+- Test a clean install and a signed upgrade from +55 on disposable profiles before public distribution. Do not uninstall an existing user installation to work around a failed upgrade.
 
-Create a JKS upload key on a trusted computer:
+## Subsequent releases
 
-```sh
-keytool -genkeypair -v \
-  -keystore stellar-upload-keystore.jks \
-  -storetype JKS \
-  -alias stellar_ecc \
-  -keyalg RSA \
-  -keysize 2048 \
-  -validity 10000
-```
+Use **Actions → Play Store Android Release → Run workflow** on main with the exact version including its build number. Keep **publish** off for testing. Manual dispatch additionally builds the Play AAB, checks the bundle and archives it separately under **stellar-play-bundle**. Explicit publication creates a new GitHub release for the APK and checksum. It must never overwrite a version already distributed. There is no Play Console submission or website update in this workflow.
 
-Add these repository secrets under **Settings → Secrets and variables →
-Actions**:
+Use the existing four GitHub Actions secrets STELLAR_RELEASE_KEYSTORE_BASE64, STELLAR_RELEASE_STORE_PASSWORD, STELLAR_RELEASE_KEY_ALIAS and STELLAR_RELEASE_KEY_PASSWORD. Never put values in a PR, console log or chat. Stop on any signing mismatch. Do not generate a new production key. The reference certificate here belongs to the direct APK. Confirm the Play app signing certificate separately in Play Console for Play-installed updates.
 
-| Secret | Value |
-| --- | --- |
-| `STELLAR_RELEASE_KEYSTORE_BASE64` | Base64-encoded JKS keystore file |
-| `STELLAR_RELEASE_STORE_PASSWORD` | Keystore password |
-| `STELLAR_RELEASE_KEY_ALIAS` | `stellar_ecc` (or the existing key alias) |
-| `STELLAR_RELEASE_KEY_PASSWORD` | Private-key password |
-
-Encode the file as one line on Linux/macOS with:
-
-```sh
-base64 -w 0 stellar-upload-keystore.jks
-```
-
-On macOS, use `base64 < stellar-upload-keystore.jks | tr -d '\n'` instead.
-
-Then open **Actions → Play Store Android Release → Run workflow**. The run
-checks tests, builds the signed `.aab` and `.apk`, verifies both signatures,
-and publishes them as the `stellar-playstore-release` workflow artifact.
-
-The current Android package id is `ecc.stellar.app`, target API is 36, and
-the app version is `0.1.6+39` (version code `39`, from `pubspec.yaml`). Increase
-the version code before each subsequent Play Store submission. The first
-release should enroll in Play App Signing and use this keystore as the upload
-key.
+If a candidate fails, withhold distribution and keep the last published build. Fix forward using a higher version code for devices already upgraded. Never replace the existing APK under the same public tag.

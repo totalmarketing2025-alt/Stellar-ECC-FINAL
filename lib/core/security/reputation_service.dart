@@ -45,10 +45,11 @@ class ReputationService extends ChangeNotifier {
   bool _refreshing = false;
   bool _changing = false;
   bool _initialized = false;
+  bool _resetting = false;
   bool get enabled => _enabled;
   bool get refreshing => _refreshing;
   bool get ready => _initialized && _cache != null;
-  bool get changing => _changing;
+  bool get changing => _changing || _resetting;
   bool failed(ReputationFeed feed) => _failed.contains(feed);
   bool expired(ReputationFeed feed) =>
       _snapshots.containsKey(feed) && active(feed) == null;
@@ -105,7 +106,7 @@ class ReputationService extends ChangeNotifier {
   }
 
   Future<void> setEnabled(bool value) async {
-    if (!ready || _changing || _enabled == value) return;
+    if (!ready || changing || _enabled == value) return;
     final generation = _generation;
     _changing = true;
     notifyListeners();
@@ -129,6 +130,20 @@ class ReputationService extends ChangeNotifier {
       notifyListeners();
     }
     if (_enabled) await refresh();
+  }
+
+  // A reset must also remove consent on disk, even if initialization failed.
+  Future<void> clearForIdentityReset() async {
+    _resetting = true;
+    stop();
+    try {
+      final cache =
+          _cache ?? Directory('${(await _support()).path}/reputation-v1');
+      if (await cache.exists()) await cache.delete(recursive: true);
+    } finally {
+      _resetting = false;
+      notifyListeners();
+    }
   }
 
   void stop() {

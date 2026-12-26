@@ -9,7 +9,7 @@ Run from the repository root with the Flutter version used by CI (Flutter 3.27.4
 ```sh
 flutter pub get
 flutter gen-l10n
-flutter analyze
+flutter analyze --no-fatal-infos
 flutter test
 flutter build apk --debug
 ```
@@ -30,6 +30,12 @@ The debug APK is written to `build/app/outputs/flutter-apk/app-debug.apk`. This 
 - [Group call validation](.github/workflows/group-call-validation.yml) runs localization generation, Flutter analysis/tests, Android debug compilation and a native group-call wake test on pull requests to `main`, pushes to `main`, and the group-call feature branch.
 
 Recent successful runs validate only the commit and checks shown in GitHub Actions. CI does not confirm live calling, push delivery, release signing, or production Worker configuration.
+
+## Optional security checks and external services
+
+Run `flutter test test/security` offline. This covers signed-list parsing, local decisions, network limits, opt-in and reset, broadcast attachments and expiring media. The public-list check `dart tool/check_reputation_publisher.dart` is separate and downloads only the two fixed public feeds.
+
+The default Flutter suite skips the live Alice/Bob test. It registers disposable identities on the production Directory and connects to the production Relay. Leave STELLAR_LIVE_RELAY_TEST unset in routine CI. A live run requires separate approval for those writes. Local Signal, Directory and Relay unit tests still run without production accounts.
 
 ## Live service configuration
 
@@ -58,6 +64,6 @@ Record Android version, device model, system language, network type, Worker depl
 
 - Android compilation and targeting use API level 36. This meets Google Play's current Android 16 submission target, but it does not replace Play Console validation or real-device testing of Android 16 behavior.
 
-- Release builds require a production keystore configured through the `STELLAR_RELEASE_STORE_FILE`, `STELLAR_RELEASE_STORE_PASSWORD`, `STELLAR_RELEASE_KEY_ALIAS` and `STELLAR_RELEASE_KEY_PASSWORD` environment variables. CI builds and uploads a clearly labeled debug APK only.
+- Release builds require a production keystore configured through the `STELLAR_RELEASE_STORE_FILE`, `STELLAR_RELEASE_STORE_PASSWORD`, `STELLAR_RELEASE_KEY_ALIAS` and `STELLAR_RELEASE_KEY_PASSWORD` environment variables. See the [Android release procedure](docs/android-play-store-release.md) for the gated signing job. Debug APKs from other jobs are for testing only.
 - This repository does not currently contain `ios/Runner.xcodeproj/project.pbxproj`. An iOS build is therefore not validated by the current project.
 - Group calls use a small peer-to-peer mesh capped at four participants. Do not infer four-device performance or production reliability from unit tests and successful compilation alone.

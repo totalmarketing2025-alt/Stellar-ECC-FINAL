@@ -318,8 +318,8 @@ class WantedModeController {
       await db.clearAllLocalData();
 
       final support = await getApplicationSupportDirectory();
-      ReputationService.instance.stop();
-      for (final name in <String>['media', 'profile_photos', 'reputation-v1']) {
+      await ReputationService.instance.clearForIdentityReset();
+      for (final name in <String>['media', 'profile_photos']) {
         final directory = Directory('${support.path}/$name');
         if (await directory.exists()) {
           await directory.delete(recursive: true);

@@ -5,6 +5,8 @@ on:
     branches:
       - main
       - block6-android-incoming-call
+    paths:
+      - 'backend/cloudflare-directory/**'
   pull_request:
     branches:
       - main

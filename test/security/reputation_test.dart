@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stellar_ecc/core/security/reputation_feed.dart';
+import 'package:stellar_ecc/core/moderation/moderation_client.dart';
 import 'package:stellar_ecc/core/security/reputation_service.dart';
 
 const vulcan = ReputationFeed.vulcan;
@@ -49,6 +50,53 @@ class LocalIndex extends ReputationService {
 }
 
 void main() {
+  test('broadcast inbox and announcement share the same byte guard', () async {
+    final checks = LocalIndex(primary: baseline('sha256\t$hash'));
+    Stream<List<int>> chunks() =>
+        Stream.fromIterable([content.sublist(0, 2), content.sublist(2)]);
+    await expectLater(
+        ModerationClient.readBroadcastAttachment(chunks(), checks),
+        throwsA(isA<BlockedAttachment>()));
+    checks.primary = null;
+    expect(await ModerationClient.readBroadcastAttachment(chunks(), checks),
+        orderedEquals(content));
+    await expectLater(
+        ModerationClient.readBroadcastAttachment(
+            Stream.fromIterable([
+              Uint8List(8 * 1024 * 1024),
+              [0]
+            ]),
+            checks),
+        throwsFormatException);
+  });
+
+  test('identity reset clears both signed cache and opt-in across restart',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('stellar-account-reset-');
+    addTearDown(() => dir.delete(recursive: true));
+    var calls = 0;
+    ReputationService create() => ReputationService(
+          supportDirectory: () async => dir,
+          clock: () => now,
+          download: (feed) async {
+            calls++;
+            return signed;
+          },
+        );
+    final original = create();
+    await original.initialize();
+    await original.setEnabled(true);
+    expect(original.active(lab), isNotNull);
+    await original.clearForIdentityReset();
+    expect(original.enabled, isFalse);
+    expect(dir.listSync(), isEmpty);
+    final next = create();
+    await next.initialize();
+    await next.refresh(scheduled: true);
+    expect(next.enabled, isFalse);
+    expect(calls, 2);
+  });
+
   test('both distribution URLs are fixed HTTPS resources without queries', () {
     expect(ReputationFeed.values.map((feed) => feed.endpoint.toString()), [
       'https://vulcan-reputation.totalmarketing2025.workers.dev/v1/reputation.json',

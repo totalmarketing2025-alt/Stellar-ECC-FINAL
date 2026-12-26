@@ -14,6 +14,7 @@ production configuration and complete the Play Console forms before release.
 | Stories | Story media in R2, expiry, owner, audience, wrapped keys and reactions in the moderation Durable Object | Confirm exact collected/shared categories and deletion/expiry configuration. |
 | Push notifications | Firebase Cloud Messaging token is registered against the account; push payload is a wake-up event | Confirm the Firebase project configuration and provider declarations; include the token/device identifier as required by the current form. |
 | Calls and networking | Relay signaling and call setup use account identifiers and network services | Inspect production TURN/WebRTC configuration and provider logs before answering location, diagnostics, or device identifiers. |
+| Optional local checks | After opt-in the device requests two fixed signed lists from the Vulcan Worker. Domain and file hash comparisons run locally. | Review network metadata, hosting logs and retention with the operator. No message, clicked URL, conversation ID or file hash is submitted to the list service. |
 | Security and moderation | Guard cases/audit data and reports may remain for safety review | Confirm retention, access, lawful basis, and the exact duration used in production. |
 
 Before submitting Data safety, verify the release APK/AAB’s complete SDK list,
@@ -21,6 +22,12 @@ Firebase configuration, Android permissions, Cloudflare logging settings, TURN
 provider, R2 lifecycle, and production TTLs. The repository alone cannot confirm
 all provider-side collection or retention. Do not select “no data collected” or
 “no data shared” solely because message contents are encrypted.
+
+## Privacy notice for review before distribution
+
+You can turn on local checks in Security Center. Stellar periodically downloads signed lists from Vulcan and I-WORKS Cyber Intelligence Lab while the app is in use. The service can observe network information such as your IP address and request time. Comparisons use the lists stored on your device. Turning checks off stops new list requests. Public lists may remain cached until you reset the identity or clear app data. Opening a link contacts the destination through your browser. Reporting content to moderators is a separate action.
+
+Confirm this notice in the published policy and review the actual hosting configuration before public distribution.
 
 ## Deletion answers to prepare
 
