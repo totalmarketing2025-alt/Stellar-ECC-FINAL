@@ -1,0 +1,172 @@
+name: Publish Windows test build for PR 76
+on:
+  push:
+    branches: [release/windows-test-76]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.repository == 'totalmarketing2025-alt/Stellar-ECC-FINAL'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      SOURCE: 'cf1ba6c4f81bf93c36c9b8b2621a45dbbd0570a3'
+      BUILD: '51950913718'
+      TAG: 'windows-test-0.1.15-55-pr76'
+      EXE: 'StellarECCSetup-0.1.15-x64.exe'
+    steps:
+      - name: Validate tested main commit, installer archive and binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$BUILD" > run.json
+          jq -e --arg sha "$SOURCE" '.event=="push" and .head_branch=="main" and .head_sha==$sha and .path==".github/workflows/windows-build.yml" and .conclusion=="success"' run.json
+          gh api "$repo/commits/$SOURCE" | jq -e '.parents[1].sha == "355bd0e328d1fff65cbcdb67e4a74df86aeb77cd"'
+          gh api "$repo/actions/runs/$BUILD/artifacts" | jq -e --arg sha "$SOURCE" '[.artifacts[] | select(.name=="stellar-ecc-windows-x64-installer" and .workflow_run.head_sha==$sha and (.expired|not))] | select(length==1) | .[0]' > artifact.json
+          id=$(jq -er '.id' artifact.json)
+          digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$")) | split(":")[1]' artifact.json)
+          gh api "$repo/actions/artifacts/$id/zip" > build.zip
+          echo "$digest  build.zip" | sha256sum --check
+          test "$(unzip -Z1 build.zip)" = "$EXE"
+          unzip -p build.zip "$EXE" > "$EXE"
+          file "$EXE" | grep -E 'PE32.*Windows'
+          test "$(stat -c%s "$EXE")" -gt 10000000
+          sha256sum "$EXE" | tee "$EXE.sha256"
+      - name: Publish a separate, explicitly unsigned prerelease without replacing any assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
+            gh release view "$TAG" --json isPrerelease,isDraft | jq -e '.isPrerelease and (.isDraft|not)'
+          else
+            gh release create "$TAG" "$EXE" "$EXE.sha256" --target "$SOURCE" --prerelease --latest=false \
+              --title "Stellar ECC 0.1.15+55 · Windows x64 test" \
+              --notes "For testing only. This Windows installer is unsigned. Microsoft Defender SmartScreen may show a warning or identify the publisher as unknown. The SHA-256 checksum is provided with the installer."
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+      - name: Verify public download without credentials
+        run: |
+          set -euo pipefail
+          mkdir public
+          cd public
+          for asset in "$EXE" "$EXE.sha256"; do
+            curl --fail --silent --show-error --location --proto '=https' --retry 5 --retry-all-errors --max-time 70 -o "$asset" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$asset"
+            cmp "../$asset" "$asset"
+          done
+          sha256sum --check "../$EXE.sha256"
+
+  check-public-site:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions: {}
+    steps:
+      - name: Check Cloudflare Pages downloads and SmartScreen notices
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from time import sleep
+          from pathlib import Path
+          from urllib.request import urlopen, Request
+          base = "https://www.stellarecc.com"
+          installer = "https://github.com/totalmarketing2025-alt/Stellar-ECC-FINAL/releases/download/windows-test-0.1.15-55-pr76/StellarECCSetup-0.1.15-x64.exe"
+          android = "https://github.com/totalmarketing2025-alt/Stellar-ECC-FINAL/releases/download/v0.1.15%2B55/app-release.apk"
+          def verify(url):
+              with urlopen(Request(url,headers={"Cache-Control":"no-cache"}), timeout=15) as response:
+                  html = response.read().decode("utf-8")
+                  assert response.status == 200 and response.url.startswith("https://")
+                  assert 'href="'+installer+'"' in html and 'href="'+installer+'.sha256"' in html
+                  assert "SmartScreen" in html and 'aria-describedby="windows-test-note"' in html
+                  assert "StellarECCSetup-0.1.13-x64.exe" not in html
+                  if url.endswith("/"):
+                      assert android in html and "script-android-callfix-01848.js?v=win76" in html
+                  if url.startswith(base):
+                      name = url[len(base):]
+                      relpath = name[1:]+("index.html" if name.endswith("/") else ".html")
+                      path=Path(relpath)
+                      path.parent.mkdir(parents=True, exist_ok=True)
+                      path.write_text(html)
+              return url
+          for attempt in range(35):
+              try:
+                  verify(base+"/")
+                  urls=[base+prefix+end for prefix in ("/","/mk/","/sq/","/ru/","/it/","/fr/") for end in ("","download")]
+                  urls.append("https://stellarecc.com/")
+                  with ThreadPoolExecutor(4) as runner:
+                      for page in runner.map(verify,urls): print("Verified",page)
+                  with urlopen(base+"/script-android-callfix-01848.js?v=win76",timeout=12) as r:
+                      translations = r.read().decode("utf-8")
+                      assert translations.count("Microsoft Defender SmartScreen") >= 6
+                      Path("script-android-callfix-01848.js").write_text(translations)
+                  for static in ["discovery.css?v=win76","styles.css","android-showcase.css?v=1","android-showcase.js?v=1"]:
+                      with urlopen(base+"/"+static,timeout=15) as r:
+                          Path(static.split("?")[0]).write_bytes(r.read())
+                  print("All localized Windows download pages and live script are current")
+                  break
+              except Exception as exc:
+                  print("Waiting for site deployment", attempt, str(exc)[:120], flush=True)
+                  if attempt == 34: raise
+                  sleep(15)
+          PY
+      - name: Check live language variants at 360 and 1366 pixels with Chrome
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/desktop-web-check"
+          source "$RUNNER_TEMP/desktop-web-check/bin/activate"
+          pip install --quiet playwright==1.56.0
+          python3 - <<'PY'
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+          from urllib.parse import urlsplit
+          import json
+          target = 'https://github.com/totalmarketing2025-alt/Stellar-ECC-FINAL/releases/download/windows-test-0.1.15-55-pr76/StellarECCSetup-0.1.15-x64.exe'
+          android = 'https://github.com/totalmarketing2025-alt/Stellar-ECC-FINAL/releases/download/v0.1.15%2B55/app-release.apk'
+          langs = {"en":["Download Windows test build","Test build","This installer is unsigned. Microsoft Defender SmartScreen may show a warning."],"mk":["Преземи тест-верзија за Windows","Тест-верзија","Инсталаторот нема дигитален потпис. Microsoft Defender SmartScreen може да прикаже предупредување."],"sq":["Shkarko versionin testues për Windows","Version testues","Instaluesi nuk ka nënshkrim digjital. Microsoft Defender SmartScreen mund të shfaqë një paralajmërim."],"ru":["Скачать тестовую версию для Windows","Тестовая версия","Установщик без цифровой подписи. Microsoft Defender SmartScreen может показать предупреждение."],"fr":["Télécharger la version de test Windows","Version de test","Ce programme d’installation n’est pas signé. Microsoft Defender SmartScreen peut afficher un avertissement."],"it":["Scarica la versione di prova per Windows","Versione di prova","Il programma di installazione non ha una firma digitale. Microsoft Defender SmartScreen potrebbe mostrare un avviso."]}
+          def handle(route):
+              parsed=urlsplit(route.request.url)
+              if parsed.netloc!='local.test': return route.abort()
+              path=parsed.path.strip('/')
+              if not path or parsed.path.endswith('/'): path=(path+'/' if path else '')+'index.html'
+              elif path.endswith('download'): path+='.html'
+              file=Path(path)
+              if file.is_file(): route.fulfill(path=file)
+              else: route.abort()
+          with sync_playwright() as w:
+              b=w.chromium.launch(channel='chrome')
+              page=b.new_page()
+              errors=[]
+              page.on('pageerror',lambda error:errors.append(str(error)))
+              page.route("**/*",handle)
+              for width in [360,1366]:
+                  page.set_viewport_size({'width':width,'height':850})
+                  for lan,(button,test,notice) in langs.items():
+                      for sub in ['#download','download']:
+                          base='https://local.test/'+('' if lan=='en' else lan+'/')
+                          page.goto(base+sub)
+                          assert page.locator('html').get_attribute('lang')==lan
+                          a=page.locator('[href="'+target+'"]')
+                          note=page.locator('#windows-test-note')
+                          assert a.count()==1 and a.is_visible() and button in a.inner_text(),(lan,sub,a.all_inner_texts())
+                          assert a.get_attribute('aria-describedby')=='windows-test-note'
+                          assert note.is_visible() and notice in note.text_content(),(lan,sub,note.inner_text())
+                          assert page.locator('[href="'+target+'.sha256"]').is_visible()
+                          if sub=='#download':
+                              assert page.locator('[href="'+android+'"]').count()==1
+                              assert page.locator('#download').is_visible()
+                          for item in [a,note]:
+                              box=item.bounding_box()
+                              assert box['x']>=-1 and box['x']+box['width']<=width+1,(width,lan,sub,box)
+                          for txt in page.locator('script[type="application/ld+json"]').all_text_contents():json.loads(txt)
+                          print('PASS',width,lan,sub)
+              print('JS errors',errors)
+              assert not errors
+              b.close()
+          PY
