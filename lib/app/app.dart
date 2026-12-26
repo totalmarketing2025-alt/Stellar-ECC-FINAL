@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 
 import '../core/theme/stellar_theme.dart';
+import '../core/security/reputation_service.dart';
 import '../l10n/app_localizations.dart';
 import 'router.dart';
 import '../presentation/state/relay_listener.dart';
@@ -35,6 +36,18 @@ class StellarEccApp extends ConsumerStatefulWidget {
 
 class _StellarEccAppState extends ConsumerState<StellarEccApp>
     with WidgetsBindingObserver {
+  Timer? _reputationTimer;
+
+  void _refreshReputation() {
+    unawaited(ReputationService.instance.refresh(scheduled: true));
+  }
+
+  void _startReputationUpdates() {
+    _reputationTimer?.cancel();
+    _refreshReputation();
+    _reputationTimer = Timer.periodic(const Duration(minutes: 1), (_) => _refreshReputation());
+  }
+
   Timer? _guardAccountTimer;
   bool _guardAccountCheckInProgress = false;
   StreamSubscription<CallPlatformAction>? _callActionSubscription;
@@ -61,6 +74,7 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _startReputationUpdates();
     if (Platform.isWindows) {
       _windowsNotifications = WindowsNotifications()
         ..start(
@@ -102,7 +116,9 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _reputationTimer?.cancel();
     if (state == AppLifecycleState.resumed) {
+      _startReputationUpdates();
       unawaited(_checkGuardAccountRevocation());
       _scheduleSharedContentNavigation();
     }
@@ -471,6 +487,7 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
 
   @override
   void dispose() {
+    _reputationTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _windowsNotifications?.dispose();
     _guardAccountTimer?.cancel();

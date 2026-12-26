@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../core/security/reputation_service.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -408,10 +409,12 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
       if (mounted && generation == _openGeneration) {
         setState(() { _bytes = bytes; _loading = false; });
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted && generation == _openGeneration) {
         setState(() {
-          _error = stellarFriendlyError(context);
+          _error = error is BlockedAttachment
+              ? stellarText(context, 'Vulcan blocked this attachment')
+              : stellarFriendlyError(context);
           _loading = false;
         });
       }

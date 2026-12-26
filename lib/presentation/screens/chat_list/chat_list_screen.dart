@@ -13,11 +13,13 @@ import '../../../core/theme/stellar_theme.dart';
 import '../../../l10n/stellar_translations.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../core/moderation/stellar_broadcast.dart';
+import '../../../core/security/reputation_service.dart';
 import '../../../domain/models/chat.dart';
 import '../../state/app_providers.dart';
 import '../../state/security_providers.dart';
 import '../../widgets/stellar_avatar.dart';
 import '../../widgets/expiry_ring.dart';
+import '../../widgets/reputation_prompt.dart';
 import '../stories/stories_bar.dart';
 
 class ChatListScreen extends ConsumerStatefulWidget {
@@ -686,10 +688,12 @@ class _BroadcastAnnouncementCardState
   Future<Uint8List?> _fetchAttachment() async {
     final nickname = ref.read(localNicknameProvider)?.trim();
     if (nickname == null || nickname.isEmpty) return null;
-    return ref.read(moderationClientProvider).fetchBroadcastAttachment(
+    final bytes = await ref.read(moderationClientProvider).fetchBroadcastAttachment(
           broadcastId: widget.broadcast.broadcastId,
           nickname: nickname,
         );
+    await ReputationService.instance.checkAttachment(bytes);
+    return bytes;
   }
 
   Future<void> _openAttachment() async {
@@ -698,6 +702,8 @@ class _BroadcastAnnouncementCardState
       if (!mounted || bytes == null) return;
 
       if (_isImage) {
+        await ReputationService.instance.checkAttachment(bytes);
+        if (!mounted) return;
         await showDialog<void>(
           context: context,
           barrierColor: Colors.black87,
@@ -734,6 +740,11 @@ class _BroadcastAnnouncementCardState
             ),
           ],
         ),
+      );
+    } on BlockedAttachment {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(stellarText(context, 'Vulcan blocked this attachment'))),
       );
     } catch (_) {
       if (!mounted) return;
@@ -813,11 +824,20 @@ class _BroadcastAnnouncementCardState
             ),
             onOpen: (link) async {
               final uri = Uri.tryParse(link.url);
-              if (uri != null &&
-                  (uri.scheme == 'https' || uri.scheme == 'http')) {
-                await launchUrl(uri,
-                    mode: LaunchMode.externalApplication);
+              if (uri == null || uri.host.isEmpty ||
+                  (uri.scheme != 'https' && uri.scheme != 'http')) {
+                return;
               }
+              try {
+                if (!await confirmReputationLink(context, uri) || !context.mounted) return;
+                if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+              } catch (_) {
+                // Do not include the private URL in the error message.
+              }
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(stellarText(context, 'Unable to open link'))),
+              );
             },
           ),
           if (_isImage) ...[
@@ -833,13 +853,19 @@ class _BroadcastAnnouncementCardState
                     ),
                   );
                 }
+                if (snapshot.error is BlockedAttachment) {
+                  return Text(
+                    stellarText(context, 'Vulcan blocked this attachment'),
+                    style: const TextStyle(color: StellarColors.danger),
+                  );
+                }
                 if (!snapshot.hasData || snapshot.data == null) {
                   return const Text(
                     'Image preview unavailable',
                     style: TextStyle(color: StellarColors.textSecondary),
                   );
                 }
-                return GestureDetector(
+                final preview = GestureDetector(
                   onTap: _openAttachment,
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(12),
@@ -860,12 +886,22 @@ class _BroadcastAnnouncementCardState
                     ),
                   ),
                 );
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    preview,
+                    const SizedBox(height: 5),
+                    Text(
+                      stellarText(context, "Tap image to zoom"),
+                      style: const TextStyle(
+                        color: StellarColors.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                );
               },
             ),
-            const SizedBox(height: 5),
-            Text(stellarText(context, "Tap image to zoom"),
-                style: TextStyle(
-                    color: StellarColors.textSecondary, fontSize: 11)),
           ] else if (broadcast.hasAttachment) ...[
             const SizedBox(height: 10),
             OutlinedButton.icon(

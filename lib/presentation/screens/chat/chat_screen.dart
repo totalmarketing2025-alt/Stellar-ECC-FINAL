@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/theme/stellar_theme.dart';
+import '../../../core/security/reputation_service.dart';
 import '../../../l10n/stellar_translations.dart';
 import '../../../domain/models/message.dart';
 import '../../../domain/models/call_event.dart';
@@ -952,10 +953,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           ),
         ),
       );
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(stellarFriendlyError(context))),
+        SnackBar(content: Text(error is BlockedAttachment
+            ? stellarText(context, 'Vulcan blocked this attachment')
+            : stellarFriendlyError(context))),
       );
     }
   }

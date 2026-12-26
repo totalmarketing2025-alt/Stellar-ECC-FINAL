@@ -10,10 +10,12 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/security/reputation_service.dart';
 import '../../core/theme/stellar_theme.dart';
 import '../../l10n/stellar_translations.dart';
 import '../../domain/models/message.dart';
 import 'expiry_ring.dart';
+import 'reputation_prompt.dart';
 
 
 class _AudioAttachmentPlayer extends StatefulWidget {
@@ -44,6 +46,11 @@ class _AudioAttachmentPlayerState extends State<_AudioAttachmentPlayer> {
 
   Future<void> _toggle(Uint8List bytes, PlayerState state) async {
     try {
+      if (state != PlayerState.playing &&
+          !await _allowCachedMedia(context, bytes)) {
+        return;
+      }
+      if (!mounted) return;
       if (state == PlayerState.playing) {
         await _player.pause();
       } else if (state == PlayerState.paused) {
@@ -127,8 +134,23 @@ class _AudioAttachmentPlayerState extends State<_AudioAttachmentPlayer> {
 }
 
 
-void _openImageFullscreen(BuildContext context, Uint8List bytes) {
-  showDialog<void>(
+Future<bool> _allowCachedMedia(BuildContext context, Uint8List bytes) async {
+  try {
+    await ReputationService.instance.checkAttachment(bytes);
+    return context.mounted;
+  } on BlockedAttachment {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(stellarText(context, 'Vulcan blocked this attachment'))),
+      );
+    }
+    return false;
+  }
+}
+
+Future<void> _openImageFullscreen(BuildContext context, Uint8List bytes) async {
+  if (!await _allowCachedMedia(context, bytes) || !context.mounted) return;
+  await showDialog<void>(
     context: context,
     barrierColor: Colors.black,
     builder: (dialogContext) {
@@ -279,6 +301,9 @@ class _VideoAttachmentPlayerState extends State<_VideoAttachmentPlayer> {
     if (controller.value.isPlaying) {
       await controller.pause();
     } else {
+      final bytes = await widget.bytesFuture;
+      if (!mounted || !await _allowCachedMedia(context, bytes)) return;
+      if (!mounted || controller != _controller) return;
       await controller.play();
     }
   }
@@ -475,6 +500,11 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
       onPressed: () async {
         try {
           await _saveAttachment(context);
+        } on BlockedAttachment {
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(stellarText(context, 'Vulcan blocked this attachment'))),
+          );
         } catch (_) {
           if (!context.mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
@@ -499,7 +529,32 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
 
   @override
   Widget build(BuildContext context) {
+    // Observe errors for every MIME type, including files without a preview.
+    return FutureBuilder<Uint8List>(
+      future: _attachmentFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return SizedBox(
+            width: _isImage ? 180 : 44,
+            height: _isImage ? 120 : 44,
+            child: const Center(
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          );
+        }
+        if (snapshot.error is BlockedAttachment) {
+          return _blockedAttachmentNotice(context);
+        }
+        final bytes = snapshot.data;
+        if (bytes == null) {
+          return Text(stellarText(context, 'Attachment unavailable'));
+        }
+        return _buildPreview(context, bytes);
+      },
+    );
+  }
 
+  Widget _buildPreview(BuildContext context, Uint8List bytes) {
     if (_isAudio) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
@@ -567,69 +622,50 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
       );
     }
 
-    return FutureBuilder<Uint8List>(
-      future: _attachmentFuture,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const SizedBox(
-            width: 180,
-            height: 120,
-            child: Center(
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-          );
-        }
-
-        if (snapshot.hasData) {
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              GestureDetector(
-                onTap: () => _openImageFullscreen(context, snapshot.data!),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Image.memory(
-                    snapshot.data!,
-                    width: 180,
-                    height: 180,
-                    fit: BoxFit.cover,
-                    errorBuilder: (errorContext, __, ___) => Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.broken_image, size: 22),
-                          SizedBox(width: 8),
-                          Text(stellarText(errorContext, "Attachment unavailable")),
-                        ],
-                      ),
-                    ),
-                  ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        GestureDetector(
+          onTap: () => _openImageFullscreen(context, bytes),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Image.memory(
+              bytes,
+              width: 180,
+              height: 180,
+              fit: BoxFit.cover,
+              errorBuilder: (errorContext, __, ___) => Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.broken_image, size: 22),
+                    SizedBox(width: 8),
+                    Text(stellarText(errorContext, "Attachment unavailable")),
+                  ],
                 ),
               ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: _saveButton(context),
-              ),
-            ],
-          );
-        }
-
-        return Padding(
-          padding: EdgeInsets.symmetric(vertical: 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.broken_image, size: 22),
-              SizedBox(width: 8),
-              Text(stellarText(context, "Attachment unavailable")),
-            ],
+            ),
           ),
-        );
-      },
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: _saveButton(context),
+        ),
+      ],
     );
   }
+}
+
+Widget _blockedAttachmentNotice(BuildContext context) {
+  return Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Text(
+      stellarText(context, 'Vulcan blocked this attachment'),
+      style: const TextStyle(color: StellarColors.danger),
+    ),
+  );
 }
 
 class _EphemeralAttachmentPreview extends StatefulWidget {
@@ -656,22 +692,26 @@ class _EphemeralAttachmentPreviewState
     extends State<_EphemeralAttachmentPreview> {
   bool _opening = false;
   bool _unavailable = false;
+  bool _blocked = false;
 
   Future<void> _open() async {
-    if (_opening || widget.isOutgoing || widget.message.mediaBlobId == null) {
+    final preview = widget;
+    final blobId = preview.message.mediaBlobId;
+    if (_opening || _blocked || preview.isOutgoing || blobId == null) {
       return;
     }
     setState(() => _opening = true);
     var started = false;
     try {
-      final openedAt = await widget.onBeginView(widget.message.messageId);
+      final openedAt = await preview.onBeginView(preview.message.messageId);
       started = openedAt != null;
       if (openedAt == null) {
         if (mounted) setState(() => _unavailable = true);
         return;
       }
-      final bytes = await widget.onLoadAttachment(widget.message.mediaBlobId!);
       if (!mounted) return;
+      final bytes = await preview.onLoadAttachment(blobId);
+      if (!mounted || widget.message.mediaBlobId != blobId) return;
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
@@ -684,11 +724,26 @@ class _EphemeralAttachmentPreviewState
           openedAt: openedAt,
         ),
       );
+    } on BlockedAttachment {
+      if (!mounted) return;
+      setState(() => _blocked = true);
+      if (preview.message.attachmentViewMode == 'view_once') {
+        // Finishing the view removes its bubble, so retain a visible warning.
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(stellarText(context, 'Vulcan blocked this attachment')),
+          ),
+        );
+      }
     } catch (_) {
       if (mounted) setState(() => _unavailable = true);
     } finally {
       if (started) {
-        await widget.onFinishView(widget.message.messageId);
+        try {
+          await preview.onFinishView(preview.message.messageId);
+        } catch (_) {
+          if (mounted) setState(() => _unavailable = true);
+        }
       }
       if (mounted) setState(() => _opening = false);
     }
@@ -696,6 +751,7 @@ class _EphemeralAttachmentPreviewState
 
   @override
   Widget build(BuildContext context) {
+    if (_blocked) return _blockedAttachmentNotice(context);
     final mode = widget.message.attachmentViewMode;
     final opened = widget.message.attachmentViewOpenedAt != null;
     final expired = widget.message.expiresAt.isBefore(DateTime.now());
@@ -1076,6 +1132,7 @@ class MessageBubble extends StatelessWidget {
                         }
 
                         try {
+                          if (!await confirmReputationLink(context, uri) || !context.mounted) return;
                           final opened = await launchUrl(
                             uri,
                             mode: Platform.isAndroid || Platform.isIOS
