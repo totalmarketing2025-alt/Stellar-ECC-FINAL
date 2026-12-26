@@ -16,6 +16,7 @@ import '../../core/network/outgoing_transport_outbox_service.dart';
 import '../../core/media/media_attachment_service.dart';
 import '../../core/media/attachment_payload.dart';
 import '../../core/moderation/moderation_client.dart';
+import '../../core/security/reputation_service.dart';
 import '../../domain/models/message.dart';
 import '../../domain/models/chat.dart';
 
@@ -438,7 +439,12 @@ class ChatRepository {
       throw StateError('Attachment unavailable');
     }
 
-    return service.loadAttachment(blobId, filePath);
+    final bytes = await service.loadAttachment(blobId, filePath);
+    await ReputationService.instance.checkAttachment(bytes);
+    if (expiresAt <= DateTime.now().millisecondsSinceEpoch ~/ 1000) {
+      throw StateError('Attachment expired');
+    }
+    return bytes;
   }
 
   Future<DateTime?> beginAttachmentView(String messageId) async {
@@ -2769,10 +2775,11 @@ class ChatRepository {
       final viewMode = row['attachment_view_mode'] as String? ?? 'normal';
       if (blobId != null && viewMode == 'normal') {
         try {
+          final bytes = await loadAttachment(blobId);
           item['attachmentMimeType'] = row['media_mime_type'] as String?;
-          item['attachmentBytes'] = base64Encode(await loadAttachment(blobId));
-        } catch (error) {
-          print('GROUP_HISTORY_ATTACHMENT_OMITTED: messageId=${row['message_id']} error=$error');
+          item['attachmentBytes'] = base64Encode(bytes);
+        } catch (_) {
+          // Keep the message, without a dangling MIME type or sensitive logs.
         }
       }
       history.add(item);

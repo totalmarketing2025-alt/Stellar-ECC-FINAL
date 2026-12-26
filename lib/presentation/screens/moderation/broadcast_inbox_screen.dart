@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/moderation/stellar_broadcast.dart';
+import '../../../core/security/reputation_service.dart';
 import '../../state/app_providers.dart';
 
 class BroadcastInboxScreen extends ConsumerStatefulWidget {
@@ -197,6 +198,9 @@ class _BroadcastInboxScreenState
           ),
         );
       }
+    } on BlockedAttachment {
+      if (!mounted) return;
+      _showMessage(stellarText(context, 'Vulcan blocked this attachment'));
     } catch (_) {
       if (!mounted) return;
       _showMessage(stellarFriendlyError(context));

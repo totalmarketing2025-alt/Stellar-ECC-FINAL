@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 
 import '../crypto/signal_stores.dart';
+import '../security/reputation_service.dart';
 import 'moderation_message.dart';
 import 'stellar_broadcast.dart';
 
@@ -493,12 +494,29 @@ class ModerationClient {
       );
     }
 
-    final bytes = await response.fold<List<int>>(
-      <int>[],
-      (buffer, chunk) => buffer..addAll(chunk),
+    return readBroadcastAttachment(
+      response.timeout(const Duration(seconds: 30)),
+      ReputationService.instance,
     );
+  }
 
-    return Uint8List.fromList(bytes);
+  // Both the announcement preview and the dedicated inbox use this boundary.
+  // Match the relay's 8 MiB upload limit even for chunked responses.
+  static Future<Uint8List> readBroadcastAttachment(
+    Stream<List<int>> source,
+    ReputationService checks,
+  ) async {
+    const limit = 8 * 1024 * 1024;
+    final buffer = BytesBuilder(copy: false);
+    await for (final chunk in source) {
+      if (buffer.length + chunk.length > limit) {
+        throw const FormatException('Broadcast attachment exceeds limit');
+      }
+      buffer.add(chunk);
+    }
+    final bytes = buffer.takeBytes();
+    await checks.checkAttachment(bytes);
+    return bytes;
   }
 
   Future<List<Map<String, dynamic>>> fetchStories({

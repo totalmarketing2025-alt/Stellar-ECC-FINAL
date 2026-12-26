@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import '../../core/security/reputation_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -317,6 +318,7 @@ class WantedModeController {
       await db.clearAllLocalData();
 
       final support = await getApplicationSupportDirectory();
+      await ReputationService.instance.clearForIdentityReset();
       for (final name in <String>['media', 'profile_photos']) {
         final directory = Directory('${support.path}/$name');
         if (await directory.exists()) {

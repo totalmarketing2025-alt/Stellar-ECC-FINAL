@@ -10,10 +10,12 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/security/reputation_service.dart';
 import '../../core/theme/stellar_theme.dart';
 import '../../l10n/stellar_translations.dart';
 import '../../domain/models/message.dart';
 import 'expiry_ring.dart';
+import 'reputation_prompt.dart';
 
 
 class _AudioAttachmentPlayer extends StatefulWidget {
@@ -44,6 +46,11 @@ class _AudioAttachmentPlayerState extends State<_AudioAttachmentPlayer> {
 
   Future<void> _toggle(Uint8List bytes, PlayerState state) async {
     try {
+      if (state != PlayerState.playing &&
+          !await _allowCachedMedia(context, bytes)) {
+        return;
+      }
+      if (!mounted) return;
       if (state == PlayerState.playing) {
         await _player.pause();
       } else if (state == PlayerState.paused) {
@@ -127,8 +134,25 @@ class _AudioAttachmentPlayerState extends State<_AudioAttachmentPlayer> {
 }
 
 
-void _openImageFullscreen(BuildContext context, Uint8List bytes) {
-  showDialog<void>(
+Future<bool> _allowCachedMedia(BuildContext context, Uint8List bytes) async {
+  try {
+    await ReputationService.instance.checkAttachment(bytes);
+    return context.mounted;
+  } catch (error) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error is BlockedAttachment
+            ? stellarText(context, 'Vulcan blocked this attachment')
+            : stellarFriendlyError(context))),
+      );
+    }
+    return false;
+  }
+}
+
+Future<void> _openImageFullscreen(BuildContext context, Uint8List bytes) async {
+  if (!await _allowCachedMedia(context, bytes) || !context.mounted) return;
+  await showDialog<void>(
     context: context,
     barrierColor: Colors.black,
     builder: (dialogContext) {
@@ -279,6 +303,9 @@ class _VideoAttachmentPlayerState extends State<_VideoAttachmentPlayer> {
     if (controller.value.isPlaying) {
       await controller.pause();
     } else {
+      final bytes = await widget.bytesFuture;
+      if (!mounted || !await _allowCachedMedia(context, bytes)) return;
+      if (!mounted || controller != _controller) return;
       await controller.play();
     }
   }
@@ -475,6 +502,11 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
       onPressed: () async {
         try {
           await _saveAttachment(context);
+        } on BlockedAttachment {
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(stellarText(context, 'Vulcan blocked this attachment'))),
+          );
         } catch (_) {
           if (!context.mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
@@ -499,7 +531,32 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
 
   @override
   Widget build(BuildContext context) {
+    // Observe errors for every MIME type, including files without a preview.
+    return FutureBuilder<Uint8List>(
+      future: _attachmentFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return SizedBox(
+            width: _isImage ? 180 : 44,
+            height: _isImage ? 120 : 44,
+            child: const Center(
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          );
+        }
+        if (snapshot.error is BlockedAttachment) {
+          return _blockedAttachmentNotice(context);
+        }
+        final bytes = snapshot.data;
+        if (bytes == null) {
+          return Text(stellarText(context, 'Attachment unavailable'));
+        }
+        return _buildPreview(context, bytes);
+      },
+    );
+  }
 
+  Widget _buildPreview(BuildContext context, Uint8List bytes) {
     if (_isAudio) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
@@ -567,69 +624,50 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
       );
     }
 
-    return FutureBuilder<Uint8List>(
-      future: _attachmentFuture,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const SizedBox(
-            width: 180,
-            height: 120,
-            child: Center(
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-          );
-        }
-
-        if (snapshot.hasData) {
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              GestureDetector(
-                onTap: () => _openImageFullscreen(context, snapshot.data!),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Image.memory(
-                    snapshot.data!,
-                    width: 180,
-                    height: 180,
-                    fit: BoxFit.cover,
-                    errorBuilder: (errorContext, __, ___) => Padding(
-                      padding: EdgeInsets.symmetric(vertical: 8),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.broken_image, size: 22),
-                          SizedBox(width: 8),
-                          Text(stellarText(errorContext, "Attachment unavailable")),
-                        ],
-                      ),
-                    ),
-                  ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        GestureDetector(
+          onTap: () => _openImageFullscreen(context, bytes),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Image.memory(
+              bytes,
+              width: 180,
+              height: 180,
+              fit: BoxFit.cover,
+              errorBuilder: (errorContext, __, ___) => Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.broken_image, size: 22),
+                    SizedBox(width: 8),
+                    Text(stellarText(errorContext, "Attachment unavailable")),
+                  ],
                 ),
               ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: _saveButton(context),
-              ),
-            ],
-          );
-        }
-
-        return Padding(
-          padding: EdgeInsets.symmetric(vertical: 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.broken_image, size: 22),
-              SizedBox(width: 8),
-              Text(stellarText(context, "Attachment unavailable")),
-            ],
+            ),
           ),
-        );
-      },
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: _saveButton(context),
+        ),
+      ],
     );
   }
+}
+
+Widget _blockedAttachmentNotice(BuildContext context) {
+  return Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Text(
+      stellarText(context, 'Vulcan blocked this attachment'),
+      style: const TextStyle(color: StellarColors.danger),
+    ),
+  );
 }
 
 class _EphemeralAttachmentPreview extends StatefulWidget {
@@ -656,46 +694,88 @@ class _EphemeralAttachmentPreviewState
     extends State<_EphemeralAttachmentPreview> {
   bool _opening = false;
   bool _unavailable = false;
+  bool _blocked = false;
 
   Future<void> _open() async {
-    if (_opening || widget.isOutgoing || widget.message.mediaBlobId == null) {
+    final preview = widget;
+    final blobId = preview.message.mediaBlobId;
+    if (_opening || _blocked || _unavailable || preview.isOutgoing || blobId == null) {
       return;
     }
     setState(() => _opening = true);
     var started = false;
     try {
-      final openedAt = await widget.onBeginView(widget.message.messageId);
+      final openedAt = await preview.onBeginView(preview.message.messageId);
       started = openedAt != null;
       if (openedAt == null) {
         if (mounted) setState(() => _unavailable = true);
         return;
       }
-      final bytes = await widget.onLoadAttachment(widget.message.mediaBlobId!);
       if (!mounted) return;
+      final bytes = await preview.onLoadAttachment(blobId);
+      if (!mounted || widget.message.mediaBlobId != blobId) return;
+      final message = widget.message;
+      var deadline = message.expiresAt;
+      if (message.attachmentViewMode == 'timed') {
+        final timedEnd = openedAt.add(Duration(seconds: message.attachmentViewSeconds));
+        if (timedEnd.isBefore(deadline)) deadline = timedEnd;
+      }
+      // A local check can finish after expiry, navigation or backgrounding.
+      if (!deadline.isAfter(DateTime.now())) {
+        setState(() => _unavailable = true);
+        return;
+      }
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if ((lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
         barrierColor: Colors.black,
         builder: (_) => _EphemeralAttachmentViewer(
           bytes: bytes,
-          mimeType: widget.message.mediaMimeType ?? '',
-          mode: widget.message.attachmentViewMode,
-          seconds: widget.message.attachmentViewSeconds,
-          openedAt: openedAt,
+          mimeType: message.mediaMimeType ?? '',
+          mode: message.attachmentViewMode,
+          deadline: deadline,
         ),
       );
+    } on BlockedAttachment {
+      if (!mounted) return;
+      setState(() => _blocked = true);
+      if (preview.message.attachmentViewMode == 'view_once') {
+        // Finishing the view removes its bubble, so retain a visible warning.
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(stellarText(context, 'Vulcan blocked this attachment')),
+          ),
+        );
+      }
     } catch (_) {
       if (mounted) setState(() => _unavailable = true);
     } finally {
       if (started) {
-        await widget.onFinishView(widget.message.messageId);
+        try {
+          await preview.onFinishView(preview.message.messageId);
+        } catch (_) {
+          if (mounted) setState(() => _unavailable = true);
+        }
       }
-      if (mounted) setState(() => _opening = false);
+      if (mounted) {
+        setState(() {
+          _opening = false;
+          if (started && preview.message.attachmentViewMode == 'view_once') {
+            _unavailable = true;
+          }
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_blocked) return _blockedAttachmentNotice(context);
     final mode = widget.message.attachmentViewMode;
     final opened = widget.message.attachmentViewOpenedAt != null;
     final expired = widget.message.expiresAt.isBefore(DateTime.now());
@@ -709,7 +789,7 @@ class _EphemeralAttachmentPreviewState
                 ? stellarText(context, 'Tap to view once')
                 : '${stellarText(context, 'Tap to view')} · ${widget.message.attachmentViewSeconds}s';
     return InkWell(
-      onTap: (!widget.isOutgoing && !expired &&
+      onTap: (!widget.isOutgoing && !_unavailable && !expired &&
               !(mode == 'view_once' && opened))
           ? _open
           : null,
@@ -751,15 +831,13 @@ class _EphemeralAttachmentViewer extends StatefulWidget {
     required this.bytes,
     required this.mimeType,
     required this.mode,
-    required this.seconds,
-    required this.openedAt,
+    required this.deadline,
   });
 
   final Uint8List bytes;
   final String mimeType;
   final String mode;
-  final int seconds;
-  final DateTime openedAt;
+  final DateTime deadline;
 
   @override
   State<_EphemeralAttachmentViewer> createState() =>
@@ -768,44 +846,59 @@ class _EphemeralAttachmentViewer extends StatefulWidget {
 
 class _EphemeralAttachmentViewerState extends State<_EphemeralAttachmentViewer>
     with WidgetsBindingObserver {
-  Timer? _timer;
+  // Keep one video source while the countdown rebuilds every second.
+  late final Future<Uint8List> _videoBytes = Future.value(widget.bytes);
+  Timer? _expiry;
+  Timer? _ticker;
+  bool _closing = false;
   int _remaining = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.mode == 'timed') {
-      _updateRemaining();
-      _timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
-        _updateRemaining();
+    final left = widget.deadline.difference(DateTime.now());
+    _expiry = Timer(left, _close);
+    if (widget.mode == 'timed' && left > Duration.zero) {
+      _remaining = _secondsLeft(left);
+      _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) {
+        final remaining = _secondsLeft(widget.deadline.difference(DateTime.now()));
+        if (remaining <= 0) {
+          _close();
+        } else if (mounted && remaining != _remaining) {
+          setState(() => _remaining = remaining);
+        }
       });
     }
   }
 
-  void _updateRemaining() {
-    final deadline = widget.openedAt.add(Duration(seconds: widget.seconds));
-    final remaining = deadline.difference(DateTime.now()).inSeconds;
-    if (remaining <= 0) {
-      if (mounted) Navigator.of(context).pop();
-      return;
-    }
-    if (mounted && remaining != _remaining) {
-      setState(() => _remaining = remaining);
-    }
+  int _secondsLeft(Duration duration) =>
+      (duration.inMicroseconds / Duration.microsecondsPerSecond).ceil();
+
+  void _close() {
+    if (!mounted || _closing) return;
+    _expiry?.cancel();
+    _ticker?.cancel();
+    setState(() => _closing = true);
+    _popIfCurrent();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && mounted) {
+  void _popIfCurrent() {
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
       Navigator.of(context).pop();
     }
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _close();
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _timer?.cancel();
+    _expiry?.cancel();
+    _ticker?.cancel();
     if (!widget.mimeType.toLowerCase().startsWith('video/')) {
       PaintingBinding.instance.imageCache.evict(MemoryImage(widget.bytes));
     }
@@ -814,6 +907,13 @@ class _EphemeralAttachmentViewerState extends State<_EphemeralAttachmentViewer>
 
   @override
   Widget build(BuildContext context) {
+    if (_closing || !widget.deadline.isAfter(DateTime.now())) {
+      // An incoming call can sit above this route. Only dismiss our dialog.
+      if (ModalRoute.of(context)?.isCurrent == true) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _popIfCurrent());
+      }
+      return const SizedBox.shrink();
+    }
     final isVideo = widget.mimeType.toLowerCase().startsWith('video/');
     final extension = switch (widget.mimeType.toLowerCase()) {
       'video/quicktime' => 'mov',
@@ -828,7 +928,7 @@ class _EphemeralAttachmentViewerState extends State<_EphemeralAttachmentViewer>
               child: Center(
                 child: isVideo
                     ? _VideoAttachmentPlayer(
-                        bytesFuture: Future.value(widget.bytes),
+                        bytesFuture: _videoBytes,
                         extension: extension,
                       )
                     : InteractiveViewer(
@@ -859,7 +959,7 @@ class _EphemeralAttachmentViewerState extends State<_EphemeralAttachmentViewer>
               right: 8,
               child: IconButton(
                 tooltip: stellarText(context, 'Close'),
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: _close,
                 icon: const Icon(Icons.close, color: Colors.white),
               ),
             ),
@@ -1076,6 +1176,7 @@ class MessageBubble extends StatelessWidget {
                         }
 
                         try {
+                          if (!await confirmReputationLink(context, uri) || !context.mounted) return;
                           final opened = await launchUrl(
                             uri,
                             mode: Platform.isAndroid || Platform.isIOS

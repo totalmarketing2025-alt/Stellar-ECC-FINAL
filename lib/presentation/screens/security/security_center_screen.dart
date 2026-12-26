@@ -13,6 +13,7 @@ import '../../../domain/models/chat.dart';
 import '../../state/app_providers.dart';
 import '../../state/security_providers.dart';
 import '../../widgets/stellar_avatar.dart';
+import '../../widgets/reputation_settings.dart';
 
 class SecurityCenterScreen extends ConsumerWidget {
   const SecurityCenterScreen({
@@ -42,6 +43,7 @@ class SecurityCenterScreen extends ConsumerWidget {
               ),
             ),
           _ScoreCard(score: score),
+          const ReputationSettings(),
 
           _SectionHeader(stellarText(context, "Devices & Sessions")),
           ListTile(

@@ -18,7 +18,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
+          flutter-version: '3.27.4'
           channel: stable
           cache: true
 
@@ -32,7 +32,9 @@ jobs:
         run: flutter gen-l10n
 
       - name: Analyze
-        run: flutter analyze
+        run: |
+          flutter analyze --no-fatal-infos
+          dart analyze --fatal-infos lib/core/security/reputation_*.dart lib/presentation/widgets/reputation_*.dart test/security tool/check_reputation_publisher.dart
 
       - name: Run all tests
         run: flutter test

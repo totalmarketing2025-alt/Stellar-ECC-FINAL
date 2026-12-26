@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'core/security/platform_key_store.dart';
+import 'core/security/reputation_service.dart';
 import 'core/media/media_attachment_service.dart';
 import 'core/stories/story_temp_files.dart';
 import 'app/app.dart';
@@ -262,6 +263,7 @@ Future<void> main() async {
 
     try {
       // Прво запираме локални задачи и Relay socket.
+      ReputationService.instance.stop();
       sweeper.stop();
 
       if (!relayDisconnected) {
@@ -452,6 +454,7 @@ Future<void> main() async {
   // based on an outdated placeholder URL. Onboarding, local key generation, navigation,
   // the Security Center, and local encrypted storage all work fully
   // offline right now.
+  await ReputationService.instance.initialize();
   runApp(
     UncontrolledProviderScope(
       container: container,

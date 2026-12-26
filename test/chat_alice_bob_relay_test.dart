@@ -512,6 +512,11 @@ void main() {
         _broadcastStreams.remove(bob);
       }
     },
+    // The live test registers two disposable identities. Never run it as an
+    // implicit side effect of a build, PR, or local unit-test invocation.
+    skip: Platform.environment['STELLAR_LIVE_RELAY_TEST'] == '1'
+        ? false
+        : 'Requires an explicitly authorized live Directory/Relay run',
     timeout: const Timeout(Duration(seconds: 30)),
   );
 }

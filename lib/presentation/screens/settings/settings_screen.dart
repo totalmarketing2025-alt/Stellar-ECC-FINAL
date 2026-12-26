@@ -10,6 +10,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/theme/stellar_theme.dart';
+import '../../../core/security/reputation_service.dart';
 import '../../../l10n/stellar_translations.dart';
 import '../../../l10n/app_localizations.dart';
 import 'stellar_security_screen.dart';
@@ -426,6 +427,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       serverDeletionComplete = true;
       final keyStore = ref.read(platformKeyStoreProvider);
       await keyStore.markAccountDeletionWipePending();
+      await ReputationService.instance.clearForIdentityReset();
       ref.read(isUnlockedProvider.notifier).state = false;
       try {
         await FirebaseMessaging.instance.deleteToken();
@@ -856,6 +858,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       final db = ref.read(databaseProvider);
       final keyStore = ref.read(platformKeyStoreProvider);
 
+      await ReputationService.instance.clearForIdentityReset();
       await ref.read(localNicknameProvider.notifier).clear();
       await db.clearAllLocalData();
 

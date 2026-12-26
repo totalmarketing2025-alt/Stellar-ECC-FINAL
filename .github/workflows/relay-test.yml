@@ -12,6 +12,8 @@ on:
     branches:
       - main
       - block6-android-incoming-call
+    paths:
+      - 'backend/cloudflare-relay/**'
   workflow_dispatch:
 
 jobs:

@@ -104,7 +104,7 @@ jobs:
           $tag = "v$fullVersion"
           $installer = Join-Path $PWD "dist/StellarECCSetup-$appVersion-x64.exe"
           if (-not (Test-Path $installer)) { throw "Windows installer not found: $installer" }
-          if ($fullVersion -in @('0.1.14+54', '0.1.15+55')) {
+          if ($fullVersion -in @('0.1.14+54', '0.1.15+55', '0.1.16+56')) {
             Write-Host 'Android-only release. Skip Windows publication.'
             exit 0
           }

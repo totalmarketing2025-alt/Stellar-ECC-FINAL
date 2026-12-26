@@ -11,6 +11,7 @@ import '../moderation/moderation_client.dart';
 import '../network/directory_client.dart';
 import '../security/platform_key_store.dart';
 import '../security/account_recovery.dart';
+import '../security/reputation_service.dart';
 
 class StellarStory {
   const StellarStory({
@@ -260,7 +261,9 @@ class StoriesService {
         videoExtension: story.mediaType == 'video' ? story.videoExtension : '',
       ),
     );
-    return Uint8List.fromList(clear);
+    final bytes = Uint8List.fromList(clear);
+    await ReputationService.instance.checkAttachment(bytes);
+    return bytes;
   }
 
   Future<void> react({required String nickname, required StellarStory story, required String emoji}) =>

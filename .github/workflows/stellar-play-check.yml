@@ -27,4 +27,9 @@ jobs:
       - run: flutter pub get
       - run: flutter gen-l10n
       - run: flutter build appbundle --debug
+      - name: Android native tests for Play and direct APK
+        working-directory: android
+        run: |
+          ./gradlew :app:testDebugUnitTest -PstellarPlay=true --no-daemon
+          ./gradlew :app:testDebugUnitTest --no-daemon
       - run: python3 android/verify_play_bundle.py build/app/outputs/bundle/debug/app-debug.aab
