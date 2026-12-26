@@ -234,25 +234,22 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
     unawaited(
       ref.read(callCoordinatorProvider).handlePlatformAction(action),
     );
+  }
 
-    final activeCall = ref.read(callCoordinatorProvider).activeSession;
-    if (activeCall == null || activeCall.callId != action.callId ||
-        activeCall.state == CallState.ended || activeCall.state == CallState.failed) return;
-
-    if (action.action != 'answer' ||
-        action.kind != activeCall.kind.name ||
-        action.remoteNickname.trim().toLowerCase() !=
-            activeCall.remoteNickname?.trim().toLowerCase() ||
-        (action.chatId?.isNotEmpty == true && action.chatId != activeCall.chatId)) {
-      return;
+  // The Answer tap can arrive before the signed offer. Only the coordinator
+  // knows when it has accepted the action against that exact offer.
+  void _showAnsweredCall(CallCoordinator coordinator, CallSession event) {
+    if (!Platform.isAndroid || event.state != CallState.answering) return;
+    final session = coordinator.activeSession;
+    final offer = coordinator.incomingOffer;
+    if (session == null || session.isTerminal || session.callId != event.callId ||
+        offer?.type != 'offer' || offer?.session.callId != session.callId) return;
+    final kind = session.kind == CallKind.video ? 'video' : 'voice';
+    final path = '/call/$kind/${Uri.encodeComponent(session.localChatId)}';
+    final router = ref.read(appRouterProvider);
+    if (router.routeInformationProvider.value.uri.path != path) {
+      router.go('$path?incoming=1');
     }
-
-    final encodedChatId = Uri.encodeComponent(activeCall.localChatId);
-    final route = action.kind == 'video'
-        ? '/call/video/$encodedChatId?incoming=1'
-        : '/call/voice/$encodedChatId?incoming=1';
-
-    ref.read(appRouterProvider).go(route);
   }
 
   void _navigateToPendingIncomingCall() {
@@ -300,6 +297,8 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
     if (_callSessionSubscription != null) return;
 
     _callSessionSubscription = coordinator.sessionStream.listen((session) {
+      if (!mounted) return;
+      if (session != null) _showAnsweredCall(coordinator, session);
       if (session == null || session.state == CallState.ended ||
           session.state == CallState.failed) {
         ref.read(pendingIncomingCallNavigationProvider.notifier).state = null;

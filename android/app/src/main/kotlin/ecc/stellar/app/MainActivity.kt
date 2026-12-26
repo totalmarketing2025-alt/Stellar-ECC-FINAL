@@ -1270,6 +1270,10 @@ class MainActivity : FlutterFragmentActivity() {
             "chatId" to intent.getStringExtra("stellar.call.chat")
         )
 
+        // configureFlutterEngine and onCreate may receive the same launch Intent.
+        // The pending action below is the sole owner until Dart is listening.
+        intent.action = null
+        intent.removeExtra("callAction")
         val pendingJson = org.json.JSONObject().apply {
             put("action", payload["action"])
             put("callId", payload["callId"])

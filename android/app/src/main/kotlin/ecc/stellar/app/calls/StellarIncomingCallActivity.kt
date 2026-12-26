@@ -19,6 +19,8 @@ class StellarIncomingCallActivity : Activity() {
 
     private var displayedIncomingCallId: String? = null
     private var callEndedReceiverRegistered = false
+    private val expiryHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val closeExpired = Runnable { finish() }
 
     private val callEndedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -30,6 +32,7 @@ class StellarIncomingCallActivity : Activity() {
 
     private fun observeIncomingCallEnd(callId: String) {
         displayedIncomingCallId = callId
+        if (callEndedReceiverRegistered) return
         val filter = IntentFilter(ACTION_CALL_ENDED)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(callEndedReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -41,6 +44,7 @@ class StellarIncomingCallActivity : Activity() {
     }
 
     override fun onDestroy() {
+        expiryHandler.removeCallbacks(closeExpired)
         if (callEndedReceiverRegistered) {
             unregisterReceiver(callEndedReceiver)
             callEndedReceiverRegistered = false
@@ -83,6 +87,9 @@ class StellarIncomingCallActivity : Activity() {
     }
 
     companion object {
+        const val LAUNCH_FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        const val EXTRA_EXPIRES = "stellar.call.expiresElapsed"
         const val ACTION_INCOMING = "ecc.stellar.app.calls.INCOMING"
         const val ACTION_ANSWER = "ecc.stellar.app.calls.ANSWER"
         const val ACTION_REJECT = "ecc.stellar.app.calls.REJECT"
@@ -119,7 +126,7 @@ class StellarIncomingCallActivity : Activity() {
                 if (!chatId.isNullOrBlank()) {
                     putExtra(StellarCallManager.EXTRA_CHAT_ID, chatId)
                 }
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(LAUNCH_FLAGS)
             }
 
             context.startActivity(intent)
@@ -129,13 +136,24 @@ class StellarIncomingCallActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        applyImmersiveMode()
-
-        if (android.os.Build.VERSION.SDK_INT >= 27) {
+        if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         }
+        handleCallIntent(intent)
+    }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleCallIntent(intent)
+    }
+
+    private fun handleCallIntent(intent: Intent) {
+        if (isFinishing) return
         val callId = intent.getStringExtra(
             StellarCallManager.EXTRA_CALL_ID
         ).orEmpty()
@@ -154,20 +172,19 @@ class StellarIncomingCallActivity : Activity() {
 
         val action = intent.action
 
-        // Never forward an incomplete notification action into the private app.
-        // Flutter validates the matching authenticated offer before accepting.
-        if (action != ACTION_INCOMING &&
-            (callId.isBlank() || remote.isBlank() ||
-                (kind != "voice" && kind != "video"))
-        ) {
-            finish()
+        val expiry = intent.getLongExtra(EXTRA_EXPIRES, 0L)
+        val remaining = expiry - android.os.SystemClock.elapsedRealtime()
+        // Notification actions carry their original deadline. Telecom can
+        // also forward its own already-accepted action without that extra.
+        if (callId.isBlank() || remote.isBlank() ||
+            (kind != "voice" && kind != "video") ||
+            (expiry != 0L && (remaining <= 0L || StellarCallManager.silenced(callId)))) {
+            if (displayedIncomingCallId == null || displayedIncomingCallId == callId) finish()
             return
         }
-
-        if (action == ACTION_INCOMING && StellarCallManager.silenced(callId)) {
-            finish()
-            return
-        }
+        setIntent(intent)
+        expiryHandler.removeCallbacks(closeExpired)
+        if (remaining > 0L) expiryHandler.postDelayed(closeExpired, remaining)
 
         when (action) {
             ACTION_ANSWER -> {
@@ -426,6 +443,7 @@ class StellarIncomingCallActivity : Activity() {
         )
 
         setContentView(root)
+        applyImmersiveMode()
     }
 
     private fun forwardAction(
@@ -435,6 +453,13 @@ class StellarIncomingCallActivity : Activity() {
         kind: String,
         chatId: String? = null,
     ) {
+        if (isFinishing) return
+        val expiry = intent.getLongExtra(EXTRA_EXPIRES, 0L)
+        if (expiry != 0L && (android.os.SystemClock.elapsedRealtime() >= expiry ||
+                StellarCallManager.silenced(callId))) {
+            finish()
+            return
+        }
         if (action == "answer") {
             StellarCallManager.silence(applicationContext, callId)
         }
@@ -444,40 +469,16 @@ class StellarIncomingCallActivity : Activity() {
             StellarCallManager.setCallEnded(applicationContext, callId)
         }
 
-        val launch = packageManager.getLaunchIntentForPackage(packageName)
-
-        if (launch != null) {
-            launch.action = "ecc.stellar.app.CALL_ACTION"
-            launch.putExtra("callAction", action)
-            launch.putExtra(
-                StellarCallManager.EXTRA_CALL_ID,
-                callId
-            )
-            launch.putExtra(
-                StellarCallManager.EXTRA_REMOTE_NICKNAME,
-                remote
-            )
-            launch.putExtra(
-                StellarCallManager.EXTRA_CALL_KIND,
-                kind
-            )
-
-            if (!chatId.isNullOrBlank()) {
-                launch.putExtra(
-                    StellarCallManager.EXTRA_CHAT_ID,
-                    chatId,
-                )
-            }
-
-            launch.addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP
-            )
-
-            startActivity(launch)
+        val launch = Intent(this, ecc.stellar.app.MainActivity::class.java).apply {
+            this.action = "ecc.stellar.app.CALL_ACTION"
+            putExtra("callAction", action)
+            putExtra(StellarCallManager.EXTRA_CALL_ID, callId)
+            putExtra(StellarCallManager.EXTRA_REMOTE_NICKNAME, remote)
+            putExtra(StellarCallManager.EXTRA_CALL_KIND, kind)
+            if (!chatId.isNullOrBlank()) putExtra(StellarCallManager.EXTRA_CHAT_ID, chatId)
+            addFlags(LAUNCH_FLAGS)
         }
-
+        startActivity(launch)
         finish()
     }
 }

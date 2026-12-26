@@ -63,6 +63,7 @@ android {
         buildConfigField 'boolean', 'PLAY_DISTRIBUTION', playDistribution.toString()
         applicationId "ecc.stellar.app"
         minSdkVersion 26
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         targetSdkVersion 36
         versionCode flutterVersionCode.toInteger()
         versionName flutterVersionName
@@ -113,6 +114,7 @@ flutter {
 
 dependencies {
     testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
     implementation platform('com.google.firebase:firebase-bom:33.1.2')
     implementation 'com.google.firebase:firebase-messaging'
     implementation 'androidx.work:work-runtime-ktx:2.9.0'
