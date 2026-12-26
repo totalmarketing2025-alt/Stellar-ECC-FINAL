@@ -116,4 +116,24 @@ void main() {
     expect(activity, isNot(contains('StellarCallManager.setCallEnded(this, callId)')));
     expect(activity, contains('callId.isBlank() || remote.isBlank()'));
   });
+
+  test('full screen, body and buttons reuse the incoming activity', () {
+    expect(notification, contains('addFlags(StellarIncomingCallActivity.LAUNCH_FLAGS)'));
+    expect(notification, contains('Intent(fullScreen).setAction(StellarIncomingCallActivity.ACTION_ANSWER)'));
+    expect(notification, contains('Intent(fullScreen).setAction(StellarIncomingCallActivity.ACTION_REJECT)'));
+    expect(activity, contains('override fun onNewIntent'));
+    expect(activity, contains('Intent.FLAG_ACTIVITY_NEW_TASK'));
+    expect(activity, contains('Intent.FLAG_ACTIVITY_SINGLE_TOP'));
+    expect(activity, contains('Intent(this, ecc.stellar.app.MainActivity::class.java)'));
+  });
+
+  test('an accepted answer opens the authenticated session even after cold start', () {
+    final app = File('lib/app/app.dart').readAsStringSync();
+    final router = File('lib/app/router.dart').readAsStringSync();
+    expect(app, contains('_showAnsweredCall(coordinator, session)'));
+    expect(app, contains('event.state != CallState.answering'));
+    expect(app, contains('session.callId != event.callId'));
+    expect(router, contains('final offer = coordinator.incomingOffer;'));
+    expect(app, contains('offer?.session.callId != session.callId'));
+  });
 }

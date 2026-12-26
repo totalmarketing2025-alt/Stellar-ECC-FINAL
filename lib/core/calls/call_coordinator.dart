@@ -92,6 +92,7 @@ class CallCoordinator {
 
   CallSession? get activeSession => _activeSession;
   CallSignal? get lastSignal => _lastSignal;
+  CallSignal? get incomingOffer => _incomingOfferSignal;
 
   void attachRenderers({
     RTCVideoRenderer? local,

@@ -63,77 +63,23 @@ object StellarIncomingCallNotification {
             return
         }
 
-        val fullScreen = Intent(
-            context,
-            StellarIncomingCallActivity::class.java
-        ).apply {
+        val remaining = StellarCallManager.remaining(callId)
+        if (remaining <= 0L) return
+        // SystemUI starts these outside Stellar's activity stack. Reuse the
+        // incoming screen, even when full-screen presentation beat the tap.
+        val fullScreen = Intent(context, StellarIncomingCallActivity::class.java).apply {
             action = StellarIncomingCallActivity.ACTION_INCOMING
             data = android.net.Uri.parse("stellar-call://incoming/$callId")
+            addFlags(StellarIncomingCallActivity.LAUNCH_FLAGS)
             putExtra(StellarCallManager.EXTRA_CALL_ID, callId)
-            putExtra(
-                StellarCallManager.EXTRA_REMOTE_NICKNAME,
-                remoteNickname
-            )
-            putExtra(
-                StellarCallManager.EXTRA_CALL_KIND,
-                kind
-            )
-            if (!chatId.isNullOrBlank()) {
-                putExtra(
-                    StellarCallManager.EXTRA_CHAT_ID,
-                    chatId
-                )
-            }
+            putExtra(StellarCallManager.EXTRA_REMOTE_NICKNAME, remoteNickname)
+            putExtra(StellarCallManager.EXTRA_CALL_KIND, kind)
+            putExtra(StellarIncomingCallActivity.EXTRA_EXPIRES,
+                android.os.SystemClock.elapsedRealtime() + remaining)
+            if (!chatId.isNullOrBlank()) putExtra(StellarCallManager.EXTRA_CHAT_ID, chatId)
         }
-
-        val answer = Intent(
-            context,
-            StellarIncomingCallActivity::class.java
-        ).apply {
-            // Notification action is a direct user gesture. Launching an Activity
-            // here is allowed on modern Android, unlike starting one from a
-            // background BroadcastReceiver or Telecom callback.
-            action = StellarIncomingCallActivity.ACTION_ANSWER
-            data = android.net.Uri.parse("stellar-call://incoming/$callId")
-            putExtra(StellarCallManager.EXTRA_CALL_ID, callId)
-            putExtra(
-                StellarCallManager.EXTRA_REMOTE_NICKNAME,
-                remoteNickname
-            )
-            putExtra(
-                StellarCallManager.EXTRA_CALL_KIND,
-                kind
-            )
-            if (!chatId.isNullOrBlank()) {
-                putExtra(
-                    StellarCallManager.EXTRA_CHAT_ID,
-                    chatId
-                )
-            }
-        }
-
-        val reject = Intent(
-            context,
-            StellarIncomingCallActivity::class.java
-        ).apply {
-            action = StellarIncomingCallActivity.ACTION_REJECT
-            data = android.net.Uri.parse("stellar-call://incoming/$callId")
-            putExtra(StellarCallManager.EXTRA_CALL_ID, callId)
-            putExtra(
-                StellarCallManager.EXTRA_REMOTE_NICKNAME,
-                remoteNickname
-            )
-            putExtra(
-                StellarCallManager.EXTRA_CALL_KIND,
-                kind
-            )
-            if (!chatId.isNullOrBlank()) {
-                putExtra(
-                    StellarCallManager.EXTRA_CHAT_ID,
-                    chatId
-                )
-            }
-        }
+        val answer = Intent(fullScreen).setAction(StellarIncomingCallActivity.ACTION_ANSWER)
+        val reject = Intent(fullScreen).setAction(StellarIncomingCallActivity.ACTION_REJECT)
 
         val fullScreenPending = PendingIntent.getActivity(
             context,
@@ -190,8 +136,9 @@ object StellarIncomingCallNotification {
                 .setCategory(
                     android.app.Notification.CATEGORY_CALL
                 )
-                .setTimeoutAfter(StellarCallManager.remaining(callId).coerceAtLeast(1L))
+                .setTimeoutAfter(remaining)
                 .setOnlyAlertOnce(true)
+                .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setContentIntent(contentPending)
