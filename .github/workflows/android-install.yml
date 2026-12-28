@@ -1,0 +1,70 @@
+name: Signed APK install and upgrade
+on:
+  push:
+    branches: [qa/android-install-56]
+    paths: ['.github/workflows/android-install.yml', 'android/test_install.sh']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      candidate:
+        type: string
+        required: true
+      previous:
+        type: string
+        required: true
+      previous_sha256:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 30, 31, 33, 34, 35, 36]
+    env:
+      API: ${{ matrix.api }}
+      PREVIOUS: ${{ inputs.previous || '0.1.15+55' }}
+      PREVIOUS_HASH: ${{ inputs.previous_sha256 || 'bdea7412e71721f80baceabca16a966b1f1b11624d48b8a0c056e13f414c38f3' }}
+      CANDIDATE: ${{ inputs.candidate || '0.1.16+56' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: inputs.candidate != ''
+        with:
+          name: stellar-playstore-release
+          path: candidate
+      - name: Verify the two signed packages
+        env:
+          FROM_BUILD: ${{ inputs.candidate != '' }}
+        run: |
+          set -euo pipefail
+          fetch_release() {
+            local version=$1 filename=$2 digest=$3
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]*$ ]]
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+            curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 180 \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/v${version/+/%2B}/app-release.apk" -o "$filename"
+            echo "$digest  $filename" | sha256sum -c -
+          }
+          fetch_release "$PREVIOUS" previous.apk "$PREVIOUS_HASH"
+          if [[ "$FROM_BUILD" == true ]]; then
+            (cd candidate && sha256sum -c app-release.apk.sha256)
+            cp candidate/app-release.apk current.apk
+          else
+            fetch_release "$CANDIDATE" current.apk 233038fe5cd82fe5f93837d5ae40d021fefa877a36a58f621da346fcde519e94
+          fi
+          [[ "${CANDIDATE##*+}" -gt "${PREVIOUS##*+}" ]]
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          fi
+          python3 android/verify_direct_apk.py previous.apk "$PREVIOUS"
+          python3 android/verify_direct_apk.py current.apk "$CANDIDATE"
+      - name: Clean install, launch and in-place update on a disposable emulator
+        run: bash android/test_install.sh
