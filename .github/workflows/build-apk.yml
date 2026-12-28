@@ -45,8 +45,13 @@ jobs:
       - name: Test Android policies and native delivery lifecycle
         run: cd android && ./gradlew :app:testDebugUnitTest --no-daemon
 
-      - name: Upload APK
+      - name: Label test build to avoid confusion with signed updates
+        run: |
+          cp build/app/outputs/flutter-apk/app-debug.apk Stellar-TEST-debug.apk
+          echo "Test devices only. This APK cannot update an official installation. Keep existing installs and data intact." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
           name: stellar-ecc-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          path: Stellar-TEST-debug.apk

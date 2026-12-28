@@ -1,11 +1,7 @@
 name: Play Store Android Release
 
-# The approved +56 merge can produce an APK artifact only. Subsequent
-# releases require an explicit main dispatch. No push can publish a release.
+# Only an explicit dispatch from main may use release credentials.
 on:
-  push:
-    branches: [main]
-    paths: [pubspec.yaml, '.github/workflows/playstore-release.yml']
   workflow_dispatch:
     inputs:
       version:
@@ -26,16 +22,14 @@ concurrency:
 
 jobs:
   release:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' &&
-       github.event.before == '67f21436147da895e9c11e321ad6c8101e5d17c0' &&
-       startsWith(github.event.head_commit.message, '[android-only] [sign-0.1.16+56] ')))
+    if: github.ref == 'refs/heads/main'
+    outputs:
+      previous: ${{ steps.baseline.outputs.previous }}
+      previous_sha256: ${{ steps.baseline.outputs.previous_sha256 }}
     runs-on: ubuntu-latest
     env:
       EXPECTED_CERT: 0149d51958c64c81acd1cf35e4ef62f17fbf9bfabb98cf90d3dd45d369c1a665
-      VERSION: ${{ github.event_name == 'push' && '0.1.16+56' || inputs.version }}
+      VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,7 +40,15 @@ jobs:
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]*$ ]]
           test "$VERSION" = "$(sed -n 's/^version: //p' pubspec.yaml)"
-          test "${VERSION##*+}" -gt 55
+          python3 -B -m unittest discover -s android
+      - name: Reject reused builds and select the upgrade baseline
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            python3 android/release_baseline.py "$VERSION" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -91,9 +93,7 @@ jobs:
           key_cert="$(keytool -exportcert -storetype JKS -keystore "$STELLAR_RELEASE_STORE_FILE" \
             -storepass:env STELLAR_RELEASE_STORE_PASSWORD -alias "$STELLAR_RELEASE_KEY_ALIAS" | sha256sum | cut -d' ' -f1)"
           test "$key_cert" = "$EXPECTED_CERT"
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            flutter build appbundle --release --no-pub
-          fi
+          flutter build appbundle --release --no-pub
           (cd android && ./gradlew :app:testReleaseUnitTest --no-daemon)
           flutter build apk --release --no-pub --build-name="${VERSION%+*}" --build-number="${VERSION##*+}"
       - name: Validate package, version, permissions, native alignment and signer
@@ -108,38 +108,12 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
           fi
           test -s "$apk" || { echo "::error::Release APK missing"; exit 1; }
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            python3 android/verify_play_bundle.py "$aab"
-            jarsigner -verify -certs "$aab"
-            aab_cert="$(keytool -J-Duser.language=en -printcert -jarfile "$aab" | awk '/SHA256:/{print $2}' | tr -d ':' | tr 'A-F' 'a-f')"
-            test "$aab_cert" = "$EXPECTED_CERT"
-            (cd "$(dirname "$aab")" && sha256sum app-release.aab > app-release.aab.sha256)
-          fi
-          "$tools/apksigner" verify --verbose --print-certs "$apk" > signer.txt || {
-            echo "::error::Could not verify APK signature"
-            exit 1
-          }
-          "$tools/aapt2" dump badging "$apk" > package.txt
-          "$tools/zipalign" -c -P 16 4 "$apk"
-          python3 - <<'PY'
-          import os, pathlib, re
-          def require(condition, message):
-              if not condition:
-                  raise SystemExit('::error::' + message)
-          report = pathlib.Path('signer.txt').read_text()
-          certs = re.findall(r'^Signer #\d+ certificate SHA-256 digest:\s*([a-fA-F0-9:]+)\s*$', report, re.M)
-          require([x.lower().replace(':','') for x in certs] == [os.environ['EXPECTED_CERT']], 'APK signer count or certificate mismatch')
-          require(re.search(r'^Verified using v[23] scheme .*: true$', report, re.M), 'Missing v2/v3 signature')
-          info = pathlib.Path('package.txt').read_text()
-          pkg = next((s for s in info.splitlines() if s.startswith('package:')), '')
-          print(pkg)
-          fields = dict(re.findall(r"(\w+)='([^']*)'", pkg))
-          version, code = os.environ['VERSION'].split('+')
-          for key, value in [('name','ecc.stellar.app'), ('versionName',version), ('versionCode',code)]:
-              require(fields.get(key) == value, f"Expected {key}={value}, got {fields.get(key)}")
-          require("targetSdkVersion:'36'" in info and "minSdkVersion:'26'" in info, 'SDK mismatch')
-          require("application-debuggable" not in info, 'Debug APK refused')
-          PY
+          python3 android/verify_play_bundle.py "$aab"
+          jarsigner -verify -certs "$aab"
+          aab_cert="$(keytool -J-Duser.language=en -printcert -jarfile "$aab" | awk '/SHA256:/{print $2}' | tr -d ':' | tr 'A-F' 'a-f')"
+          test "$aab_cert" = "$EXPECTED_CERT"
+          (cd "$(dirname "$aab")" && sha256sum app-release.aab > app-release.aab.sha256)
+          python3 android/verify_direct_apk.py "$apk" "$VERSION" --metadata "$(dirname "$apk")/android-release.json"
           apk_cert="$EXPECTED_CERT"
           (cd "$(dirname "$apk")" && sha256sum app-release.apk > app-release.apk.sha256)
           echo "Verified $VERSION at $GITHUB_SHA with certificate $apk_cert"
@@ -154,6 +128,7 @@ jobs:
           path: |
             build/app/outputs/flutter-apk/app-release.apk
             build/app/outputs/flutter-apk/app-release.apk.sha256
+            build/app/outputs/flutter-apk/android-release.json
       - name: Archive Play bundle only on request
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
@@ -165,13 +140,24 @@ jobs:
             build/app/outputs/bundle/release/app-release.aab.sha256
             build/app/outputs/mapping/release/mapping.txt
 
-  publish:
+  install:
     needs: release
+    uses: ./.github/workflows/android-install.yml
+    with:
+      candidate: ${{ inputs.version }}
+      previous: ${{ needs.release.outputs.previous }}
+      previous_sha256: ${{ needs.release.outputs.previous_sha256 }}
+
+  publish:
+    needs: [release, install]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: stellar-playstore-release
@@ -180,9 +166,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          BASE: ${{ needs.release.outputs.previous }}
+          BASE_DIGEST: ${{ needs.release.outputs.previous_sha256 }}
         shell: bash
         run: |
           set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            python3 android/release_baseline.py "$VERSION" > current-base
+          printf 'previous=%s\nprevious_sha256=%s\n' "$BASE" "$BASE_DIGEST" | diff - current-base
           mapfile -t apks < <(find verified -type f -name app-release.apk)
           test "${#apks[@]}" -eq 1
           cd "$(dirname "${apks[0]}")"
@@ -192,7 +183,7 @@ jobs:
             echo "::error::Tag already exists. Never replace a distributed build."
             exit 1
           fi
-          gh release create "v$VERSION" app-release.apk app-release.apk.sha256 \
+          gh release create "v$VERSION" app-release.apk app-release.apk.sha256 android-release.json \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Stellar ECC $VERSION — Android" \
             --notes "Signed Android APK for Stellar ECC $VERSION. Optional on-device domain and attachment checks with Vulcan and I-WORKS Cyber Lab."
