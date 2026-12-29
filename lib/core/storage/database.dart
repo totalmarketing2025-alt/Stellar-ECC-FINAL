@@ -8,6 +8,7 @@ import 'package:sqlcipher_flutter_libs/sqlcipher_flutter_libs.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../security/platform_key_store.dart';
+import '../network/usage_counts.dart';
 import 'contact_trust.dart';
 import 'call_invite_cache.dart';
 
@@ -1522,14 +1523,21 @@ class MessageDao {
 
   /// Mark transport submission without downgrading an acknowledged message.
   Future<void> markSent(String messageId) async {
+    final firstSend = _db.select(
+      "SELECT 1 FROM message WHERE message_id = ? AND status = 'sending'", [messageId],
+    ).isNotEmpty;
     _db.execute(
       "UPDATE message SET status = 'sent' "
       "WHERE message_id = ? AND status IN ('sending', 'sent')",
       [messageId],
     );
+    if (firstSend && _db.updatedRows == 1) UsageCounts.sent++;
   }
 
   Future<void> markDelivered(String messageId) async {
+    final firstReceipt = _db.select(
+      "SELECT 1 FROM message WHERE message_id = ? AND delivered_at IS NULL", [messageId],
+    ).isNotEmpty;
     _db.execute(
       "UPDATE message SET status = 'delivered', "
       "delivered_at = COALESCE(delivered_at, ?) "
@@ -1537,6 +1545,7 @@ class MessageDao {
       "AND status IN ('sending', 'sent', 'delivered', 'keyChanged')",
       [DateTime.now().millisecondsSinceEpoch ~/ 1000, messageId],
     );
+    if (firstReceipt && _db.updatedRows == 1) UsageCounts.delivered++;
   }
 
   Future<bool> markDeliveredByToken(Uint8List deliveryToken) async {
@@ -1623,6 +1632,8 @@ class MessageDao {
     final delivered = counts['delivered'] as int? ?? 0;
     final unread = counts['unread'] as int? ?? 0;
 
+    final firstReceipt = total > 0 && (delivered == total || unread == total) &&
+        _db.select("SELECT 1 FROM message WHERE message_id = ? AND delivered_at IS NULL", [messageId]).isNotEmpty;
     if (total > 0 && unread == total) {
       _db.execute(
         "UPDATE message SET status = 'read', "
@@ -1638,6 +1649,7 @@ class MessageDao {
         [now, messageId],
       );
     }
+    if (firstReceipt && _db.updatedRows == 1) UsageCounts.delivered++;
     return true;
   }
 

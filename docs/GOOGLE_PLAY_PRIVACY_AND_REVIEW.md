@@ -8,6 +8,7 @@ production configuration and complete the Play Console forms before release.
 
 | Data area | Evidence in the code/service | Play Console review needed |
 | --- | --- | --- |
+| Presence and operations | Authenticated server connection times, device/registration IDs, client platform and version, registration date, plus aggregate delivery and call outcome counts | Disclose moderator access and heartbeat behavior. Review retention (30 days for presence and moderator actions, 24 hours of aggregate client metrics plus hourly cleanup) and account deletion. Registration date stays with the account. |
 | Account identifiers | Nickname and public Signal identity/pre-key bundle in Directory | Select the closest account identifier / other user ID category; confirm whether nickname is treated as personal data in the app’s regions. |
 | Profile media | Optional profile photo stored by Directory; local encrypted profile-photo cache | Confirm the photo data type, purpose, and whether profile photos are considered public/shared. |
 | Messages and attachments | Local encrypted app database; relay stores temporary encrypted envelopes; moderator inbox stores report/moderation messages and attachment metadata | Inspect every message/attachment path and SDK behavior; distinguish local-only chat content from content intentionally sent in reports. |

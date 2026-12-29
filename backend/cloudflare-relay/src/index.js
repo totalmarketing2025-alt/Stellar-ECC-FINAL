@@ -2371,6 +2371,26 @@ export class RelayRoom {
     });
   }
 
+  // Presence is best-effort. Never block delivery or authentication on analytics.
+  recordPresence(ws, closed = false, counts = null) {
+    try {
+      const a = ws.deserializeAttachment();
+      if (!this.env.MODERATION || !a?.authenticated || !a.presenceId) return;
+      const now = Date.now();
+      if (!closed && now - (a.lastPresenceAt || 0) < 45000) return;
+      if (!closed) ws.serializeAttachment({ ...a, lastPresenceAt: now });
+      const target = this.env.MODERATION.get(this.env.MODERATION.idFromName("global"));
+      const payload = {
+        nickname: a.peer, sid: a.presenceId, registration: a.registrationId,
+        device: a.deviceId, platform: a.platform, version: a.version,
+        started: a.authenticatedAt, at: now, closed, counts,
+      };
+      this.ctx.waitUntil(target.fetch("https://moderation.internal/presence", {
+        method: "POST", body: JSON.stringify(payload),
+      }).then(r => r.body?.cancel()).catch(() => console.warn("PRESENCE_UPDATE_FAILED")));
+    } catch (_) { /* Disconnect cleanup can race hibernation. */ }
+  }
+
   async webSocketMessage(ws, message) {
 
     const attachment = ws.deserializeAttachment() || {};
@@ -2556,6 +2576,12 @@ export class RelayRoom {
         }
         ws.serializeAttachment({
           deviceId:authDeviceId, registrationId:authRegistrationId,
+          presenceId: crypto.randomUUID(),
+          platform: ["android","windows","ios"].includes(response.clientPlatform)
+            ? response.clientPlatform : "unknown",
+          version: typeof response.clientVersion === "string" &&
+            /^[0-9]{1,4}([.][0-9]{1,4}){2}([+][0-9]{1,10})?$/.test(response.clientVersion)
+            ? response.clientVersion : null,
           replaying: Boolean(this.sharded),
           peer: attachment.peer,
           authenticated: true,
@@ -2576,6 +2602,8 @@ export class RelayRoom {
           }
         }
         ws.send(RELAY_AUTH_OK);
+        this.recordPresence(ws);
+        if (response.clientPlatform && this.env.MODERATION) ws.send("STELLAR_PRESENCE_START_V1");
 
         /*
          * Queue is flushed only after authentication succeeds.
@@ -2606,6 +2634,21 @@ export class RelayRoom {
       } catch (_) {}
       return;
     }
+
+    const ping = "STELLAR_PRESENCE_V1:";
+    if (typeof message === "string" && message.startsWith(ping)) {
+      if (message.length > 96) return;
+      try {
+        const counts = JSON.parse(message.slice(ping.length));
+        if (Array.isArray(counts) && counts.length === 4 &&
+            counts.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 10000)) {
+          this.recordPresence(ws, false, counts);
+        }
+      } catch (_) { /* Ignore invalid optional counters. */ }
+      return;
+    }
+    // Legacy clients do not negotiate the periodic signal.
+    if (attachment.platform === "unknown") this.recordPresence(ws);
 
     /*
      * Sender-side receipt protocol:
@@ -2969,12 +3012,14 @@ export class RelayRoom {
   }
 
   async webSocketClose(ws) {
+    this.recordPresence(ws, true);
     try {
       ws.close();
     } catch (_) {}
   }
 
   async webSocketError(ws) {
+    this.recordPresence(ws, true);
     try {
       ws.close();
     } catch (_) {}
@@ -3028,11 +3073,77 @@ async function quoteIndex(day) {
   return new DataView(hash).getUint32(0) % dailyQuotes.length;
 }
 
+// Session leases are independent so closing one device cannot log another out.
+const PRESENCE_TTL = 150000;
+function presenceSnapshot(sql, users, accounts, now) {
+  const directory = new Map((accounts || []).map(a => [a.nickname, a]));
+  const profiles = new Map();
+  for (const nickname of new Set(users)) {
+    const a = directory.get(nickname);
+    profiles.set(nickname, {
+      nickname, registeredAt: a?.registeredAt ?? null, lastSeen: null,
+      status: "unknown", platforms: new Set(a?.platforms || []),
+      devices: new Set(), versions: new Set(),
+    });
+  }
+  for (const r of sql.exec("SELECT * FROM moderator_presence ORDER BY seen DESC").toArray()) {
+    const p = profiles.get(r.nickname);
+    const a = directory.get(r.nickname);
+    if (!p || (a?.registrationId != null && r.reg !== a.registrationId) ||
+        (p.registeredAt && r.started < p.registeredAt)) continue;
+    const first = p.lastSeen == null;
+    p.lastSeen = Math.max(p.lastSeen || 0, r.seen);
+    if (r.platform !== "unknown") p.platforms.add(r.platform);
+    if (r.version && !p.versions.size) p.versions.add(r.version);
+    if (!r.closed && now - r.seen <= PRESENCE_TTL) {
+      p.status = "online";
+      p.devices.add(r.device);
+    } else if (first) {
+      if (r.closed || r.platform !== "unknown") p.status = "offline";
+    }
+  }
+  const rows = [...profiles.values()].map(p => ({
+    ...p, platforms: [...p.platforms], devices: p.devices.size, versions: [...p.versions],
+  }));
+  const count = fn => rows.filter(fn).length;
+  const day = 86400000;
+  const formatter = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Skopje" });
+  const date = t => formatter.format(t);
+  const today = date(now);
+  const totals = { total: rows.length, unknownPlatform: count(p => !p.platforms.length),
+    newToday: count(p => p.registeredAt && date(p.registeredAt) === today),
+    missingRegistration: count(p => !p.registeredAt),
+    growth: Array.from({length: 7}, (_, i) => count(p => p.registeredAt &&
+      Math.floor((now - p.registeredAt) / day) === 6 - i)),
+  };
+  for (const key of ["online", "offline", "unknown"]) totals[key] = count(p => p.status === key);
+  for (const key of ["android", "windows", "ios"]) totals[key] = count(p => p.platforms.includes(key));
+  for (const days of [1,7,30]) totals["active" + days] = count(p => p.lastSeen && now - p.lastSeen <= days * day);
+  // Build reference matches the accompanying Stellar release, not a client-supplied maximum.
+  for (const p of rows) {
+    const v = p.versions[0];
+    if (!v?.includes("+")) continue;
+    p.olderBuild = Number(v.split("+")[1]) < 57;
+  }
+  totals.olderBuild = count(p => p.olderBuild);
+  return { asOf: now, totals, profiles: rows };
+}
+
 export class ModerationRoom {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
 
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS moderator_usage (
+      minute INTEGER PRIMARY KEY, sent INTEGER, delivered INTEGER, completed INTEGER, failed INTEGER
+    )`);
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS moderator_activity (
+      action TEXT NOT NULL, at INTEGER NOT NULL
+    )`);
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS moderator_presence (
+      sid TEXT PRIMARY KEY, nickname TEXT NOT NULL, reg INTEGER, device INTEGER,
+      platform TEXT, version TEXT, started INTEGER, seen INTEGER, closed INTEGER
+    )`);
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS moderation_reports (
         report_id TEXT PRIMARY KEY,
@@ -4162,6 +4273,7 @@ export class ModerationRoom {
       return Response.json({ error: "Invalid account deletion" }, { status: 400 });
     }
 
+    this.ctx.storage.sql.exec("DELETE FROM moderator_presence WHERE nickname = ?", nickname);
     const ownedStories = this.ctx.storage.sql.exec(
       `SELECT story_id FROM stellar_stories WHERE owner = ?`, nickname,
     ).toArray();
@@ -4216,9 +4328,55 @@ export class ModerationRoom {
   async fetch(request) {
     const url = new URL(request.url);
 
+    const result = await this.routeRequest(request, url);
+    if (request.method === "POST" && result.ok && url.pathname.startsWith("/v1/moderation/admin/")) {
+      const path = url.pathname.slice("/v1/moderation/admin/".length);
+      const action = path === "login" || path === "verify" ? "Sign in"
+        : path === "broadcasts" ? "Broadcast published"
+        : path.startsWith("reports/") && path.endsWith("/status") ? "Report updated"
+        : path.startsWith("guard-cases/") && path.endsWith("/decision") ? "Guard decision" : null;
+      if (action) {
+        try { this.ctx.storage.sql.exec("INSERT INTO moderator_activity VALUES (?,?)", action, Date.now()); }
+        catch (_) { console.warn("ADMIN_ACTIVITY_UNAVAILABLE"); }
+      }
+    }
+    return result;
+  }
+
+  async routeRequest(request, url) {
+    // This address is only reachable via the internal Durable Object binding.
+    if (url.href === "https://moderation.internal/presence" && request.method === "POST") {
+      const e = await request.json();
+      if (!validRelayPeer(e.nickname) || !e.sid || !Number.isSafeInteger(e.at) ||
+          Math.abs(Date.now() - e.at) > PRESENCE_TTL) return new Response(null, {status:400});
+      const sql = this.ctx.storage.sql;
+      const write = sql.exec(`INSERT INTO moderator_presence
+        (sid,nickname,reg,device,platform,version,started,seen,closed)
+        VALUES (?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(sid) DO UPDATE SET seen=excluded.seen,closed=excluded.closed
+        WHERE closed=0 AND (excluded.seen > seen OR (excluded.seen = seen AND excluded.closed = 1)) RETURNING sid`,
+        e.sid,e.nickname,e.registration,e.device,e.platform,e.version,e.started,e.at,e.closed ? 1 : 0).toArray();
+      if (write.length && e.counts?.some(n => n > 0)) {
+        sql.exec(`INSERT INTO moderator_usage VALUES (?,?,?,?,?)
+          ON CONFLICT(minute) DO UPDATE SET sent=sent+excluded.sent,delivered=delivered+excluded.delivered,
+          completed=completed+excluded.completed,failed=failed+excluded.failed`,
+          Math.floor(e.at / 60000), ...e.counts);
+      }
+      return new Response(null, {status:204});
+    }
+
     // Only the scheduled handler calls this private Durable Object URL.
     if (url.href === "https://moderation.internal/daily-quote" && request.method === "POST") {
       const now = Date.now();
+      this.ctx.storage.sql.exec("DELETE FROM moderator_presence WHERE seen < ?", now - 30 * 86400000);
+      this.ctx.storage.sql.exec("DELETE FROM moderator_activity WHERE at < ?", now - 30 * 86400000);
+      // Compact old reconnects without discarding overlapping live sessions.
+      this.ctx.storage.sql.exec(`DELETE FROM moderator_presence WHERE seen < ?
+        AND rowid IN (SELECT rowid FROM (
+          SELECT rowid,ROW_NUMBER() OVER (PARTITION BY nickname,reg,device,platform ORDER BY seen DESC,rowid DESC) AS rn
+          FROM moderator_presence) WHERE rn > 1)`,
+        now - PRESENCE_TTL);
+      this.ctx.storage.sql.exec("DELETE FROM moderator_usage WHERE minute < ?", Math.floor(now / 60000) - 1440);
       const slot = quoteSlot(now);
       if (!slot) return Response.json({ result: "before-schedule" });
       const index = await quoteIndex(slot.day);
@@ -4379,6 +4537,7 @@ export class ModerationRoom {
             { status: 502 });
         }
         const room = this.env.RELAY.get(this.env.RELAY.idFromName("global"));
+        this.ctx.storage.sql.exec("DELETE FROM moderator_presence WHERE nickname = ?", result.targetNickname);
         const cleanup = await room.fetch(new Request(
           "https://relay.internal/v1/internal/guard-revoke", {
             method: "POST",
@@ -4666,7 +4825,8 @@ export class ModerationRoom {
       }));
 
       return Response.json(
-        { users, wantedModeUsers },
+        { users, wantedModeUsers,
+          presence: presenceSnapshot(this.ctx.storage.sql, users, data.accounts, Date.now()) },
         { headers: { "Cache-Control": "no-store" } },
       );
     }
@@ -4709,7 +4869,13 @@ export class ModerationRoom {
         )
         .one();
 
-      return Response.json({ stats });
+      const sql = this.ctx.storage.sql;
+      return Response.json({ stats: { ...stats, moderationBytes: sql.databaseSize ?? null,
+        usage: sql.exec(`SELECT COALESCE(SUM(sent),0) AS sent,COALESCE(SUM(delivered),0) AS delivered,
+          COALESCE(SUM(completed),0) AS completed,COALESCE(SUM(failed),0) AS failed
+          FROM moderator_usage WHERE minute > ?`, Math.floor(dayAgo / 60000)).one(),
+        recentActions: sql.exec("SELECT action, at FROM moderator_activity ORDER BY at DESC LIMIT 10").toArray(),
+      } }, {headers: {"Cache-Control": "no-store"}});
     }
 
     if (

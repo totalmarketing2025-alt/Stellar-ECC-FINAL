@@ -13,6 +13,7 @@ import 'call_platform_bridge.dart';
 import 'call_service.dart';
 import 'call_signal_router.dart';
 import '../security/debug_event.dart';
+import '../network/usage_counts.dart';
 
 class CallCoordinator {
   final CheckCallPeers checkCallPeers;
@@ -606,6 +607,10 @@ class CallCoordinator {
       return;
     }
 
+    if (terminal && _activeCallIsOutgoing) {
+      if (outcome == 'completed') UsageCounts.completed++;
+      if (outcome == 'failed') UsageCounts.failed++;
+    }
     int? durationSeconds;
     if (terminal && session.connectedAt != null) {
       durationSeconds = DateTime.now()

@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:crypto/crypto.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/status.dart' as ws_status;
 
 import 'directory_client.dart';
+import 'usage_counts.dart';
 import '../calls/call_signal_cipher.dart';
 import 'envelope.dart';
 import '../crypto/signal_stores.dart';
@@ -254,6 +256,7 @@ class RelayClient {
   Future<void> Function()? onReady;
   bool? _ready;
   Timer? _reconnectTimer;
+  Timer? _presenceTimer;
   Future<void>? _connectFuture;
   DateTime? _lastPowerResume;
   Completer<void>? _authCompleter;
@@ -672,6 +675,25 @@ class RelayClient {
               return;
             }
 
+            // Only upgraded relays request keepalives, after authentication.
+            if (data == 'STELLAR_PRESENCE_START_V1' &&
+                identical(_channel, connectedChannel) && _ready == true) {
+              _presenceTimer?.cancel();
+              _presenceTimer = Timer.periodic(const Duration(seconds: 60), (timer) {
+                if (!identical(_channel, connectedChannel) || _ready != true) {
+                  timer.cancel();
+                  return;
+                }
+                try {
+                  connectedChannel.sink.add('STELLAR_PRESENCE_V1:${jsonEncode(UsageCounts.snapshot())}');
+                  UsageCounts.reset();
+                } catch (_) {
+                  timer.cancel();
+                }
+              });
+              return;
+            }
+
             if (data == _authOk) {
               if (identical(_channel, channel)) {
                 _backoffMs = 250;
@@ -781,6 +803,10 @@ class RelayClient {
 
       final payload = jsonEncode({
         'challenge': challenge,
+        'clientPlatform': defaultTargetPlatform.name.toLowerCase(),
+        'clientVersion': const String.fromEnvironment(
+          'STELLAR_VERSION', defaultValue: '0.2.0+57',
+        ),
         'deviceId': deviceId,
         'registrationId': registrationId,
         'signature': base64Encode(signature),
@@ -806,6 +832,8 @@ class RelayClient {
   }
 
   void _handleDisconnect() {
+    _presenceTimer?.cancel();
+    _presenceTimer = null;
     final completer = _authCompleter;
     if (completer != null && !completer.isCompleted) {
       completer.completeError(
@@ -1456,6 +1484,7 @@ class RelayClient {
   }
 
   Future<void> disconnect() async {
+    UsageCounts.reset();
     _manuallyDisconnected = true;
     _lastPowerResume = null;
     _reconnectTimer?.cancel();

@@ -3457,7 +3457,7 @@ export class DirectoryStore {
         }
 
         await ensureGuardCode(txn, nickname, {
-          nickname,
+          nickname, registeredAt: Date.now(),
           bundle: body.bundle,
         });
         return { registered: true };
@@ -3568,7 +3568,20 @@ export class DirectoryStore {
 
       users.sort((a, b) => a.localeCompare(b));
 
-      return json({ users });
+      // Private metadata stays on the authenticated internal route.
+      const accounts = [];
+      for (const value of result.values()) {
+        if (!validNickname(value?.nickname)) continue;
+        const pushes = value.pushRegistrations ?? [value.push];
+        accounts.push({
+          nickname: value.nickname,
+          registeredAt: value.registeredAt ?? null,
+          registrationId: value.bundle?.registrationId ?? null,
+          platforms: [...new Set((Array.isArray(pushes) ? pushes : [])
+            .map(p => p?.platform).filter(p => p === "android" || p === "ios"))],
+        });
+      }
+      return json({ users, accounts });
     }
 
     if (request.method === "GET" && url.pathname === "/v1/users") {
