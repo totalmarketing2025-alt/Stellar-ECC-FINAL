@@ -17,6 +17,25 @@ Before ringback, microphone or camera capture, call history or invitations, the 
 3. Distribute signed updates together for Android and Windows. Test new-to-new, old-to-new, new-to-old and mixed groups. Old callers cannot be given a new explanatory screen without updating their installed code and may experience a timeout. A prior debug build labeled +57 without compatibility checks should also be replaced.
 4. For rollback keep the compatible relay deployed. Stop distribution of the affected client and issue a corrective update. Never enable plaintext fallback.
 
+### Verify the active Relay
+
+For the production Worker, keep the Cloudflare production branch set to
+`main`. The command for other branches must only upload a version
+(`npx wrangler versions upload`). Using `wrangler deploy` for a test branch
+replaces the Worker serving all users. Keep the production command separate.
+
+1. Read the Worker version ID and Git tag in the successful Relay Deploy job.
+   Check that the latest deployment routes 100% to that exact ID.
+2. Under `backend/cloudflare-relay`, run
+   `node scripts/verify-relay.mjs health "$VERSION" "$TAG"` with those values.
+   It requires four fresh replies, numeric V2, the expected Worker ID and tag,
+   and all wake configuration flags. HTTP 200 alone is insufficient.
+3. After pushing a test branch, check the Cloudflare build and repeat step 2.
+   A preview upload must leave the active ID unchanged. A mismatch blocks
+   rollout until the production version and deployment history are reconciled.
+4. Confirm a signed invite wakes a locked Android test phone. A health check
+   cannot establish push delivery, successful TURN media or device permissions.
+
 ## Contact verification
 
 Open Security Center and select a direct conversation, or open a contact profile and choose the safety number. Compare all 60 digits in person or via an independently trusted channel. Android can scan the other person's QR. Windows uses manual comparison. A check applies locally. To verify both ends, perform the comparison on both devices.
@@ -32,6 +51,15 @@ V2 carries the signed call payload inside a pairwise Signal message, including o
 Security Center has an optional TURN-only mode for new calls. It requires authenticated TURN endpoints and rejects non-relay candidates. Test a Wi-Fi/mobile switch, reconnect and TURN failure before relying on it. A relay operator still observes network addresses. Enabling this mode may increase latency or prevent a call.
 
 The separate push wake omits the chat ID. The relay still processes sender and recipient, call ID, kind, event, timing and group wake information. Routing metadata, traffic size and timing remain observable. This is not Sealed Sender. App diagnostics use debug-only fixed event codes. Android provides redacted public call notifications and hides the caller on the native locked incoming screen. Check OS settings, Telecom, Flutter lock-screen behavior and third-party SDK diagnostics independently. Review ML Kit data disclosures before release. Scanning is optional and does not submit a QR for a server-side comparison.
+
+## Blocking and queued messages
+
+Block a contact while offline and again during an attachment upload. A pending
+direct envelope must stay local while blocked, including after reconnection.
+Unblocking permits a retry within the original deadline. Confirming a replacement
+key retires the previous queue and requires an explicit resend. Check that a
+group call with any blocked participant or unresolved key change is rejected.
+Existing group chat membership is preserved.
 
 ## Required checks before wider use
 
