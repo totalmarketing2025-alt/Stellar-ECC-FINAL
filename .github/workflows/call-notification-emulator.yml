@@ -1,16 +1,34 @@
 name: Android incoming call notification
 on:
   workflow_dispatch:
-  push:
-    branches: [block6-android-call-tap-20261226]
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/call-notification-emulator.yml'
+      - 'android/**'
+      - 'lib/**'
+      - 'assets/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'l10n.yaml'
+      - 'test/*notification*'
+      - 'test/security/**'
+
 permissions:
   contents: read
+
+concurrency:
+  group: call-notification-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 23
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -20,39 +38,64 @@ jobs:
           flutter-version: '3.27.4'
           channel: stable
           cache: true
-      - name: Build instrumented test APKs
+      - name: Build offline debug and instrumentation APKs
+        timeout-minutes: 19
         run: |
+          set -euo pipefail
+          test -c /dev/kvm || { echo "::error::KVM is required for the Android 15 test"; exit 1; }
           flutter pub get
-          flutter build apk --debug --target-platform android-x64
+          flutter gen-l10n
+          # This job only. The fixture must never register a real identity or use FCM.
+          test ! -e android/app/src/debug/AndroidManifest.xml
+          cat > android/app/src/debug/AndroidManifest.xml <<'MANIFEST'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+                    xmlns:tools="http://schemas.android.com/tools">
+              <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+          </manifest>
+          MANIFEST
+          # The tracked wrapper launcher is missing a shebang. Flutter supplies its missing JAR.
+          if [[ "$(head -c 2 android/gradlew)" != '#!' ]]; then
+            sed -i '1i#!/bin/sh' android/gradlew
+          fi
+          flutter build apk --no-pub --debug --target-platform android-x64
           cd android
-          ./gradlew :app:assembleDebugAndroidTest
+          ./gradlew -Ptarget-platform=android-x64 :app:assembleDebugAndroidTest
           ./gradlew --stop
-      - name: Exercise system notification intents on Android 15
+      - name: Exercise notification privacy and call actions on Android 15
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           sudo chown "$(id -un)" /dev/kvm
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           image='system-images;android-35;google_apis;x86_64'
-          timeout 200 "$sdk/sdkmanager" "$image" emulator platform-tools >/dev/null
-          df -h /
+          timeout -k 10s 300s "$sdk/sdkmanager" "$image" emulator platform-tools >/dev/null
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          adb version
-          adb start-server
-          export ANDROID_USER_HOME="$HOME/.android"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          export ANDROID_SERIAL=emulator-5554
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/stellar-avd"
           mkdir -p "$ANDROID_AVD_HOME"
           avd="$ANDROID_AVD_HOME/stellar.avd"
           "$sdk/avdmanager" create avd --name stellar --package "$image" --path "$avd" --device pixel_5 --force <<< no
-          "$sdk/avdmanager" list avd
           test -s "$avd/config.ini"
           if [[ ! -s "$ANDROID_AVD_HOME/stellar.ini" ]]; then
             printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd" > "$ANDROID_AVD_HOME/stellar.ini"
           fi
-          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -x stellar
-          "$ANDROID_HOME/emulator/emulator" -avd stellar -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot -no-metrics -cores 2 -memory 2048 > /tmp/stellar-emu.log 2>&1 &
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd stellar -port 5554 -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot -no-metrics -cores 2 -memory 2048 > "$RUNNER_TEMP/stellar-emu.log" 2>&1 &
           emulator_pid=$!
-          trap 'tail -30 /tmp/stellar-emu.log; timeout 8 adb logcat -d -s AndroidRuntime:E TestRunner:I ActivityTaskManager:W | tail -100 || true' EXIT
-          for n in {1..90}; do
+          cleanup() {
+            local status=$?
+            set +e
+            if (( status != 0 )); then
+              tail -30 "$RUNNER_TEMP/stellar-emu.log"
+              timeout 8 adb logcat -d -s AndroidRuntime:E TestRunner:I | tail -80
+            fi
+            timeout 8 adb emu kill >/dev/null 2>&1
+            kill "$emulator_pid" 2>/dev/null
+            exit "$status"
+          }
+          trap cleanup EXIT
+          deadline=$((SECONDS + 230))
+          while (( SECONDS < deadline )); do
             kill -0 "$emulator_pid" || exit 1
             if timeout 4 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
             sleep 2
@@ -60,7 +103,15 @@ jobs:
           timeout 10 adb shell getprop sys.boot_completed | grep -q 1
           timeout 10 adb shell wm dismiss-keyguard
           timeout 10 adb shell input keyevent 82
-          timeout 60 adb install -t -g build/app/outputs/flutter-apk/app-debug.apk
-          timeout 60 adb install -t -g "$(find build/app/outputs/apk/androidTest -name '*.apk' | head -1)"
-          timeout 125 adb shell am instrument -w ecc.stellar.app.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/calls.log
-          grep -q 'OK (4 tests)' /tmp/calls.log
+          timeout 10 adb shell settings put system screen_off_timeout 600000
+          timeout 10 adb shell cmd connectivity airplane-mode enable
+          timeout 10 adb shell svc wifi disable
+          test "$(timeout 10 adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          mapfile -t tests < <(find build/app/outputs/apk/androidTest -name '*.apk')
+          test "${#tests[@]}" -eq 1
+          timeout 60 adb install -t build/app/outputs/flutter-apk/app-debug.apk
+          timeout 60 adb install -t "${tests[0]}"
+          timeout 10 adb shell pm grant ecc.stellar.app android.permission.POST_NOTIFICATIONS
+          timeout 180 adb shell am instrument -w -e class ecc.stellar.app.IncomingNotificationTest \
+            ecc.stellar.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/calls.log"
+          grep -Fq 'OK (6 tests)' "$RUNNER_TEMP/calls.log"

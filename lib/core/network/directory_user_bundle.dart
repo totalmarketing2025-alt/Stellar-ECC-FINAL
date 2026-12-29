@@ -7,6 +7,7 @@ class DirectoryUserBundle {
     required this.signedPreKeyId,
     required this.signedPreKey,
     required this.signedPreKeySignature,
+    this.callCapability,
     this.preKeyId,
     this.preKey,
   });
@@ -14,6 +15,10 @@ class DirectoryUserBundle {
   final String nickname;
 
   final int registrationId;
+
+  // Optional on older clients. Do not reject a valid chat bundle for a
+  // missing or unknown calling capability.
+  final Object? callCapability;
 
   final int deviceId;
 
@@ -108,6 +113,7 @@ class DirectoryUserBundle {
 
     return DirectoryUserBundle(
       nickname: nickname,
+      callCapability: bundle['callCapability'],
       registrationId: registrationId,
       deviceId: deviceId,
       identityKey: identityKey,

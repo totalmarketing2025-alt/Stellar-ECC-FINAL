@@ -11,7 +11,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
-import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -136,8 +135,8 @@ object StellarEdgeLighting {
                     })
                     start()
                 }
-            } catch (error: Throwable) {
-                Log.w("StellarEdge", "Edge overlay unavailable; notification remains", error)
+            } catch (_: Throwable) {
+                debugEvent("EDGE_OVERLAY_FAILED")
                 clearCurrent()
             }
         }

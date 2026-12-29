@@ -9,8 +9,10 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/status.dart' as ws_status;
 
 import 'directory_client.dart';
+import '../calls/call_signal_cipher.dart';
 import 'envelope.dart';
 import '../crypto/signal_stores.dart';
+import '../security/debug_event.dart';
 
 class RelayDelivery {
   const RelayDelivery({
@@ -66,7 +68,10 @@ class RelayClient {
   RelayClient({
     required this.relayUrl,
     required this.identityStore,
+    this.callCipher,
   });
+
+  final CallSignalCipher? callCipher;
 
   final String relayUrl;
   final StellarIdentityKeyStore identityStore;
@@ -351,9 +356,9 @@ class RelayClient {
       _pendingDeliveries.clear();
       _expectedChunkBinary = null;
 
-      print('RELAY_DEBUG: BEFORE_READY peer=$peer');
+      debugEvent('RELAY_BEFORE_READY');
       await connectedChannel.ready.timeout(const Duration(seconds: 8));
-      print('RELAY_DEBUG: AFTER_READY peer=$peer');
+      debugEvent('RELAY_AFTER_READY');
 
       if (!identical(_channel, channel) || _manuallyDisconnected) {
         await channel.sink.close(ws_status.normalClosure);
@@ -681,7 +686,7 @@ class RelayClient {
                 final readyCallback = onReady;
                 if (readyCallback != null) {
                   unawaited(readyCallback().catchError((Object error) {
-                    print('RELAY_READY_CALLBACK_FAILED: $error');
+                    debugEvent('RELAY_READY_CALLBACK_FAILED');
                   }));
                 }
               }
@@ -971,6 +976,7 @@ class RelayClient {
     Uint8List envelopeBytes, {
     String? receiptId,
     void Function(int receivedBytes, int totalBytes)? onProgress,
+    FutureOr<bool> Function()? canContinue,
   }) async {
     if (envelopeBytes.isEmpty ||
         envelopeBytes.length > _uploadMaxBytes) {
@@ -1070,7 +1076,7 @@ class RelayClient {
 
         pending.add((
           index: index,
-          ack: _sendUploadChunkWithRetry(channel, uploadId, index, frame),
+          ack: _sendUploadChunkWithRetry(channel, uploadId, index, frame, canContinue),
         ));
       }
 
@@ -1106,10 +1112,12 @@ class RelayClient {
               : 1;
     }
 
+    if (canContinue != null && !await canContinue()) {
+      throw StateError('Upload retired');
+    }
     if (!identical(_channel, channel) || _ready != true) {
       throw StateError('Relay disconnected before upload completion');
     }
-
     final doneFuture = _waitForUploadAck(uploadId, 'done');
     channel.sink.add(
       '$_uploadDonePrefix${jsonEncode({
@@ -1135,8 +1143,15 @@ class RelayClient {
     String uploadId,
     int index,
     Uint8List frame,
+    FutureOr<bool> Function()? canContinue,
   ) async {
     for (var attempt = 0; attempt < 3; attempt++) {
+      if (canContinue != null && !await canContinue()) {
+        throw StateError('Upload retired');
+      }
+      if (!identical(_channel, channel) || _ready != true) {
+        throw StateError('Relay disconnected during attachment upload');
+      }
       final ackFuture = _waitForUploadAck(
         uploadId,
         'chunk',
@@ -1184,7 +1199,13 @@ class RelayClient {
     required Uint8List envelopeBytes,
     void Function(int receivedBytes, int totalBytes)? onUploadProgress,
     String wakeKind = 'message',
+    FutureOr<bool> Function()? canContinue,
   }) async {
+    final before = _channel;
+    if (canContinue != null && !await canContinue()) {
+      throw StateError('Send retired');
+    }
+    if (!identical(before, _channel)) throw StateError('Relay changed');
     final id = receiptId.trim();
     if (id.isEmpty) {
       throw ArgumentError.value(receiptId, 'receiptId', 'Must not be empty');
@@ -1207,6 +1228,7 @@ class RelayClient {
         envelopeBytes,
         receiptId: id,
         onProgress: onUploadProgress,
+        canContinue: canContinue,
       );
       return;
     }
@@ -1238,7 +1260,20 @@ class RelayClient {
   Future<void> sendCallSignal({
     required String recipient,
     required Uint8List plaintext,
+    Future<bool> Function()? stillAllowed,
   }) async {
+    final cipher = callCipher;
+    if (cipher == null) throw StateError('Call encryption unavailable');
+    final generation = _accountGeneration;
+    final encrypted = await cipher.seal(recipient, plaintext);
+    // Session setup can await a directory lookup. Recheck group membership
+    // and local contact policy before handing the packet to the socket.
+    if (stillAllowed != null && !await stillAllowed()) {
+      throw StateError('Call signal no longer allowed');
+    }
+    if (generation != _accountGeneration) {
+      throw StateError('Inactive call identity');
+    }
     final deliveryToken = Uint8List.fromList(
       List<int>.generate(
         16,
@@ -1252,7 +1287,7 @@ class RelayClient {
     final envelope = Envelope(
       deliveryToken: deliveryToken,
       recipientRoute: recipient,
-      ciphertext: plaintext,
+      ciphertext: encrypted,
       relayTtlSeconds: 120,
     );
 
@@ -1267,22 +1302,39 @@ class RelayClient {
     );
   }
 
-  Future<void> sendCallWake({
+  // Push only wakes the native UI. The verified invitation supplies chatId.
+  // The version describes signaling, independent of the V1 wake framing.
+  static Map<String, dynamic> callWakePayload({
     required String recipient,
     required String callId,
     required String kind,
-    String? chatId,
     bool group = false,
     String event = 'incoming',
-  }) async {
-    final payload = <String, dynamic>{
+  }) => <String, dynamic>{
+      'signalingVersion': 2,
       if (group) 'group': true,
       'event': event,
       'recipient': recipient,
       'callId': callId,
       'kind': kind,
-      if (chatId != null && chatId.isNotEmpty) 'chatId': chatId,
     };
+
+  Future<void> sendCallWake({
+    required String recipient,
+    required String callId,
+    required String kind,
+    bool group = false,
+    String event = 'incoming',
+    Future<bool> Function()? stillAllowed,
+  }) async {
+    final generation = _accountGeneration;
+    final payload = callWakePayload(
+      recipient: recipient,
+      callId: callId,
+      kind: kind,
+      group: group,
+      event: event,
+    );
 
     Object? lastError;
 
@@ -1312,6 +1364,8 @@ class RelayClient {
           }
         }
 
+        if (stillAllowed != null && !await stillAllowed()) return;
+        if (generation != _accountGeneration) return;
         attemptedChannel = channel;
 
         channel.sink.add(

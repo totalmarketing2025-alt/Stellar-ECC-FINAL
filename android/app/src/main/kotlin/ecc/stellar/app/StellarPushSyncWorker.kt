@@ -1,7 +1,6 @@
 package ecc.stellar.app
 
 import android.content.Context
-import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
@@ -29,8 +28,8 @@ class StellarPushSyncWorker(
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (error: Exception) {
-        Log.e("StellarFCM", "Push sync failed", error)
+    } catch (_: Exception) {
+        debugEvent("PUSH_SYNC_FAILED")
         Result.retry()
     }
 }

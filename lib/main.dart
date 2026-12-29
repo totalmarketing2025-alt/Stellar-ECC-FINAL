@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:developer' as developer;
 import 'dart:io';
 import 'core/network/push_background_handler.dart' as background;
 
@@ -22,6 +21,7 @@ import 'core/storage/expiry_sweeper.dart';
 import 'core/network/push_handler.dart';
 import 'presentation/state/app_providers.dart';
 import 'presentation/state/security_providers.dart';
+import 'core/security/debug_event.dart';
 
 
 
@@ -74,13 +74,8 @@ Future<void> _wipeLocalFilesAndKeys({
 Future<void> _cleanupStoryFiles() async {
   try {
     await cleanupStoryTemporaryFiles();
-  } on FileSystemException catch (error, stackTrace) {
-    developer.log(
-      'Could not remove a leftover Story video during startup.',
-      name: 'stellar_ecc.stories',
-      error: error,
-      stackTrace: stackTrace,
-    );
+  } on FileSystemException catch (_) {
+    debugEvent('STORY_STARTUP_CLEANUP_FAILED');
   }
 }
 
@@ -90,15 +85,9 @@ Future<bool> _initializeFirebase() async {
       options: DefaultFirebaseOptions.currentPlatform,
     );
     return true;
-  } catch (error, stackTrace) {
+  } catch (_) {
     // Missing/placeholder Firebase configuration must not block local use.
-    developer.log(
-      'Firebase init failed — continuing without push notifications. '
-      'Run `flutterfire configure` against a real project to enable this.',
-      name: 'stellar_ecc.startup',
-      error: error,
-      stackTrace: stackTrace,
-    );
+    debugEvent('FIREBASE_INIT_FAILED');
     return false;
   }
 }
@@ -116,7 +105,7 @@ Future<void> _synchronizeSignalBundleInBackground(
 
     if (await _hasPendingNativeWipe()) return;
 
-    final bundle = await sessionManager.buildLocalDirectoryBundle();
+    final bundle = await sessionManager.buildLocalDirectoryBundle(nickname: nickname);
     if (await _hasPendingNativeWipe()) return;
 
     try {
@@ -124,27 +113,17 @@ Future<void> _synchronizeSignalBundleInBackground(
         nickname: nickname,
         preKeyBundle: bundle,
       );
-    } catch (error) {
+    } catch (_) {
       // No startup auto-registration. The onboarding flow alone may create a
       // new account after identity verification.
-      developer.log(
-        'Directory bundle update skipped: $error',
-        name: 'stellar_ecc.directory',
-      );
+      debugEvent('DIRECTORY_BUNDLE_UPDATE_SKIPPED');
       return;
     }
 
-    developer.log(
-      'Background Signal bundle synchronization completed.',
-      name: 'stellar_ecc.directory',
-    );
-  } catch (error, stackTrace) {
-    developer.log(
-      'Background Signal bundle synchronization failed.',
-      name: 'stellar_ecc.directory',
-      error: error,
-      stackTrace: stackTrace,
-    );
+    sessionManager.markBundlePublished(nickname);
+    debugEvent('DIRECTORY_SYNC_COMPLETE');
+  } catch (_) {
+    debugEvent('DIRECTORY_SYNC_FAILED');
   }
 }
 
@@ -174,32 +153,17 @@ Future<void> _initializeOptionalStartupServices(
         container.read(localNicknameProvider.notifier).addListener((nickname) {
           if (nickname != null && nickname.isNotEmpty) {
             pushHandler.registerCurrentToken().catchError((error, stack) {
-              developer.log(
-                'Push token registration failed after nickname restore.',
-                name: 'stellar_ecc.push',
-                error: error,
-                stackTrace: stack,
-              );
+              debugEvent('PUSH_REGISTRATION_FAILED');
             });
           }
         });
-      } catch (error, stackTrace) {
-        developer.log(
-          'Push handler init failed — continuing without push notifications.',
-          name: 'stellar_ecc.startup',
-          error: error,
-          stackTrace: stackTrace,
-        );
+      } catch (_) {
+        debugEvent('PUSH_INIT_FAILED');
       }
     }
 
-  } catch (error, stackTrace) {
-    developer.log(
-      'Optional startup services failed; app remains available.',
-      name: 'stellar_ecc.startup',
-      error: error,
-      stackTrace: stackTrace,
-    );
+  } catch (_) {
+    debugEvent('OPTIONAL_STARTUP_FAILED');
   }
 }
 
@@ -290,16 +254,11 @@ Future<void> main() async {
       if (completed != true) {
         throw StateError('Native local wipe completion was not confirmed.');
       }
-    } catch (error, stack) {
+    } catch (_) {
       // Дозволуваме следниот native сигнал повторно да го продолжи wipe-от.
       localWipeInProgress = false;
 
-      developer.log(
-        'Wanted Mode local wipe failed; retry remains possible.',
-        name: 'stellar_ecc.wipe',
-        error: error,
-        stackTrace: stack,
-      );
+      debugEvent('LOCAL_WIPE_FAILED');
 
       rethrow;
     }
@@ -348,23 +307,14 @@ Future<void> main() async {
               .deleteAccount(nickname)
               .timeout(const Duration(seconds: 10));
           return 'deleted';
-        } catch (error) {
-          developer.log(
-            'Account deletion cleanup remains pending.',
-            name: 'stellar_ecc.account_deletion',
-            error: error,
-          );
+        } catch (_) {
+          debugEvent('ACCOUNT_DELETION_PENDING');
           return 'pending';
         }
       }).catchError((Object error, StackTrace stack) {
         // Older Directory deployments do not have this endpoint yet. Keep
         // the existing Guard check and normal startup behavior available.
-        developer.log(
-          'Account deletion status check unavailable.',
-          name: 'stellar_ecc.account_deletion',
-          error: error,
-          stackTrace: stack,
-        );
+        debugEvent('ACCOUNT_DELETION_STATUS_UNAVAILABLE');
         return 'unavailable';
       });
       final guardStatusFuture = container
@@ -373,12 +323,7 @@ Future<void> main() async {
           .timeout(const Duration(seconds: 12))
           .then((revoked) => revoked)
           .catchError((Object error, StackTrace stack) {
-        developer.log(
-          'Guard account status check unavailable.',
-          name: 'stellar_ecc.directory',
-          error: error,
-          stackTrace: stack,
-        );
+        debugEvent('GUARD_STATUS_UNAVAILABLE');
         return false;
       });
       final statuses = await Future.wait<String>([
@@ -427,13 +372,8 @@ Future<void> main() async {
         unawaited(_synchronizeSignalBundleInBackground(container, nickname));
       }
     }
-  } catch (e, st) {
-    developer.log(
-      'Startup Signal bundle synchronization failed.',
-      name: 'stellar_ecc.directory',
-      error: e,
-      stackTrace: st,
-    );
+  } catch (_) {
+    debugEvent('STARTUP_SYNC_FAILED');
   }
 
   final wipePendingBeforePush = await _hasPendingNativeWipe();

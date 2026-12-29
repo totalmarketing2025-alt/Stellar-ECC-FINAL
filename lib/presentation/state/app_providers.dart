@@ -25,11 +25,14 @@ import '../../core/calls/call_coordinator.dart';
 import '../../core/calls/call_platform_bridge.dart';
 import '../../core/calls/minimized_call.dart';
 import '../../core/calls/call_service.dart';
+import '../../core/calls/call_signal_cipher.dart';
+import '../../core/calls/call_compatibility.dart';
 import '../../core/calls/group_call_coordinator.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../domain/models/chat.dart';
 import '../../domain/models/contact.dart';
 import '../../domain/models/message.dart';
+import '../../core/security/debug_event.dart';
 
 const _relayUrl =
     'wss://stellar-ecc-final.totalmarketing2025.workers.dev/v1/connect';
@@ -135,6 +138,8 @@ final guardNicknameProvider = Provider<String?>((ref) =>
 final relayClientProvider = Provider<RelayClient>((ref) {
   final client = RelayClient(
     relayUrl: _relayUrl,
+    callCipher: CallSignalCipher(ref.watch(sessionManagerProvider),
+        ref.watch(directoryClientProvider).lookupBundle),
     identityStore: ref.watch(identityKeyStoreProvider),
   );
   ref.onDispose(() => unawaited(client.dispose()));
@@ -170,8 +175,16 @@ final callServiceProvider = Provider<CallService>((ref) {
   return service;
 });
 
+final callCompatibilityProvider = Provider<CallCompatibility>((ref) =>
+    CallCompatibility(
+      lookup: ref.watch(directoryClientProvider).lookupBundle,
+      trust: ref.watch(databaseProvider).contactTrust,
+      blocked: () => ref.read(blockedUsersProvider.future),
+    ));
+
 final Provider<CallCoordinator> callCoordinatorProvider = Provider<CallCoordinator>((ref) {
   final coordinator = CallCoordinator(
+    checkCallPeers: ref.watch(callCompatibilityProvider).requireAll,
     isBlocked: (peer) async =>
         (await ref.read(blockedUsersProvider.future)).contains(peerKey(peer)),
     signalRouter: ref.watch(callSignalRouterProvider),
@@ -229,6 +242,7 @@ final Provider<CallCoordinator> callCoordinatorProvider = Provider<CallCoordinat
 
         final alreadyPersisted =
             transports.isNotEmpty ||
+            status == 'keyChanged' ||
             status == 'sent' ||
             status == 'delivered' ||
             status == 'read';
@@ -236,11 +250,7 @@ final Provider<CallCoordinator> callCoordinatorProvider = Provider<CallCoordinat
         if (alreadyPersisted) {
           ref.invalidate(chatMessagesProvider(localChatId));
           ref.invalidate(chatListProvider);
-          print(
-            'CALL_HISTORY_EVENT_REUSED: '
-            'callId=${event.callId} phase=${event.phase} '
-            'messageId=$messageId',
-          );
+          debugEvent('CALL_HISTORY_EVENT_REUSED');
           return;
         }
       }
@@ -271,6 +281,8 @@ final Provider<GroupCallCoordinator> groupCallCoordinatorProvider = Provider<Gro
     throw StateError('A local nickname is required for group calls');
   }
   final coordinator = GroupCallCoordinator(
+    readBlocked: () => ref.read(blockedUsersProvider.future),
+    checkCallPeers: ref.watch(callCompatibilityProvider).requireAll,
     db: ref.watch(databaseProvider),
     relay: ref.watch(relayClientProvider),
     directory: ref.watch(directoryClientProvider),
@@ -552,9 +564,13 @@ final Provider<ChatRepository> chatRepositoryProvider =
       'localNicknameProvider must be set before chatRepositoryProvider is used',
     );
   }
+  final blocks = ref.watch(blockedStoreProvider);
   final repository = ChatRepository(
+    // The foreground and headless Android engines have separate provider
+    // caches. Read the persisted policy when sending or draining the queue.
     isBlocked: (peer) async =>
-        (await ref.read(blockedUsersProvider.future)).contains(peerKey(peer)),
+        blocks.owner != peerKey(nickname) ||
+        (await blocks.read()).contains(peerKey(peer)),
     db: ref.watch(databaseProvider),
     sessionManager: ref.watch(sessionManagerProvider),
     groupCrypto: ref.watch(groupCryptoProvider),

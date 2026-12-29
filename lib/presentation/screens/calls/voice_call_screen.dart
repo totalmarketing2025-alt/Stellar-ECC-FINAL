@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../../../core/calls/call_compatibility.dart';
+import 'call_setup_notice.dart';
+import '../security/contact_verification_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -17,6 +20,7 @@ import '../../widgets/stellar_avatar.dart';
 import '../../widgets/incoming_call_actions.dart';
 import '../../widgets/call_control_dock.dart';
 import 'add_participant_to_call_dialog.dart';
+import '../../../core/security/debug_event.dart';
 
 class VoiceCallScreen extends ConsumerStatefulWidget {
   const VoiceCallScreen({
@@ -41,6 +45,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
   bool _frontCamera = true;
   CallSession? _session;
   bool _closingCallScreen = false;
+  CallSetupIssue? _setupIssue;
   late final ProviderContainer _container;
   bool _renderersReady = false;
   StreamSubscription<CallSession?>? _sessionSubscription;
@@ -61,8 +66,8 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
       await _localRenderer.initialize();
       await _remoteRenderer.initialize();
       _renderersReady = true;
-    } catch (error) {
-      print('CALL_RENDERER_INIT_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_RENDERER_INIT_FAILED');
       await _releaseRenderers();
       if (mounted) _closeCallScreen();
       return;
@@ -98,6 +103,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
       }
 
       setState(() {
+        _setupIssue = null;
         _session = session;
       });
       _syncProximity();
@@ -143,11 +149,16 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
 
     try {
       await coordinator.startOutgoing(
+        stillRequested: () => mounted && !_closingCallScreen,
         remoteNickname: remoteNickname,
         chatId: widget.chatId,
         video: false,
       );
-    } catch (error) {
+    } on CallSetupIssue catch (issue) {
+      if (mounted && !_closingCallScreen && _session == null) {
+        setState(() => _setupIssue = issue);
+      }
+    } catch (_) {
       if (mounted) {
         setState(() {
           _session = CallSession(
@@ -159,7 +170,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
           );
         });
       }
-      print('VOICE_CALL_START_FAILED: $error');
+      debugEvent('VOICE_CALL_START_FAILED');
     }
   }
 
@@ -234,8 +245,8 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
     for (final renderer in [_localRenderer, _remoteRenderer]) {
       try {
         await renderer.dispose();
-      } catch (error) {
-        print('CALL_RENDERER_RELEASE_FAILED: $error');
+      } catch (_) {
+        debugEvent('CALL_RENDERER_RELEASE_FAILED');
       }
     }
   }
@@ -275,6 +286,10 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final setupIssue = _setupIssue;
+    if (setupIssue != null) {
+      return CallSetupNotice(issue: setupIssue, onClose: _closeCallScreen);
+    }
     final l10n = AppLocalizations.of(context);
     final session = _session;
     final identity = session?.remoteNickname?.isNotEmpty == true
@@ -472,19 +487,9 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
   }
 
   void _showSafetyNumberCompare(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: StellarColors.bgElevated,
-        title: Text(stellarText(context, "Safety Number")),
-        content: const Text(
-          'Compare this number with your contact in person or over a separate '
-          'trusted channel to confirm no one is intercepting your conversation.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text(stellarText(context, "Close"))),
-        ],
-      ),
-    );
+    final remote = _session?.remoteNickname;
+    if (remote != null && remote.isNotEmpty && ref.read(isUnlockedProvider)) {
+      verifyContact(context, remote, allowCamera: false);
+    }
   }
 }

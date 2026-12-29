@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 
+import 'call_capability.dart';
 import 'signal_stores.dart';
 
 class SignalBundleSerializer {
@@ -11,6 +12,7 @@ class SignalBundleSerializer {
     required StellarIdentityKeyStore identityStore,
     required StellarPreKeyStore preKeyStore,
     required StellarSignedPreKeyStore signedPreKeyStore,
+    required String nickname,
     int deviceId = 1,
   }) async {
     final registrationId =
@@ -42,6 +44,12 @@ class SignalBundleSerializer {
 
     return {
       'registrationId': registrationId,
+      'callCapability': CallCapability.issue(
+        nickname: nickname,
+        deviceId: deviceId,
+        registrationId: registrationId,
+        identity: identityKeyPair,
+      ),
       'deviceId': deviceId,
       'identityKey': base64Encode(identityPublicKey),
       'signedPreKey': {

@@ -6,7 +6,8 @@ class DeliveryScheduler {
   Future<void> _calls = Future<void>.value();
   Future<void> _messages = Future<void>.value();
 
-  static const prefix = 'STELLAR_CALL_V1:';
+  static const prefix = 'STELLAR_CALL_V1:'; // Signed inner payload
+  static const encryptedPrefix = 'STELLAR_CALL_V2:';
 
   static bool isCall(Uint8List bytes) {
     if (bytes.length < 14 || bytes[0] != 0 || bytes[1] != 1) return false;
@@ -16,10 +17,14 @@ class DeliveryScheduler {
     final start = route + 2 + data.getUint16(route) + 4;
     if (start + prefix.length > bytes.length ||
         data.getUint32(start - 4) != bytes.length - start) return false;
-    for (var i = 0; i < prefix.length; i++) {
-      if (bytes[start + i] != prefix.codeUnitAt(i)) return false;
+    bool matches(String text) {
+      for (var i = 0; i < text.length; i++) {
+        if (bytes[start + i] != text.codeUnitAt(i)) return false;
+      }
+      return true;
     }
-    return true;
+    // Keep legacy calls out of the chat lane, but reject them at dispatch.
+    return matches(encryptedPrefix) || matches(prefix);
   }
 
   Future<void> add({

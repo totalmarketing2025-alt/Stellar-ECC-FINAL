@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../../../core/calls/call_compatibility.dart';
+import 'call_setup_notice.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -17,6 +19,7 @@ import '../../widgets/call_control_dock.dart';
 import 'add_participant_to_call_dialog.dart';
 import '../../widgets/stellar_avatar.dart';
 import '../../widgets/incoming_call_actions.dart';
+import '../../../core/security/debug_event.dart';
 
 class VideoCallScreen extends ConsumerStatefulWidget {
   const VideoCallScreen({
@@ -42,6 +45,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
   Offset _pipOffset = const Offset(16, 60);
   CallSession? _session;
   bool _closingCallScreen = false;
+  CallSetupIssue? _setupIssue;
   late final ProviderContainer _container;
   bool _renderersReady = false;
   Timer? _elapsedTimer;
@@ -62,8 +66,8 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
       await _localRenderer.initialize();
       await _remoteRenderer.initialize();
       _renderersReady = true;
-    } catch (error) {
-      print('CALL_RENDERER_INIT_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_RENDERER_INIT_FAILED');
       await _releaseRenderers();
       if (mounted) _closeCallScreen();
       return;
@@ -99,6 +103,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
         return;
       }
       setState(() {
+        _setupIssue = null;
         _session = session;
       });
       _syncProximity();
@@ -139,13 +144,18 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
 
     try {
       await coordinator.startOutgoing(
+        stillRequested: () => mounted && !_closingCallScreen,
         remoteNickname: remoteNickname,
         chatId: widget.chatId,
         video: true,
       );
 
       if (mounted) setState(() {});
-    } catch (error) {
+    } on CallSetupIssue catch (issue) {
+      if (mounted && !_closingCallScreen && _session == null) {
+        setState(() => _setupIssue = issue);
+      }
+    } catch (_) {
       if (mounted) {
         setState(() {
           _session = CallSession(
@@ -157,7 +167,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
           );
         });
       }
-      print('VIDEO_CALL_START_FAILED: $error');
+      debugEvent('VIDEO_CALL_START_FAILED');
     }
   }
 
@@ -228,8 +238,8 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     for (final renderer in [_localRenderer, _remoteRenderer]) {
       try {
         await renderer.dispose();
-      } catch (error) {
-        print('CALL_RENDERER_RELEASE_FAILED: $error');
+      } catch (_) {
+        debugEvent('CALL_RENDERER_RELEASE_FAILED');
       }
     }
   }
@@ -336,6 +346,10 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final setupIssue = _setupIssue;
+    if (setupIssue != null) {
+      return CallSetupNotice(issue: setupIssue, onClose: _closeCallScreen);
+    }
     final l10n = AppLocalizations.of(context);
     return PopScope(
       canPop: !_canMinimize,

@@ -26,6 +26,7 @@ import '../domain/models/call_session.dart';
 import '../domain/models/group_call_room.dart';
 import '../core/sharing/share_intent_bridge.dart';
 import '../core/sharing/shared_content_item.dart';
+import '../core/security/debug_event.dart';
 
 class StellarEccApp extends ConsumerStatefulWidget {
   const StellarEccApp({super.key});
@@ -600,8 +601,8 @@ class _StellarEccAppState extends ConsumerState<StellarEccApp>
       await _androidNotificationPermissionChannel.invokeMethod<bool>(
         'requestNotificationPermission',
       );
-    } on PlatformException catch (error) {
-      debugPrint('ANDROID_NOTIFICATION_PERMISSION_FAILED: ${error.code}');
+    } on PlatformException catch (_) {
+      debugEvent('ANDROID_NOTIFICATION_PERMISSION_FAILED');
     } on MissingPluginException {
       // The app remains usable if the native notification bridge is absent.
     }

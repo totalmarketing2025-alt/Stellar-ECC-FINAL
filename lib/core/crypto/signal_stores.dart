@@ -1,8 +1,10 @@
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 
 import '../storage/database.dart';
+import '../storage/contact_trust.dart';
 import '../security/platform_key_store.dart';
 
 /// Persists the local identity key pair and the registration id, and
@@ -108,22 +110,24 @@ class StellarIdentityKeyStore implements IdentityKeyStore {
     _cachedIdentity = identity;
   }
 
+  Future<bool> confirmContact(ContactTrustSnapshot shown, Uint8List localKey,
+      bool Function() stillActive) async {
+    final current = (await getIdentityKeyPair()).getPublicKey().serialize();
+    return stillActive() && listEquals(localKey, current) &&
+        _db.contactTrust.confirm(shown, current);
+  }
+
   @override
   Future<bool> saveIdentity(
     SignalProtocolAddress address,
     IdentityKey? identityKey,
   ) async {
     if (identityKey == null) return false;
-    final existing = await _db.trustedIdentityDao.get(address.getName(), address.getDeviceId());
-    final changed = existing != null && existing != identityKey.serialize();
-    await _db.trustedIdentityDao.upsert(
-      address.getName(),
-      address.getDeviceId(),
-      identityKey.serialize(),
-    );
-    // `changed == true` is exactly the "safety number changed" event the UI
-    // (Phase 5 profile screen) surfaces as a non-blocking warning banner.
-    return changed;
+    if (!_db.contactTrust.pin(address.getName(), address.getDeviceId(),
+        identityKey.serialize())) {
+      throw UntrustedIdentityException(address.getName(), identityKey);
+    }
+    return false; // Replacement requires explicit, out-of-band confirmation.
   }
 
   @override
@@ -133,13 +137,8 @@ class StellarIdentityKeyStore implements IdentityKeyStore {
     Direction direction,
   ) async {
     if (identityKey == null) return false;
-    final existing = await _db.trustedIdentityDao.get(address.getName(), address.getDeviceId());
-    // Trust-on-first-use: no prior record means we accept and pin it now.
-    // Any *change* thereafter is flagged (via saveIdentity's return value)
-    // but not auto-blocked — matches Signal's default UX, verification is
-    // opt-in via the safety-number compare flow.
-    if (existing == null) return true;
-    return _bytesEqual(existing, identityKey.serialize());
+    return _db.contactTrust.allows(address.getName(), address.getDeviceId(),
+        identityKey.serialize(), sending: direction == Direction.sending);
   }
 
   @override
@@ -157,14 +156,6 @@ class StellarIdentityKeyStore implements IdentityKeyStore {
 
   int _bytesToInt(Uint8List bytes) =>
       (bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3];
-
-  bool _bytesEqual(List<int> a, List<int> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
-  }
 }
 
 /// One-time prekeys — consumed (deleted) on use, matching the server-side

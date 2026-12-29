@@ -5,6 +5,7 @@ import '../media/media_attachment_service.dart';
 import '../storage/database.dart';
 import 'moderation_client.dart';
 import 'moderation_message.dart';
+import '../security/debug_event.dart';
 
 class ModerationOutboxService {
   ModerationOutboxService({
@@ -161,11 +162,8 @@ class ModerationOutboxService {
 
       await db.moderationOutboxDao.delete(messageId);
 
-      print(
-        'MODERATION_OUTBOX_SUCCESS: '
-        'messageId=$messageId direction=$direction',
-      );
-    } catch (error, stackTrace) {
+      debugEvent('MODERATION_OUTBOX_SUCCESS');
+    } catch (error) {
       final attempt = (row['attempt_count'] as int) + 1;
 
       final delaySeconds = _retryDelaySeconds(attempt);
@@ -180,14 +178,7 @@ class ModerationOutboxService {
         lastError: error.toString(),
       );
 
-      print(
-        'MODERATION_OUTBOX_RETRY: '
-        'messageId=$messageId '
-        'attempt=$attempt '
-        'next=${delaySeconds}s '
-        'error=$error',
-      );
-      print('MODERATION_OUTBOX_RETRY_STACK: $stackTrace');
+      debugEvent('MODERATION_OUTBOX_RETRY');
     }
   }
 

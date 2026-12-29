@@ -3,7 +3,6 @@ package ecc.stellar.app
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import ecc.stellar.app.calls.StellarGroupCallManager
 import ecc.stellar.app.calls.StellarGroupCallNotification
 import io.flutter.embedding.engine.FlutterEngine
@@ -25,7 +24,7 @@ object StellarPushBackgroundRunner {
         // WorkManager треба да заврши успешно без да отвора база/Flutter
         // кога е побарано локално бришење.
         if (WantedModeWipeState.hasPending(context)) {
-            Log.i("StellarFCM", "Skipping background engine: local wipe pending")
+            debugEvent("PUSH_RUNNER_PAUSED")
             return true
         }
 
@@ -93,11 +92,7 @@ object StellarPushBackgroundRunner {
                                     )
                                 val shown = registered &&
                                     StellarGroupCallNotification.show(context, roomId)
-                                Log.i(
-                                    "StellarFCM",
-                                    if (shown) "Verified background group call notification shown"
-                                    else "Verified background group call notification blocked"
-                                )
+                                debugEvent("GROUP_INVITE_PROCESSED")
                                 result.success(shown)
                             }
                         } else if (call.method == "hasPendingLocalWipe") {
@@ -115,12 +110,8 @@ object StellarPushBackgroundRunner {
 
                                 try {
                                     engine.destroy()
-                                } catch (error: Throwable) {
-                                    Log.e(
-                                        "StellarFCM",
-                                        "Background engine destroy failed",
-                                        error
-                                    )
+                                } catch (_: Throwable) {
+                                    debugEvent("PUSH_ENGINE_DESTROY_FAILED")
                                 } finally {
                                     engineRef[0] = null
                                 }
@@ -137,16 +128,9 @@ object StellarPushBackgroundRunner {
                         )
                     )
 
-                    Log.d(
-                        "StellarFCM",
-                        "FIX1 headless Flutter engine started"
-                    )
-                } catch (error: Throwable) {
-                    Log.e(
-                        "StellarFCM",
-                        "FIX1 headless engine failed",
-                        error
-                    )
+                    debugEvent("PUSH_ENGINE_STARTED")
+                } catch (_: Throwable) {
+                    debugEvent("PUSH_ENGINE_FAILED")
 
                     if (completed.compareAndSet(false, true)) {
                         try {
@@ -169,21 +153,14 @@ object StellarPushBackgroundRunner {
             )
 
             if (!finished) {
-                Log.w(
-                    "StellarFCM",
-                    "FIX1 background sync timeout"
-                )
+                debugEvent("PUSH_SYNC_TIMEOUT")
 
                 if (completed.compareAndSet(false, true)) {
                     Handler(Looper.getMainLooper()).post {
                         try {
                             engineRef[0]?.destroy()
-                        } catch (error: Throwable) {
-                            Log.e(
-                                "StellarFCM",
-                                "Background engine timeout destroy failed",
-                                error
-                            )
+                        } catch (_: Throwable) {
+                            debugEvent("PUSH_ENGINE_TIMEOUT_DESTROY_FAILED")
                         } finally {
                             engineRef[0] = null
                         }
@@ -198,21 +175,13 @@ object StellarPushBackgroundRunner {
             completed.set(true)
             Thread.currentThread().interrupt()
 
-            Log.e(
-                "StellarFCM",
-                "FIX1 background sync interrupted",
-                error
-            )
+            debugEvent("PUSH_SYNC_INTERRUPTED")
 
             Handler(Looper.getMainLooper()).post {
                 try {
                     engineRef[0]?.destroy()
-                } catch (destroyError: Throwable) {
-                    Log.e(
-                        "StellarFCM",
-                        "Background engine interrupt destroy failed",
-                        destroyError
-                    )
+                } catch (_: Throwable) {
+                    debugEvent("PUSH_ENGINE_INTERRUPTED_DESTROY_FAILED")
                 } finally {
                     engineRef[0] = null
                 }

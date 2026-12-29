@@ -8,6 +8,7 @@ import '../crypto/session_manager.dart';
 import '../network/directory_client.dart';
 import '../network/relay_client.dart';
 import 'package:flutter/services.dart';
+import '../security/debug_event.dart';
 
 /// FCM carries a generic wake and an opaque SHA-256 envelope digest used
 /// only to deduplicate the Android notification. Sender, chat, message text,
@@ -57,7 +58,7 @@ class PushHandler {
     }
 
     unawaited(_registerCurrentTokenWithRetry().catchError((error, stackTrace) {
-      print('FCM token registration failed after retries: $error');
+      debugEvent('FCM_REGISTER_FAILED');
     }));
 
     if (Platform.isAndroid) {
@@ -73,7 +74,7 @@ class PushHandler {
     messaging.onTokenRefresh.listen(
       (token) => unawaited(_enqueueTokenRegistration(token).catchError(
         (error, stackTrace) {
-          print('FCM refreshed token registration failed after retries: $error');
+          debugEvent('FCM_REFRESH_FAILED');
         },
       )),
     );
@@ -112,7 +113,7 @@ class PushHandler {
         if (token != null && token.isNotEmpty) {
           await _enqueueTokenRegistration(token);
           // Never log the FCM token itself.
-          print('FCM-11: push token registered with Directory');
+          debugEvent('FCM_REGISTERED');
           return;
         } else {
           lastError = StateError('Firebase returned no push token');
@@ -184,7 +185,7 @@ class PushHandler {
       );
     }
 
-    final bundle = await sessionManager.buildLocalDirectoryBundle();
+    final bundle = await sessionManager.buildLocalDirectoryBundle(nickname: nickname);
 
     final registrationId = bundle['registrationId'];
     final deviceId = bundle['deviceId'];
@@ -241,8 +242,8 @@ class PushHandler {
   Future<void> _handleWakeSafely() async {
     try {
       await _handleWake();
-    } catch (error) {
-      print('FCM wake handling failed; relay reconnect will retry: $error');
+    } catch (_) {
+      debugEvent('FCM_WAKE_FAILED');
     }
   }
 }

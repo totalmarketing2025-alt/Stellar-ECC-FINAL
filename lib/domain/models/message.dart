@@ -1,6 +1,6 @@
 /// Delivery/read lifecycle of a message, mirrored in the `status` column
 /// of the `message` table (core/storage/database.dart).
-enum MessageStatus { sending, sent, delivered, read, failed }
+enum MessageStatus { sending, sent, delivered, read, failed, keyChanged }
 
 class Message {
   const Message({

@@ -14,10 +14,13 @@ import '../../core/windows/windows_notifications.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../domain/models/call_session.dart';
 import '../../core/calls/call_signal_authenticator.dart';
+import '../../core/calls/call_signal_cipher.dart';
 import '../../core/calls/group_call_protocol.dart';
+import '../../core/calls/group_invite_handoff.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import 'app_providers.dart';
 import 'incoming_message_pulse.dart';
+import '../../core/security/debug_event.dart';
 
 enum _CallSignalRouteResult {
   accepted,
@@ -42,6 +45,27 @@ class RelayListener {
   final _acking = <int>{};
   bool _disposed = false;
   Timer? _refreshTimer;
+  Timer? _renewal;
+  final _inviteRetries = <String, Timer>{};
+  StreamSubscription<bool>? _connection;
+
+  // Cover an offline launch, a restored account, and a long-running desktop.
+  // Use the normal bundle PUT, never auto-register an expired identity.
+  void _scheduleRenewal(Duration delay) {
+    if (_disposed) return;
+    _renewal?.cancel();
+    _renewal = Timer(delay, () {
+      if (_disposed) return;
+      final nickname = ref.read(localNicknameProvider);
+      if (nickname == null || nickname.isEmpty) return;
+      if (ref.read(sessionManagerProvider).needsBundleRefresh(nickname)) {
+        if (_relayClient.isConnected) _scheduleRefresh();
+        _scheduleRenewal(const Duration(minutes: 5));
+      } else {
+        _scheduleRenewal(const Duration(days: 1));
+      }
+    });
+  }
   bool _refreshing = false;
   bool _refreshNeeded = false;
 
@@ -52,7 +76,7 @@ class RelayListener {
     if (id == null || !_relayClient.ownsDelivery(delivery)) return;
     if (_disposed || !_acking.add(id)) return;
     unawaited(_relayClient.acknowledgeDelivery(id).catchError((Object error) {
-      print('RELAY_ACK_RETRY_ON_REPLAY: ${error.runtimeType}');
+      debugEvent('RELAY_ACK_RETRY_ON_REPLAY');
     }).whenComplete(() { _acking.remove(id); }));
   }
 
@@ -77,19 +101,18 @@ class RelayListener {
       final directory = ref.read(directoryClientProvider);
       await manager.ensureMinimumPreKeys();
       if (_disposed) return;
-      final bundle = await manager.buildLocalDirectoryBundle();
+      final bundle = await manager.buildLocalDirectoryBundle(nickname: nickname);
       if (_disposed || ref.read(localNicknameProvider) != nickname) return;
       await directory.updateBundle(nickname: nickname, preKeyBundle: bundle);
-    } catch (error) {
-      print('DIRECTORY_BUNDLE_REFRESH_ERROR: ${error.runtimeType}');
+      if (!_disposed) manager.markBundlePublished(nickname);
+    } catch (_) {
+      debugEvent('DIRECTORY_BUNDLE_REFRESH_ERROR');
     } finally {
       _refreshing = false;
       if (_refreshNeeded) _scheduleRefresh();
     }
   }
 
-  final Map<String, IdentityKey> _callIdentityCache =
-      <String, IdentityKey>{};
 
   // Application-level replay protection for authenticated call signals.
   // A copied valid call signal can otherwise be placed into a fresh
@@ -114,25 +137,26 @@ class RelayListener {
         messageKey,
       );
       if (shown != true) {
-        print('ANDROID_MESSAGE_NOTIFICATION_BLOCKED');
+        debugEvent('ANDROID_MESSAGE_NOTIFICATION_BLOCKED');
       }
-    } catch (error) {
-      print('ANDROID_MESSAGE_NOTIFICATION_FAILED: $error');
+    } catch (_) {
+      debugEvent('ANDROID_MESSAGE_NOTIFICATION_FAILED');
     }
   }
 
   void start() {
-    _subscription ??=
-        _relayClient.incomingDelivery.listen((delivery) {
+    _scheduleRenewal(const Duration(seconds: 12));
+    _connection ??= _relayClient.connectionStateChanges.listen((connected) {
+      if (connected) _scheduleRenewal(const Duration(seconds: 3));
+    });
+    void receive(RelayDelivery delivery) {
       final bytes = delivery.bytes;
       final deliveryId = delivery.deliveryId;
-      print('RELAY_RECEIVE: envelope received (${bytes.length} bytes)');
+      debugEvent('RELAY_RECEIVE');
 
-      final timer = Stopwatch()..start();
       final call = DeliveryScheduler.isCall(bytes);
       _scheduler.add(call: call, process: () async {
         if (_disposed || !_relayClient.ownsDelivery(delivery)) return;
-        final waitMs = timer.elapsedMilliseconds;
         try {
           final envelope = Envelope.decode(bytes);
           final database = ref.read(databaseProvider);
@@ -143,10 +167,7 @@ class RelayListener {
           );
 
           if (alreadyProcessed) {
-            print(
-              'RELAY_RECEIVE: envelope already processed; '
-              'skipping Signal decrypt.',
-            );
+            debugEvent('RELAY_DUPLICATE');
 
             if (deliveryId != null) {
               _ack(delivery);
@@ -156,48 +177,69 @@ class RelayListener {
           }
 
           if (call) {
-            final plaintextCall = utf8.decode(envelope.ciphertext);
-            final senderNickname = delivery.senderNickname?.trim();
+            final sender = delivery.senderNickname?.trim().toLowerCase() ?? '';
+            final frame = envelope.ciphertext;
+            final token = envelope.deliveryToken;
+            Future<Set<String>> readBlocked() async {
+              final blocked = await ref.read(blockedUsersProvider.future);
+              if (_disposed || !_relayClient.ownsDelivery(delivery)) {
+                throw StateError('Inactive call identity');
+              }
+              return blocked;
+            }
 
-            if (senderNickname == null || senderNickname.isEmpty) {
-              print(
-                'CALL_SIGNAL_PLAINTEXT_REJECTED: '
-                'missing relay sender identity',
+            Future<void> dispatch(String signed) async {
+              if (_disposed || !_relayClient.ownsDelivery(delivery)) {
+                throw StateError('Inactive call identity');
+              }
+              final result = await _routeSignedCallSignal(
+                plaintext: signed, senderNickname: sender);
+              if (result == _CallSignalRouteResult.retry) {
+                throw StateError('Call routing unavailable');
+              }
+              if (CallSignalCipher.consumesPreKey(frame)) _scheduleRefresh();
+            }
+
+            if (sender.isNotEmpty && CallSignalCipher.backgroundInvite(frame)) {
+              final key = base64Encode(token);
+              final status = await GroupInviteHandoff.process(
+                db: database,
+                cipher: _relayClient.callCipher!,
+                envelope: envelope,
+                sender: sender,
+                recipient: ref.read(localNicknameProvider)?.trim().toLowerCase() ?? '',
+                background: false,
+                readBlocked: readBlocked,
+                onReady: (signed, _) => dispatch(signed),
               );
+              if (status == GroupInviteStatus.waitingForMembers) {
+                // Release the delivery claim and call queue while chat metadata
+                // arrives. Replays use the cached signature until its deadline.
+                if (!_disposed && _inviteRetries.length < 16) {
+                  _inviteRetries.putIfAbsent(key, () => Timer(const Duration(seconds: 1), () {
+                    _inviteRetries.remove(key);
+                    if (!_disposed) receive(delivery);
+                  }));
+                }
+                return;
+              }
+              _inviteRetries.remove(key)?.cancel();
+              if (deliveryId != null) _ack(delivery);
               return;
             }
 
-            var result = await _routePlaintextCallSignal(
-              plaintext: plaintextCall,
-              senderNickname: senderNickname,
-            );
-
-            // The relay suppresses repeat signals on a live socket. Retry
-            // transient Directory failures locally in the ordered call lane.
-            for (final delay in [150, 450]) {
-              if (result != _CallSignalRouteResult.retry) break;
-              await Future<void>.delayed(Duration(milliseconds: delay));
-              if (_disposed) return;
-              result = await _routePlaintextCallSignal(
-                plaintext: plaintextCall,
-                senderNickname: senderNickname,
-              );
-            }
-            if (result == _CallSignalRouteResult.retry) return;
-
-            await database.messageDao.markEnvelopeProcessed(
-              envelope.deliveryToken,
-            );
-
-            if (deliveryId != null) {
-              _ack(delivery);
-            }
-
-            print(
-              'CALL_SIGNAL_PLAINTEXT_ROUTED: '
-              'sender=${delivery.senderNickname}',
-            );
-
+            await database.messageDao.processDeliveryOnce(token, () async {
+              if (_disposed || !_relayClient.ownsDelivery(delivery)) {
+                throw StateError('Inactive call identity');
+              }
+              if (sender.isNotEmpty && CallSignalCipher.isEncrypted(frame) &&
+                  !(await readBlocked()).contains(sender)) {
+                await dispatch(await _relayClient.callCipher!.open(sender, frame));
+              }
+              // Legacy unencrypted frames are never dispatched.
+              await database.messageDao.markEnvelopeProcessed(token);
+            });
+            if (deliveryId != null) _ack(delivery);
             return;
           }
 
@@ -232,17 +274,15 @@ class RelayListener {
           // V2 regular Signal frames do not consume a one-time prekey.
           // V1 does not advertise a type, so retain refresh for legacy peers.
           if (envelope.ciphertextType != 2) _scheduleRefresh();
-        } catch (e, stackTrace) {
-          print('RELAY_RECEIVE_ERROR: $e');
-          print('RELAY_RECEIVE_STACK: $stackTrace');
-        } finally {
-          print('RELAY_TIMING call=$call queueMs=$waitMs totalMs=${timer.elapsedMilliseconds}');
+        } catch (_) {
+          debugEvent('RELAY_RECEIVE_ERROR');
         }
       });
-    });
+    }
+    _subscription ??= _relayClient.incomingDelivery.listen(receive);
   }
 
-  Future<_CallSignalRouteResult> _routePlaintextCallSignal({
+  Future<_CallSignalRouteResult> _routeSignedCallSignal({
     required String plaintext,
     required String senderNickname,
   }) async {
@@ -291,58 +331,19 @@ class RelayListener {
         return _CallSignalRouteResult.retry;
       }
 
-      IdentityKey? identityKey =
-          _callIdentityCache[sender];
-
-      if (identityKey == null) {
-        final directoryClient =
-            ref.read(directoryClientProvider);
-
-        final remote =
-            await directoryClient.lookupBundle(sender);
-
-        identityKey = IdentityKey.fromBytes(
-          base64Decode(remote.identityKey),
-          0,
-        );
-
-        _callIdentityCache[sender] = identityKey;
-      }
-
-      // The directory identity key is the trust anchor.
-      // Never trust senderIdentityKey from the plaintext call payload.
-      var authenticatedPayload =
+      // Bind the inner signature to the same identity that decrypted
+      // the Signal frame. Never replace a contact pin on signature failure.
+      final trust = ref.read(databaseProvider).contactTrust.read(sender, 1);
+      if (trust == null || trust.changed) return _CallSignalRouteResult.rejected;
+      final authenticatedPayload =
           CallSignalAuthenticator.verifyAndPreserveSignature(
-        identityKey: identityKey,
+        identityKey: IdentityKey.fromBytes(trust.pinned, 0),
         recipient: localNickname,
         payload: signal,
-        signature: Uint8List.fromList(signature),
+        signature: signature,
       );
-
-      // If the cached identity failed, refresh it once. This handles
-      // legitimate identity rotation without accepting an unverified sender.
       if (authenticatedPayload == null) {
-        final remote = await ref.read(directoryClientProvider).lookupBundle(sender);
-        final refreshedIdentity = IdentityKey.fromBytes(
-          base64Decode(remote.identityKey),
-          0,
-        );
-        _callIdentityCache[sender] = refreshedIdentity;
-        authenticatedPayload =
-            CallSignalAuthenticator.verifyAndPreserveSignature(
-          identityKey: refreshedIdentity,
-          recipient: localNickname,
-          payload: signal,
-          signature: Uint8List.fromList(signature),
-        );
-      }
-
-      if (authenticatedPayload == null) {
-        print(
-          'CALL_SIGNAL_PERMANENT_REJECT: '
-          'invalid identity signature '
-          'sender=$sender',
-        );
+        debugEvent('CALL_SIGNAL_PERMANENT_REJECT');
         return _CallSignalRouteResult.rejected;
       }
 
@@ -429,12 +430,7 @@ class RelayListener {
       );
 
       if (_acceptedCallSignals.containsKey(replayKey)) {
-        print(
-          'CALL_SIGNAL_PERMANENT_REJECT: '
-          'replay sender=$sender '
-          'callId=$callId '
-          'type=$type',
-        );
+        debugEvent('CALL_SIGNAL_REPLAY_REJECTED');
         return _CallSignalRouteResult.rejected;
       }
 
@@ -473,18 +469,11 @@ class RelayListener {
             payload: signal,
           );
 
-      print(
-        'CALL_SIGNAL_AUTHENTICATED: '
-        'type=$type '
-        'callId=$callId '
-        'kind=$kind '
-        'remote=$sender',
-      );
+      debugEvent('CALL_SIGNAL_AUTHENTICATED');
 
       return _CallSignalRouteResult.accepted;
-    } catch (e, stackTrace) {
-      print('CALL_SIGNAL_AUTH_ERROR: $e');
-      print('CALL_SIGNAL_AUTH_STACK: $stackTrace');
+    } catch (_) {
+      debugEvent('CALL_SIGNAL_AUTH_ERROR');
       return _CallSignalRouteResult.retry;
     }
   }
@@ -492,6 +481,12 @@ class RelayListener {
   Future<void> dispose() async {
     _disposed = true;
     _refreshTimer?.cancel();
+    _renewal?.cancel();
+    for (final timer in _inviteRetries.values) {
+      timer.cancel();
+    }
+    _inviteRetries.clear();
+    await _connection?.cancel();
     await _subscription?.cancel();
     _subscription = null;
   }

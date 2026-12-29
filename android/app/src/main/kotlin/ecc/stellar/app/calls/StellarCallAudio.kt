@@ -1,5 +1,6 @@
 package ecc.stellar.app.calls
 
+import ecc.stellar.app.debugEvent
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -7,11 +8,8 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.media.ToneGenerator
-import android.util.Log
 
 object StellarCallAudio {
-    private const val TAG = "StellarCallAudio"
-
     private data class FocusEntry(
         val manager: AudioManager,
         val request: AudioFocusRequest
@@ -36,8 +34,8 @@ object StellarCallAudio {
                 AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
             )
                 .setAudioAttributes(ringtoneAttributes())
-                .setOnAudioFocusChangeListener { change ->
-                    Log.i(TAG, "Audio focus changed: callId=$callId change=$change")
+                .setOnAudioFocusChangeListener { _ ->
+                    debugEvent("AUDIO_FOCUS_CHANGED")
                 }
                 .setAcceptsDelayedFocusGain(false)
                 .setWillPauseWhenDucked(false)
@@ -45,13 +43,13 @@ object StellarCallAudio {
 
             val result = manager.requestAudioFocus(request)
             audioFocus[callId] = FocusEntry(manager, request)
-            Log.i(TAG, "Audio focus request: callId=$callId result=$result")
+            debugEvent("AUDIO_FOCUS_REQUESTED")
 
             if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                Log.w(TAG, "Audio focus not granted: callId=$callId")
+                debugEvent("AUDIO_FOCUS_NOT_GRANTED")
             }
-        } catch (error: Exception) {
-            Log.e(TAG, "Audio focus request failed: callId=$callId", error)
+        } catch (_: Exception) {
+            debugEvent("AUDIO_FOCUS_REQUEST_FAILED")
         }
     }
 
@@ -60,7 +58,7 @@ object StellarCallAudio {
             runCatching {
                 entry.manager.abandonAudioFocusRequest(entry.request)
             }.onFailure {
-                Log.w(TAG, "Could not abandon audio focus: callId=$callId", it)
+                debugEvent("AUDIO_FOCUS_ABANDON_FAILED")
             }
         }
     }
@@ -74,7 +72,7 @@ object StellarCallAudio {
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
         if (uri == null) {
-            Log.e(TAG, "No default ringtone URI: callId=$callId")
+            debugEvent("RINGTONE_UNAVAILABLE")
             return
         }
 
@@ -92,9 +90,9 @@ object StellarCallAudio {
                     if (incomingPlayers[callId] === prepared) {
                         runCatching {
                             prepared.start()
-                            Log.i(TAG, "Incoming ringtone started: callId=$callId")
-                        }.onFailure { error ->
-                            Log.e(TAG, "Incoming ringtone start failed: callId=$callId", error)
+                            debugEvent("RINGTONE_STARTED")
+                        }.onFailure {
+                            debugEvent("RINGTONE_START_FAILED")
                             incomingPlayers.remove(callId)
                             runCatching { prepared.release() }
                             abandonAudioFocus(callId)
@@ -105,7 +103,7 @@ object StellarCallAudio {
                 }
             }
 
-            player.setOnErrorListener { failed, what, extra ->
+            player.setOnErrorListener { failed, _, _ ->
                 synchronized(this) {
                     if (incomingPlayers[callId] === failed) {
                         incomingPlayers.remove(callId)
@@ -113,17 +111,17 @@ object StellarCallAudio {
                     runCatching { failed.release() }
                     abandonAudioFocus(callId)
                 }
-                Log.e(TAG, "Incoming ringtone playback failed: $what/$extra callId=$callId")
+                debugEvent("RINGTONE_PLAYBACK_FAILED")
                 true
             }
 
             player.prepareAsync()
-            Log.i(TAG, "Incoming ringtone preparation started: callId=$callId")
+            debugEvent("RINGTONE_PREPARING")
         } catch (error: Exception) {
             incomingPlayers.remove(callId)
             runCatching { player.release() }
             abandonAudioFocus(callId)
-            Log.e(TAG, "Could not start incoming ringtone: callId=$callId", error)
+            debugEvent("RINGTONE_SETUP_FAILED")
         }
     }
 
@@ -138,19 +136,19 @@ object StellarCallAudio {
             outgoingTones[callId] = tone
 
             if (tone.startTone(ToneGenerator.TONE_SUP_RINGTONE, 60_000)) {
-                Log.i(TAG, "Outgoing ringback started: callId=$callId")
+                debugEvent("RINGBACK_STARTED")
             } else {
                 outgoingTones.remove(callId)
                 runCatching { tone.release() }
                 abandonAudioFocus(callId)
-                Log.e(TAG, "Android rejected outgoing ringback: callId=$callId")
+                debugEvent("RINGBACK_REJECTED")
             }
         } catch (error: Exception) {
             outgoingTones.remove(callId)?.let {
                 runCatching { it.release() }
             }
             abandonAudioFocus(callId)
-            Log.e(TAG, "Could not start outgoing ringback: callId=$callId", error)
+            debugEvent("RINGBACK_FAILED")
         }
     }
 
@@ -170,6 +168,6 @@ object StellarCallAudio {
         }
 
         abandonAudioFocus(callId)
-        Log.i(TAG, "Call audio stopped: callId=$callId")
+        debugEvent("CALL_AUDIO_STOPPED")
     }
 }

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:developer' as developer;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -9,9 +8,8 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/firebase_options.dart';
-import '../calls/call_signal_authenticator.dart';
-import '../calls/group_call_protocol.dart';
-import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
+import '../calls/call_signal_cipher.dart';
+import '../calls/group_invite_handoff.dart';
 import 'delivery_scheduler.dart';
 import 'envelope.dart';
 import 'relay_client.dart';
@@ -19,6 +17,7 @@ import 'push_handler.dart';
 import '../storage/database.dart';
 import '../storage/providers.dart';
 import '../../presentation/state/app_providers.dart';
+import '../security/debug_event.dart';
 
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(
@@ -83,13 +82,8 @@ Future<void> stellarPushBackgroundMain() async {
         'backgroundComplete',
         success,
       );
-    } catch (error, stackTrace) {
-      developer.log(
-        'FIX5-B backgroundComplete failed.',
-        name: 'stellar_ecc.push.background',
-        error: error,
-        stackTrace: stackTrace,
-      );
+    } catch (_) {
+      debugEvent('BACKGROUND_COMPLETE_FAILED');
     }
   }
 
@@ -128,10 +122,7 @@ Future<void> stellarPushBackgroundMain() async {
           ).trim().toLowerCase();
 
     if (nickname == null || nickname.isEmpty) {
-      developer.log(
-        'FIX5-B no local nickname; ending background sync.',
-        name: 'stellar_ecc.push.background',
-      );
+      debugEvent('BACKGROUND_IDENTITY_MISSING');
 
       await complete();
       return;
@@ -171,102 +162,6 @@ Future<void> stellarPushBackgroundMain() async {
 
     final registration = registerToken ? refreshToken() : Future<void>.value();
 
-    Future<bool> showVerifiedGroupInvitation({
-      required String plaintext,
-      required String senderNickname,
-    }) async {
-      try {
-        const prefix = 'STELLAR_CALL_V1:';
-        if (!plaintext.startsWith(prefix)) return false;
-
-        final raw = jsonDecode(plaintext.substring(prefix.length));
-        if (raw is! Map) return false;
-        final payload = <String, dynamic>{
-          for (final entry in raw.entries)
-            entry.key.toString(): entry.value,
-        };
-        if (payload['type'] != 'group-invite' ||
-            !GroupCallProtocol.isValidGroupSignal(payload)) {
-          return false;
-        }
-
-        final sender = GroupCallProtocol.normalize(senderNickname);
-        final roomId = payload['roomId'];
-        final chatId = payload['chatId'];
-        final kind = payload['kind'];
-        final sentAt = payload['sentAt'];
-        final signatureValue = payload.remove('signature');
-
-        if (sender.isEmpty ||
-            roomId is! String ||
-            roomId.length != 32 ||
-            !RegExp(r'^[a-f0-9]{32}').hasMatch(roomId) ||
-            payload['callId'] != roomId ||
-            chatId is! String ||
-            chatId.isEmpty ||
-            (kind != 'voice' && kind != 'video') ||
-            sentAt is! int ||
-            (DateTime.now().millisecondsSinceEpoch - sentAt).abs() >
-                const Duration(seconds: 45).inMilliseconds ||
-            signatureValue is! String ||
-            signatureValue.trim().isEmpty ||
-            signatureValue.length > 256) {
-          return false;
-        }
-
-        final signature = Uint8List.fromList(base64Decode(signatureValue));
-        if (signature.length != 64) return false;
-
-        final directoryClient =
-            providerContainer.read(directoryClientProvider);
-        final remote = await directoryClient.lookupBundle(sender);
-        final identityKey = IdentityKey.fromBytes(
-          base64Decode(remote.identityKey),
-          0,
-        );
-        final authenticated = CallSignalAuthenticator.verifyAndPreserveSignature(
-          identityKey: identityKey,
-          recipient: nickname,
-          payload: payload,
-          signature: signature,
-        );
-        if (authenticated == null) return false;
-
-        final chat = await db.chatDao.byId(chatId);
-        if (chat == null || chat['chat_type'] != 'group') return false;
-        final rows = await db.chatDao.groupMembers(chatId);
-        final members = GroupCallProtocol.members(
-          rows.map((row) => row['nickname']?.toString() ?? ''),
-        );
-        if (!GroupCallProtocol.validMembers(members, nickname) ||
-            !members.contains(sender) ||
-            GroupCallProtocol.membershipDigest(members) !=
-                payload['membersDigest']) {
-          return false;
-        }
-
-        // Keep the invite envelope queued for the foreground coordinator.
-        final shown = await backgroundChannel.invokeMethod<bool>(
-          'registerVerifiedGroupInvitation',
-          {'roomId': roomId},
-        );
-        developer.log(
-          shown == true
-              ? 'Verified background group invitation notification shown.'
-              : 'Verified background group invitation notification blocked.',
-          name: 'stellar_ecc.push.background',
-        );
-        return shown == true;
-      } catch (error, stackTrace) {
-        developer.log(
-          'Background group invitation verification failed.',
-          name: 'stellar_ecc.push.background',
-          error: error,
-          stackTrace: stackTrace,
-        );
-        return false;
-      }
-    }
     var processingQueue = Future<void>.value();
 
     final acknowledgements = <Future<void>>{};
@@ -280,6 +175,46 @@ Future<void> stellarPushBackgroundMain() async {
       acknowledgements.add(task);
     }
 
+    // The roster may be queued behind the invite on this same connection.
+    // Keep only bounded, encrypted deliveries for a final pass after draining.
+    final pendingInvites = <String, RelayDelivery>{};
+    Future<void> receiveInvite(RelayDelivery delivery, Envelope envelope,
+        String sender, {bool retry = false}) async {
+      final status = await GroupInviteHandoff.process(
+        db: db,
+        cipher: client.callCipher!,
+        envelope: envelope,
+        sender: sender,
+        recipient: nickname,
+        background: true,
+        readBlocked: () async {
+          // A foreground engine may edit the list while this worker drains.
+          final blocked = await providerContainer.read(blockedStoreProvider).read();
+          if (!client.ownsDelivery(delivery) || completed) {
+            throw StateError('Inactive call identity');
+          }
+          return blocked;
+        },
+        onReady: (signed, roomId) async {
+          await backgroundChannel.invokeMethod<bool>(
+            'registerVerifiedGroupInvitation',
+            {'roomId': roomId},
+          );
+          debugEvent('BACKGROUND_INVITATION_CHECKED');
+        },
+      );
+      final key = base64Encode(envelope.deliveryToken);
+      if (status == GroupInviteStatus.waitingForMembers) {
+        if (!retry && pendingInvites.length < 16) pendingInvites[key] = delivery;
+      } else {
+        pendingInvites.remove(key);
+      }
+      if (status == GroupInviteStatus.processed && delivery.deliveryId != null &&
+          client.ownsDelivery(delivery)) {
+        confirm(delivery.deliveryId!);
+      }
+    }
+
     late final StreamSubscription<RelayDelivery> subscription;
 
     var generation = 0;
@@ -290,6 +225,17 @@ Future<void> stellarPushBackgroundMain() async {
       if (call.method != 'drain') throw MissingPluginException();
       if (call.arguments != generation || completed) return;
       await processingQueue;
+      if (call.arguments != generation || completed) return;
+      for (final invite in pendingInvites.values.toList()) {
+        if (!client.ownsDelivery(invite)) continue;
+        try {
+          await receiveInvite(invite, Envelope.decode(invite.bytes),
+              invite.senderNickname!.trim().toLowerCase(), retry: true);
+        } catch (_) {
+          processingFailed = true;
+          debugEvent('BACKGROUND_INVITATION_FAILED');
+        }
+      }
       await Future.wait(acknowledgements.toList());
       await registration;
       if (call.arguments != generation || completed) return;
@@ -306,11 +252,7 @@ Future<void> stellarPushBackgroundMain() async {
         processingQueue = processingQueue.then(
           (_) async {
             try {
-              developer.log(
-                'FIX5-D encrypted envelope received: '
-                '${bytes.length} bytes',
-                name: 'stellar_ecc.push.background',
-              );
+              debugEvent('BACKGROUND_DELIVERY_RECEIVED');
 
               // The envelope delivery token is the persistent application
               // dedupe key. Relay delivery IDs are transport-local and must
@@ -326,11 +268,7 @@ Future<void> stellarPushBackgroundMain() async {
                   );
 
               if (alreadyProcessed) {
-                developer.log(
-                  'FIX5-D envelope already processed; '
-                  'skipping Signal decrypt.',
-                  name: 'stellar_ecc.push.background',
-                );
+                debugEvent('BACKGROUND_DELIVERY_DUPLICATE');
 
                 if (deliveryId != null && client.ownsDelivery(delivery)) {
                   confirm(deliveryId);
@@ -340,18 +278,12 @@ Future<void> stellarPushBackgroundMain() async {
               }
 
               if (DeliveryScheduler.isCall(bytes)) {
-                final plaintextCall = utf8.decode(envelope.ciphertext);
-                final sender = delivery.senderNickname?.trim();
-                if (sender != null && sender.isNotEmpty &&
-                    !(await providerContainer.read(blockedUsersProvider.future))
-                        .contains(sender.toLowerCase())) {
-                  await showVerifiedGroupInvitation(
-                    plaintext: plaintextCall,
-                    senderNickname: sender,
-                  );
+                final sender = delivery.senderNickname?.trim().toLowerCase() ?? '';
+                if (CallSignalCipher.backgroundInvite(envelope.ciphertext) &&
+                    sender.isNotEmpty) {
+                  await receiveInvite(delivery, envelope, sender);
                 }
-                // Call signals have their own authenticated foreground
-                // router. Leave them unprocessed and unacknowledged here.
+                // Successful notifications still need foreground dispatch.
                 return;
               }
 
@@ -367,19 +299,13 @@ Future<void> stellarPushBackgroundMain() async {
               if (deliveryId != null && client.ownsDelivery(delivery)) {
                 confirm(deliveryId);
               }
-            } catch (error, stackTrace) {
+            } catch (_) {
               // No processed marker and no Relay ACK are written when
               // decrypt/application processing fails. The queued envelope
               // therefore remains retryable.
               processingFailed = true;
 
-              developer.log(
-                'FIX10 envelope processing failed; '
-                'leaving delivery queued for retry.',
-                name: 'stellar_ecc.push.background',
-                error: error,
-                stackTrace: stackTrace,
-              );
+              debugEvent('BACKGROUND_DELIVERY_RETRY');
             }
           },
         );
@@ -389,13 +315,8 @@ Future<void> stellarPushBackgroundMain() async {
 
     await client.connect(peer: nickname);
     if (!completed) signalActivity();
-  } catch (error, stackTrace) {
-    developer.log(
-      'FIX5-B background message sync failed.',
-      name: 'stellar_ecc.push.background',
-      error: error,
-      stackTrace: stackTrace,
-    );
+  } catch (_) {
+    debugEvent('BACKGROUND_SYNC_FAILED');
 
     await complete(
       success: false,

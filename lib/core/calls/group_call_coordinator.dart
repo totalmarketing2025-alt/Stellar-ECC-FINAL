@@ -14,15 +14,23 @@ import '../network/relay_client.dart';
 import '../storage/database.dart';
 import '../windows/windows_call_timing.dart';
 import 'call_media_state.dart';
+import 'call_compatibility.dart';
+import 'call_privacy.dart';
 import 'call_signal_authenticator.dart';
 import 'call_signal_router.dart';
 import 'group_call_protocol.dart';
+import '../security/debug_event.dart';
 
 /// Maximum four participants, direct DTLS-SRTP media between each pair.
 /// This first release handles in-app invitations; native background group
 /// ringing is deliberately separate from the existing 1:1 call service.
 class GroupCallCoordinator {
+  final CheckCallPeers checkCallPeers;
+  final Future<Set<String>> Function() readBlocked;
+
   GroupCallCoordinator({
+    required this.checkCallPeers,
+    required this.readBlocked,
     required this.db,
     required this.relay,
     required this.directory,
@@ -73,11 +81,11 @@ class GroupCallCoordinator {
         'roomId': roomId,
         'video': video,
       });
-      if (accepted != true) print('GROUP_FOREGROUND_REQUEST_REJECTED');
+      if (accepted != true) debugEvent('GROUP_FOREGROUND_REQUEST_REJECTED');
     } on MissingPluginException {
       // Native foreground service is Android-only.
-    } on PlatformException catch (error) {
-      print('GROUP_FOREGROUND_FAILED: ${error.code}');
+    } on PlatformException catch (_) {
+      debugEvent('GROUP_FOREGROUND_FAILED');
     }
   }
 
@@ -147,7 +155,7 @@ class GroupCallCoordinator {
     } catch (_) {
       final attempt = _historyRetryAttempts[eventKey] ?? 0;
       if (_disposed || attempt >= 4) {
-        print('GROUP_CALL_HISTORY_EVENT_FAILED: ${event.phase}');
+        debugEvent('GROUP_CALL_HISTORY_EVENT_FAILED');
         return;
       }
       final delay = Duration(seconds: 1 << attempt);
@@ -254,7 +262,7 @@ class GroupCallCoordinator {
       _incomingQueue = _incomingQueue
           .then((_) => _handleSignal(signal))
           .catchError((Object error) {
-        print('GROUP_CALL_SIGNAL_FAILED');
+        debugEvent('GROUP_CALL_SIGNAL_FAILED');
       }).whenComplete(() { _queuedSignals--; });
     });
   }
@@ -312,10 +320,17 @@ class GroupCallCoordinator {
     return const <String>[];
   }
 
+  Future<bool> _locallyAllowed(Iterable<String> members) async =>
+      CallCompatibility.allowsLocalPeers(
+          members.where((member) => member != _local),
+          await readBlocked(),
+          db.contactTrust);
+
   Future<bool> _membershipStillMatches(GroupCallRoom room) async {
     try {
       final members = await _membersFor(room.chatId);
-      return GroupCallProtocol.membershipDigest(members) == room.membersDigest;
+      return GroupCallProtocol.membershipDigest(members) == room.membersDigest &&
+          await _locallyAllowed(members);
     } catch (_) {
       return false;
     }
@@ -329,11 +344,21 @@ class GroupCallCoordinator {
   }
 
   Future<void> startOutgoing({
+    bool Function()? stillRequested,
     required String chatId,
     required bool video,
   }) async {
     if (_room != null) {
       throw StateError('Another call is already active');
+    }
+    final expectedGeneration = _generation;
+    final initial = await _membersFor(chatId);
+    final initialPeer = activeDirectPeer();
+    await checkCallPeers(initial.where((member) => member != _local));
+    if (_disposed || stillRequested?.call() == false) return;
+    if (_generation != expectedGeneration || _room != null ||
+        activeDirectPeer() != initialPeer) {
+      throw StateError('Call changed while checking compatibility');
     }
     if (!await requestCallPermissions(video: video)) {
       throw StateError('Microphone and camera permission are required for this call');
@@ -345,6 +370,12 @@ class GroupCallCoordinator {
       throw StateError('The active call cannot be upgraded');
     }
     final members = await _membersFor(chatId);
+    if (_disposed || stillRequested?.call() == false) return;
+    if (_generation != expectedGeneration || activeDirectPeer() != initialPeer ||
+        GroupCallProtocol.membershipDigest(members) !=
+            GroupCallProtocol.membershipDigest(initial)) {
+      throw CallSetupIssue.retry;
+    }
     if (_room != null) {
       throw StateError('Another call started while opening group');
     }
@@ -399,7 +430,8 @@ class GroupCallCoordinator {
         try {
           await _send(member, 'group-invite');
         } catch (_) {
-          print('GROUP_CALL_INVITE_FAILED');
+          if (!_isCurrent(generation, roomId)) return;
+          debugEvent('GROUP_CALL_INVITE_FAILED');
           final states = {..._room!.connectionStates};
           states[member] = GroupMemberCallState.failed;
           _room = _room!.copyWith(connectionStates: states);
@@ -415,10 +447,12 @@ class GroupCallCoordinator {
             callId: roomId,
             kind: video ? 'video' : 'voice',
             group: true,
+            stillAllowed: () => _canSend(room, generation),
           );
         } catch (_) {
-          print('GROUP_CALL_WAKE_FAILED');
+          debugEvent('GROUP_CALL_WAKE_FAILED');
         }
+        if (!_isCurrent(generation, roomId)) return;
       }
       _invitationTimeout = Timer(const Duration(seconds: 60), () {
         final current = _room;
@@ -499,6 +533,13 @@ class GroupCallCoordinator {
       if (!await requestCallPermissions(video: room.video)) {
         throw StateError('Microphone and camera permission were denied');
       }
+      // A block, identity alert or roster edit may arrive during the OS
+      // permission prompt. Close locally before acquiring any media.
+      if (!await _membershipStillMatches(room)) {
+        await _closeRoom(room.roomId);
+        return;
+      }
+      if (!_isCurrent(generation, room.roomId)) return;
       await _prepareMedia(room.video);
       if (!_isCurrent(generation, room.roomId)) return;
       await _groupForeground('startGroupForeground', room.roomId,
@@ -554,7 +595,7 @@ class GroupCallCoordinator {
       try {
         await _send(member, 'group-join');
       } catch (_) {
-        print('GROUP_JOIN_ANNOUNCE_FAILED');
+        debugEvent('GROUP_JOIN_ANNOUNCE_FAILED');
       }
     }
   }
@@ -653,6 +694,7 @@ class GroupCallCoordinator {
       final members = await _membersForIncomingInvitation(
         signal.session.chatId,
       );
+      if (_disposed || !await _locallyAllowed(members)) return;
       if (_disposed || _generation != invitationGeneration || _room != null) return;
       final activePeerAfterLookup = hasDirectCall()
           ? GroupCallProtocol.normalize(activeDirectPeer() ?? '')
@@ -965,7 +1007,7 @@ class GroupCallCoordinator {
         'negotiationId': negotiation,
       });
     } catch (_) {
-      print('GROUP_ICE_RESTART_FAILED');
+      debugEvent('GROUP_ICE_RESTART_FAILED');
     } finally {
       peer.restarting = false;
     }
@@ -1116,7 +1158,7 @@ class GroupCallCoordinator {
         unawaited(_send(nickname, 'group-ice', {
           'candidate': candidate.toMap(),
         }).catchError((Object error) {
-          print('GROUP_ICE_SEND_FAILED');
+          debugEvent('GROUP_ICE_SEND_FAILED');
         }));
       };
       pc.onConnectionState = (state) {
@@ -1188,8 +1230,8 @@ class GroupCallCoordinator {
           _directUpgradeRoomId = null;
           _emit();
         }
-      } catch (error) {
-        print('GROUP_DIRECT_UPGRADE_FINISH_FAILED: $error');
+      } catch (_) {
+        debugEvent('GROUP_DIRECT_UPGRADE_FINISH_FAILED');
       } finally {
         _finishingDirectUpgrade = false;
       }
@@ -1245,6 +1287,11 @@ class GroupCallCoordinator {
     final generation = _generation;
     final room = _room!;
     final roomId = room.roomId;
+    final relayOnly = await CallPrivacy().readEnabled();
+    if (!_isCurrent(generation, roomId)) return;
+    final allowed = await _membershipStillMatches(room);
+    if (!_isCurrent(generation, roomId)) return;
+    if (!allowed) throw CallSetupIssue.retry;
     final directPeer = hasDirectCall()
         ? GroupCallProtocol.normalize(activeDirectPeer() ?? '')
         : '';
@@ -1300,6 +1347,9 @@ class GroupCallCoordinator {
       challenge: challenge, signature: base64Encode(signature),
     );
     if (!_isCurrent(generation, roomId)) return;
+    // The credential exchange may also outlive the original roster.
+    if (!await _membershipStillMatches(room)) throw CallSetupIssue.retry;
+    if (!_isCurrent(generation, roomId)) return;
     if (response['iceServers'] is! List ||
         (response['iceServers'] as List).isEmpty) {
       throw StateError('No TURN credentials for group call');
@@ -1319,8 +1369,15 @@ class GroupCallCoordinator {
       }
       validated.add(Map<String, dynamic>.from(entry));
     }
-    _iceConfiguration = {'iceServers': validated};
+    _iceConfiguration = CallPrivacy.iceConfiguration(
+      validated, relayOnly: relayOnly,
+    );
   }
+
+  Future<bool> _canSend(GroupCallRoom room, int generation) async =>
+      _isCurrent(generation, room.roomId) &&
+      await _membershipStillMatches(room) &&
+      _isCurrent(generation, room.roomId);
 
   Future<void> _send(String recipient, String type,
       [Map<String, dynamic> fields = const {}]) async {
@@ -1330,11 +1387,18 @@ class GroupCallCoordinator {
     if (!room.members.contains(recipientName) || recipientName == _local) {
       throw StateError('Unauthorized group call recipient');
     }
+    final outgoing = _iceConfiguration?['iceTransportPolicy'] == 'relay'
+        ? CallPrivacy.protectOutgoing(fields)
+        : fields;
+    if (outgoing == null) return;
     final generation = _generation;
+    if (!await _canSend(room, generation)) {
+      throw StateError('Group call roster changed');
+    }
     final identity = await sessionManager.identityStore.getIdentityKeyPair();
     if (!_isCurrent(generation, room.roomId)) return;
     final payload = <String, dynamic>{
-      ...fields,
+      ...outgoing,
       'type': type,
       'roomId': room.roomId,
       'membersDigest': room.membersDigest,
@@ -1351,6 +1415,7 @@ class GroupCallCoordinator {
     );
     await relay.sendCallSignal(
       recipient: recipientName,
+      stillAllowed: () => _canSend(room, generation),
       plaintext: Uint8List.fromList(utf8.encode(
         'STELLAR_CALL_V1:${jsonEncode({
           ...payload, 'signature': base64Encode(signature),
@@ -1438,7 +1503,7 @@ class GroupCallCoordinator {
             'videoEnabled': enabled, 'mediaRevision': revision,
           });
         } catch (_) {
-          print('GROUP_MEDIA_ANNOUNCE_FAILED');
+          debugEvent('GROUP_MEDIA_ANNOUNCE_FAILED');
         }
       }
     } finally {

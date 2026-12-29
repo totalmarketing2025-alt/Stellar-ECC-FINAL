@@ -11,9 +11,11 @@ import '../network/directory_client.dart';
 import '../network/relay_client.dart';
 import '../../domain/models/call_session.dart';
 import 'call_platform_bridge.dart';
+import 'call_privacy.dart';
 import 'call_signal_authenticator.dart';
 import 'call_media_state.dart';
 import 'outbound_ice_queue.dart';
+import '../security/debug_event.dart';
 
 enum CallDirection { outgoing, incoming }
 
@@ -52,6 +54,7 @@ class CallService {
   int _remoteMediaRevision = 0;
   bool _videoChangeInProgress = false;
   bool _isCallInitiator = false;
+  bool _relayOnly = false;
   bool _mediaNegotiationInProgress = false;
   int _mediaNegotiationSequence = 0;
   String? _pendingMediaNegotiationId;
@@ -111,6 +114,7 @@ class CallService {
   static const _signalPrefix = 'STELLAR_CALL_V1:';
 
   Future<Map<String, dynamic>> _buildIceConfiguration() async {
+    final relayOnly = _relayOnly;
     final response = await _fetchIceServers(
       localNickname: localNickname,
     );
@@ -122,9 +126,7 @@ class CallService {
       );
     }
 
-    return <String, dynamic>{
-      'iceServers': iceServers,
-    };
+    return CallPrivacy.iceConfiguration(iceServers, relayOnly: relayOnly);
   }
 
   String? get callId => _callId;
@@ -174,10 +176,10 @@ class CallService {
   void _clearRenderer(RTCVideoRenderer? renderer) {
     try {
       renderer?.srcObject = null;
-    } catch (error) {
+    } catch (_) {
       // A route may already have disposed its renderer. Continue closing
       // both streams, the peer connection and the native call regardless.
-      print('CALL_RENDERER_RELEASE_FAILED: ${error.runtimeType}');
+      debugEvent('CALL_RENDERER_RELEASE_FAILED');
     }
   }
 
@@ -249,7 +251,6 @@ class CallService {
       sendTimeout: const Duration(seconds: 8),
       send: (payload) => _sendSignal(remoteNickname, payload),
     );
-    var phase = 'initialize';
 
     try {
       _callId = callId ?? _generateCallId();
@@ -268,15 +269,15 @@ class CallService {
       _poorVideoSamples = 0;
       _goodVideoSamples = 0;
 
-      print(
-        'CALL_START_BEGIN: direction=$direction '
-        'video=$video callId=$_callId',
-      );
+      debugEvent('CALL_START_BEGIN');
+
+      final relayOnly = await CallPrivacy().readEnabled();
+      if (!_isCurrentGeneration(generation)) return;
+      _relayOnly = relayOnly;
 
       // Observe early errors even if permission is denied or the call ends.
       final iceReady = _buildIceConfiguration();
       iceReady.ignore();
-      phase = 'getUserMedia';
       final acquiredStream =
           await navigator.mediaDevices.getUserMedia({
         'audio': true,
@@ -297,7 +298,7 @@ class CallService {
 
       _localStream = acquiredStream;
 
-      print('CALL_START_MEDIA_OK: callId=$_callId');
+      debugEvent('CALL_START_MEDIA_OK');
 
       // Start the native foreground service only after Android grants the
       // microphone/camera permissions through getUserMedia().
@@ -313,14 +314,12 @@ class CallService {
       if (!_isCurrentGeneration(generation)) return;
       localRenderer?.srcObject = _localStream;
 
-      phase = 'buildIceConfiguration';
       final iceConfiguration = await iceReady;
 
       if (!_isCurrentGeneration(generation)) return;
 
-      print('CALL_START_ICE_CONFIG_OK: callId=$_callId');
+      debugEvent('CALL_START_ICE_CONFIG_OK');
 
-      phase = 'createPeerConnection';
       final acquiredPeerConnection =
           await createPeerConnection(iceConfiguration);
 
@@ -331,9 +330,8 @@ class CallService {
 
       _peerConnection = acquiredPeerConnection;
 
-      print('CALL_START_PEER_OK: callId=$_callId');
+      debugEvent('CALL_START_PEER_OK');
 
-      phase = 'addLocalTracks';
       for (final track in _localStream!.getTracks()) {
         final sender = await _peerConnection!.addTrack(track, _localStream!);
         if (!_isCurrentGeneration(generation)) return;
@@ -360,12 +358,8 @@ class CallService {
         _videoSender = transceiver.sender;
       }
 
-      print(
-        'CALL_START_TRACKS_OK: callId=$_callId '
-        'tracks=${_localStream!.getTracks().length}',
-      );
+      debugEvent('CALL_START_TRACKS_OK');
 
-      phase = 'attachPeerCallbacks';
 
       _peerConnection!.onTrack = (RTCTrackEvent event) {
         if (!_isCurrentGeneration(generation) ||
@@ -401,7 +395,7 @@ class CallService {
             _peerConnection != acquiredPeerConnection) {
           return;
         }
-        print('CALL_ICE_CONNECTION_STATE: callId=$_callId state=$state');
+        debugEvent('CALL_ICE_CONNECTION_STATE');
       };
 
       _peerConnection!.onIceGatheringState = (RTCIceGatheringState state) {
@@ -409,7 +403,7 @@ class CallService {
             _peerConnection != acquiredPeerConnection) {
           return;
         }
-        print('CALL_ICE_GATHERING_STATE: callId=$_callId state=$state');
+        debugEvent('CALL_ICE_GATHERING_STATE');
       };
 
       _peerConnection!.onConnectionState = (RTCPeerConnectionState state) {
@@ -418,13 +412,12 @@ class CallService {
           return;
         }
 
-        print('CALL_CONNECTION_STATE: $state');
+        debugEvent('CALL_CONNECTION_STATE');
 
         try {
           onConnectionStateChanged?.call(state);
-        } catch (error, stackTrace) {
-          print('CALL_STATE_CALLBACK_FAILED: $error');
-          print('CALL_STATE_CALLBACK_STACK: $stackTrace');
+        } catch (_) {
+          debugEvent('CALL_STATE_CALLBACK_FAILED');
         }
 
         final callId = _callId;
@@ -436,7 +429,7 @@ class CallService {
           case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
             unawaited(
               platformBridge.setCallActive(callId).catchError((Object error) {
-                print('CALL_NATIVE_ACTIVE_FAILED: $error');
+                debugEvent('CALL_NATIVE_ACTIVE_FAILED');
                 return false;
               }),
             );
@@ -451,7 +444,7 @@ class CallService {
           case RTCPeerConnectionState.RTCPeerConnectionStateClosed:
             unawaited(
               platformBridge.setCallEnded(callId).catchError((Object error) {
-                print('CALL_NATIVE_ENDED_FAILED: $error');
+                debugEvent('CALL_NATIVE_ENDED_FAILED');
                 return false;
               }),
             );
@@ -468,24 +461,21 @@ class CallService {
         }
       };
 
-      print('CALL_START_CALLBACKS_OK: callId=$_callId');
+      debugEvent('CALL_START_CALLBACKS_OK');
 
       if (direction == CallDirection.outgoing) {
-        phase = 'createOffer';
         final offer = await _peerConnection!.createOffer();
 
         if (!_isCurrentGeneration(generation)) return;
 
-        print('CALL_START_OFFER_CREATED: callId=$_callId');
+        debugEvent('CALL_START_OFFER_CREATED');
 
-        phase = 'setLocalDescription';
         await _peerConnection!.setLocalDescription(offer);
 
         if (!_isCurrentGeneration(generation)) return;
 
-        print('CALL_START_LOCAL_DESCRIPTION_OK: callId=$_callId');
+        debugEvent('CALL_START_LOCAL_DESCRIPTION_OK');
 
-        phase = 'sendOffer';
         await _sendSignal(remoteNickname, {
           'type': 'offer',
           'sdp': offer.sdp,
@@ -494,19 +484,12 @@ class CallService {
 
         if (!_isCurrentGeneration(generation)) return;
 
-        print('CALL_START_OFFER_SENT: callId=$_callId');
+        debugEvent('CALL_START_OFFER_SENT');
       }
 
-      print(
-        'CALL_START_SUCCESS: direction=$direction '
-        'callId=$_callId',
-      );
-    } catch (error, stackTrace) {
-      print(
-        'CALL_START_FAILED: phase=$phase '
-        'direction=$direction callId=$_callId error=$error',
-      );
-      print('CALL_START_STACK: $stackTrace');
+      debugEvent('CALL_START_SUCCESS');
+    } catch (_) {
+      debugEvent('CALL_START_FAILED');
 
       if (_isCurrentGeneration(generation)) {
         await _cleanupAfterStartFailure(generation);
@@ -570,41 +553,41 @@ class CallService {
     _clearRenderer(localRenderer);
     _clearRenderer(remoteRenderer);
 
-    print('CALL_START_CLEANUP_BEGIN: callId=$failedCallId');
+    debugEvent('CALL_START_CLEANUP_BEGIN');
 
     try {
       await localStream?.dispose();
-    } catch (error) {
-      print('CALL_START_CLEANUP_STREAM_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_START_CLEANUP_STREAM_FAILED');
     }
 
     try {
       await cameraCaptureStream?.dispose();
-    } catch (error) {
-      print('CALL_START_CLEANUP_CAMERA_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_START_CLEANUP_CAMERA_FAILED');
     }
 
     try {
       await syntheticRemoteStream?.dispose();
-    } catch (error) {
-      print('CALL_START_CLEANUP_REMOTE_STREAM_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_START_CLEANUP_REMOTE_STREAM_FAILED');
     }
 
     try {
       await peerConnection?.close();
-    } catch (error) {
-      print('CALL_START_CLEANUP_PEER_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_START_CLEANUP_PEER_FAILED');
     }
 
     if (failedCallId != null && failedCallId.isNotEmpty) {
       try {
         await platformBridge.setCallEnded(failedCallId);
-      } catch (error) {
-        print('CALL_START_CLEANUP_NATIVE_FAILED: $error');
+      } catch (_) {
+        debugEvent('CALL_START_CLEANUP_NATIVE_FAILED');
       }
     }
 
-    print('CALL_START_CLEANUP_DONE: callId=$failedCallId');
+    debugEvent('CALL_START_CLEANUP_DONE');
   }
 
   void _startVideoQualityMonitor(int generation) {
@@ -689,8 +672,8 @@ class CallService {
         _lowBandwidthVideoMode = false;
         await _applyVideoEncoding(lowBandwidth: false);
       }
-    } catch (error) {
-      print('CALL_VIDEO_QUALITY_SAMPLE_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_VIDEO_QUALITY_SAMPLE_FAILED');
     } finally {
       _videoQualityProbeInProgress = false;
     }
@@ -712,13 +695,10 @@ class CallService {
         encoding.scaleResolutionDownBy = lowBandwidth ? 2.0 : 1.0;
       }
 
-      final applied = await sender.setParameters(parameters);
-      print(
-        'CALL_VIDEO_NETWORK_PROFILE: '
-        'mode=${lowBandwidth ? 'low' : 'standard'} applied=$applied',
-      );
-    } catch (error) {
-      print('CALL_VIDEO_NETWORK_PROFILE_FAILED: $error');
+      await sender.setParameters(parameters);
+      debugEvent('CALL_VIDEO_NETWORK_PROFILE');
+    } catch (_) {
+      debugEvent('CALL_VIDEO_NETWORK_PROFILE_FAILED');
     }
   }
 
@@ -780,7 +760,7 @@ class CallService {
           _iceRestartOfferPendingId = null;
         }
       });
-      print('CALL_ICE_RESTART_OFFER_SENT: callId=$callId id=$restartId');
+      debugEvent('CALL_ICE_RESTART_OFFER_SENT');
     } catch (_) {
       if (_isCurrentGeneration(generation) && _iceRestartOfferPendingId == restartId) {
         _iceRestartOfferPendingId = null;
@@ -807,7 +787,7 @@ class CallService {
     if (signalCallId is! String ||
         signalCallId.isEmpty ||
         signalCallId != activeCallId) {
-      print('CALL_SIGNAL_IGNORED: mismatched call ID');
+      debugEvent('CALL_SIGNAL_IGNORED');
       return;
     }
 
@@ -815,7 +795,7 @@ class CallService {
     final expectedKind = _callKind == CallKind.video ? 'video' : 'voice';
 
     if (signalKind != expectedKind || signal['chatId'] != _chatId) {
-      print('CALL_SIGNAL_IGNORED: mismatched call kind or chat');
+      debugEvent('CALL_SIGNAL_IGNORED');
       return;
     }
 
@@ -884,7 +864,7 @@ class CallService {
           break;
         }
         if (restartSequence <= _remoteIceRestartSequence) {
-          print('CALL_ICE_RESTART_STALE_OFFER: id=$restartId');
+          debugEvent('CALL_ICE_RESTART_STALE_OFFER');
           break;
         }
 
@@ -928,7 +908,7 @@ class CallService {
           'sdp': restartAnswer.sdp,
           'sdpType': restartAnswer.type,
         });
-        print('CALL_ICE_RESTART_ANSWER_SENT: callId=$activeCallId id=$restartId');
+        debugEvent('CALL_ICE_RESTART_ANSWER_SENT');
         break;
 
       case 'ice-restart-answer':
@@ -942,7 +922,7 @@ class CallService {
             sdp.isEmpty ||
             sdpType is! String ||
             sdpType.isEmpty) {
-          print('CALL_ICE_RESTART_ANSWER_IGNORED: stale or invalid');
+          debugEvent('CALL_ICE_RESTART_ANSWER_IGNORED');
           break;
         }
 
@@ -965,7 +945,7 @@ class CallService {
         _iceRestartOfferTimeout?.cancel();
         _iceRestartOfferTimeout = null;
         _iceRestartOfferPendingId = null;
-        print('CALL_ICE_RESTART_ANSWER_APPLIED: callId=$activeCallId id=$restartId');
+        debugEvent('CALL_ICE_RESTART_ANSWER_APPLIED');
         break;
 
       case 'answer':
@@ -990,12 +970,12 @@ class CallService {
 
       case 'media-negotiate-request':
         if (!_isCallInitiator) {
-          print('CALL_MEDIA_NEGOTIATION_REQUEST_IGNORED: not initiator');
+          debugEvent('CALL_MEDIA_NEGOTIATION_REQUEST_IGNORED');
           break;
         }
         unawaited(_createMediaNegotiationOffer(remoteNickname, generation)
             .catchError((Object error) {
-          print('CALL_MEDIA_NEGOTIATION_REQUEST_FAILED: $error');
+          debugEvent('CALL_MEDIA_NEGOTIATION_REQUEST_FAILED');
         }));
         break;
 
@@ -1038,7 +1018,7 @@ class CallService {
             negotiationId != _pendingMediaNegotiationId ||
             sdp is! String || sdp.isEmpty ||
             sdpType is! String || sdpType.isEmpty) {
-          print('CALL_MEDIA_ANSWER_IGNORED: stale or invalid');
+          debugEvent('CALL_MEDIA_ANSWER_IGNORED');
           break;
         }
         await peerConnection.setRemoteDescription(
@@ -1099,7 +1079,7 @@ class CallService {
           }
         } else if (_remoteIceRestartId != null) {
           // Ignore delayed candidates from the pre-restart ICE generation.
-          print('CALL_ICE_CANDIDATE_IGNORED: stale initial generation');
+          debugEvent('CALL_ICE_CANDIDATE_IGNORED');
         } else if (!_remoteDescriptionSet) {
           if (_pendingIceCandidates.length < 128) _pendingIceCandidates.add(iceCandidate);
         } else {
@@ -1116,13 +1096,13 @@ class CallService {
 
       case 'reject':
         if (!stillCurrent()) return;
-        print('CALL_REJECTED: $activeCallId');
+        debugEvent('CALL_REJECTED');
         await end();
         break;
 
       case 'end':
         if (!stillCurrent()) return;
-        print('CALL_ENDED_REMOTE: $activeCallId');
+        debugEvent('CALL_ENDED_REMOTE');
         await end();
         break;
 
@@ -1140,7 +1120,7 @@ class CallService {
     try {
       await peerConnection.addCandidate(candidate);
     } catch (_) {
-      print('CALL_ICE_CANDIDATE_SKIPPED');
+      debugEvent('CALL_ICE_CANDIDATE_SKIPPED');
     }
   }
 
@@ -1245,6 +1225,9 @@ class CallService {
       throw StateError('Call session identity is not initialized');
     }
 
+    final outgoing = _relayOnly ? CallPrivacy.protectOutgoing(signal) : signal;
+    if (outgoing == null) return;
+
     final identityKeyPair =
         await sessionManager.identityStore.getIdentityKeyPair();
 
@@ -1254,7 +1237,7 @@ class CallService {
 
     final recipient = remoteNickname.trim().toLowerCase();
     final payload = <String, dynamic>{
-      ...signal,
+      ...outgoing,
       'callId': callId,
       'chatId': chatId,
       'kind': callKind == CallKind.video ? 'video' : 'voice',
@@ -1281,9 +1264,7 @@ class CallService {
       return;
     }
 
-    // Call signaling intentionally bypasses the message E2E layer.
-    // The payload is cryptographically authenticated with the local
-    // Signal identity key.
+    // RelayClient encrypts this signed payload with the pairwise Signal session.
     await relayClient.sendCallSignal(
       recipient: remoteNickname,
       plaintext: plaintext,
@@ -1303,12 +1284,10 @@ class CallService {
           recipient: remoteNickname,
           callId: callId,
           kind: callKind == CallKind.video ? 'video' : 'voice',
-          chatId: chatId,
           event: wakeEvent,
         );
-      } catch (error, stackTrace) {
-        print('CALL_WAKE_FAILED: $error');
-        print('CALL_WAKE_STACK: $stackTrace');
+      } catch (_) {
+        debugEvent('CALL_WAKE_FAILED');
       }
     }
   }
@@ -1321,12 +1300,12 @@ class CallService {
   }) async {
     // Never reject a different call that became active in the meantime.
     if (_callId != null && callId != null && _callId != callId) {
-      print('CALL_REJECT_IGNORED: active call ID mismatch');
+      debugEvent('CALL_REJECT_IGNORED');
       return;
     }
 
     if (_callKind != null && kind != null && _callKind != kind) {
-      print('CALL_REJECT_IGNORED: active call kind mismatch');
+      debugEvent('CALL_REJECT_IGNORED');
       return;
     }
 
@@ -1349,8 +1328,8 @@ class CallService {
         remoteNickname,
         {'type': 'reject'},
       ).timeout(const Duration(seconds: 3));
-    } catch (error) {
-      print('CALL_REJECT_SIGNAL_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_REJECT_SIGNAL_FAILED');
     }
 
     // Always release local call resources, even if the relay is unavailable.
@@ -1377,8 +1356,8 @@ class CallService {
       try {
         await _sendSignal(remoteNickname, {'type': 'end'})
             .timeout(const Duration(seconds: 3));
-      } catch (error) {
-        print('CALL_END_SIGNAL_FAILED: $error');
+      } catch (_) {
+        debugEvent('CALL_END_SIGNAL_FAILED');
       }
     }
 
@@ -1402,8 +1381,8 @@ class CallService {
         'groupRoomId': groupRoomId,
       }).timeout(const Duration(seconds: 3));
       return true;
-    } catch (error) {
-      print('CALL_GROUP_UPGRADE_SIGNAL_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_GROUP_UPGRADE_SIGNAL_FAILED');
       return false;
     }
   }
@@ -1450,38 +1429,38 @@ class CallService {
 
     try {
       if (!preserveMedia) await localStream?.dispose();
-    } catch (error) {
-      print('CALL_END_STREAM_CLEANUP_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_END_STREAM_CLEANUP_FAILED');
     }
 
     try {
       if (!preserveMedia) await cameraCaptureStream?.dispose();
-    } catch (error) {
-      print('CALL_END_CAMERA_CLEANUP_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_END_CAMERA_CLEANUP_FAILED');
     }
 
     try {
       await syntheticRemoteStream?.dispose();
-    } catch (error) {
-      print('CALL_END_REMOTE_STREAM_CLEANUP_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_END_REMOTE_STREAM_CLEANUP_FAILED');
     }
 
     try {
       await peerConnection?.close();
-    } catch (error) {
-      print('CALL_END_PEER_CLEANUP_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_END_PEER_CLEANUP_FAILED');
     }
 
     if (callId != null && callId.isNotEmpty) {
       try {
         await platformBridge.setCallEnded(callId);
-      } catch (error) {
-        print('CALL_END_NATIVE_CLEANUP_FAILED: $error');
+      } catch (_) {
+        debugEvent('CALL_END_NATIVE_CLEANUP_FAILED');
       }
       try {
         await platformBridge.stopOutgoingCallForeground(callId);
-      } catch (error) {
-        print('CALL_FOREGROUND_RELEASE_FAILED: ${error.runtimeType}');
+      } catch (_) {
+        debugEvent('CALL_FOREGROUND_RELEASE_FAILED');
       }
     }
   }
@@ -1631,8 +1610,8 @@ class CallService {
         'sdpType': offer.type,
       });
       unawaited(_finishMediaNegotiation(negotiationId, answerReceived));
-    } catch (error) {
-      print('CALL_MEDIA_NEGOTIATION_FAILED: id=$negotiationId error=$error');
+    } catch (_) {
+      debugEvent('CALL_MEDIA_NEGOTIATION_FAILED');
       if (_pendingMediaNegotiationId == negotiationId) {
         _cancelPendingMediaNegotiation();
       }
@@ -1646,9 +1625,9 @@ class CallService {
   ) async {
     try {
       await answerReceived.future.timeout(const Duration(seconds: 12));
-      print('CALL_MEDIA_NEGOTIATION_COMPLETE: id=$negotiationId');
-    } catch (error) {
-      print('CALL_MEDIA_NEGOTIATION_FAILED: id=$negotiationId error=$error');
+      debugEvent('CALL_MEDIA_NEGOTIATION_COMPLETE');
+    } catch (_) {
+      debugEvent('CALL_MEDIA_NEGOTIATION_FAILED');
     } finally {
       if (_pendingMediaNegotiationId == negotiationId) {
         _cancelPendingMediaNegotiation();

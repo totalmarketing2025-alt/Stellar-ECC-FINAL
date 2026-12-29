@@ -6,14 +6,19 @@ import '../../domain/models/call_session.dart';
 import '../../domain/models/call_event.dart';
 import '../windows/windows_call_timing.dart';
 import 'call_media_state.dart';
+import 'call_compatibility.dart';
 import 'pending_incoming_call_gate.dart';
 import 'pending_call_platform_actions.dart';
 import 'call_platform_bridge.dart';
 import 'call_service.dart';
 import 'call_signal_router.dart';
+import '../security/debug_event.dart';
 
 class CallCoordinator {
+  final CheckCallPeers checkCallPeers;
+
   CallCoordinator({
+    required this.checkCallPeers,
     required CallSignalRouter signalRouter,
     required CallService callService,
     required CallPlatformBridge platformBridge,
@@ -200,7 +205,7 @@ class CallCoordinator {
         final remoteNickname = session.remoteNickname;
         if (remoteNickname != null && remoteNickname.isNotEmpty) {
           unawaited(_callService.endForRemote(remoteNickname).catchError(
-            (Object error) => print('CALL_FAILED_CLEANUP: ${error.runtimeType}'),
+            (Object error) => debugEvent('CALL_FAILED_CLEANUP'),
           ));
         } else {
           unawaited(_callService.end());
@@ -259,7 +264,7 @@ class CallCoordinator {
     _iceRestartRetryTimer = null;
     _cancelConnectionTimeout();
     final callId = session.callId;
-    print('CALL_RECONNECTING: reason=$reason');
+    debugEvent('CALL_RECONNECTING');
     _disconnectGraceTimeout = Timer(_reconnectGraceDuration, () {
       unawaited(_expireDisconnectedCall(callId));
     });
@@ -285,8 +290,8 @@ class CallCoordinator {
         } else {
           await _callService.sendIceRestartRequest(remoteNickname: remote);
         }
-      } catch (error) {
-        print('CALL_ICE_RESTART_ATTEMPT_FAILED: ${error.runtimeType}');
+      } catch (_) {
+        debugEvent('CALL_ICE_RESTART_ATTEMPT_FAILED');
       }
 
       // A slow completion may be from an earlier outage of the SAME call.
@@ -337,7 +342,7 @@ class CallCoordinator {
     _connectionTimeout = null;
     _connectionTimeoutCallId = null;
     _stopCallAudio(callId);
-    print('CALL_CONNECT_TIMEOUT: callId=$callId state=${session.state}');
+    debugEvent('CALL_CONNECT_TIMEOUT');
     _publishHistory(session, phase: 'ended', outcome: 'failed');
     _activeSession = session.copyWith(state: CallState.failed);
     _sessionController.add(_activeSession);
@@ -350,8 +355,8 @@ class CallCoordinator {
       } else {
         await _callService.end();
       }
-    } catch (error) {
-      print('CALL_CONNECT_TIMEOUT_CLEANUP: $error');
+    } catch (_) {
+      debugEvent('CALL_CONNECT_TIMEOUT_CLEANUP');
     }
 
     if (_disposed || _activeSession?.callId != callId) return;
@@ -380,7 +385,7 @@ class CallCoordinator {
     _iceRestartRetryTimer = null;
     _cancelConnectionTimeout();
     _stopCallAudio(callId);
-    print('CALL_DISCONNECTED_TIMEOUT: callId=$callId');
+    debugEvent('CALL_DISCONNECTED_TIMEOUT');
 
     _publishHistory(session, phase: 'ended', outcome: 'failed');
     _activeSession = session.copyWith(state: CallState.failed);
@@ -393,11 +398,11 @@ class CallCoordinator {
       } else {
         await _callService.end(expectedCallId: callId).timeout(const Duration(seconds: 4));
       }
-    } catch (error) {
-      print('CALL_DISCONNECTED_CLEANUP_FAILED: ${error.runtimeType}');
+    } catch (_) {
+      debugEvent('CALL_DISCONNECTED_CLEANUP_FAILED');
       if (!_disposed && _activeSession?.callId == callId) {
         unawaited(_callService.end(expectedCallId: callId).catchError(
-          (Object error) => print('CALL_RELEASE_FAILED: ${error.runtimeType}'),
+          (Object error) => debugEvent('CALL_RELEASE_FAILED'),
         ));
       }
     }
@@ -416,6 +421,7 @@ class CallCoordinator {
   }
 
   Future<void> startOutgoing({
+    bool Function()? stillRequested,
     required String remoteNickname,
     required String chatId,
     required bool video,
@@ -425,11 +431,17 @@ class CallCoordinator {
     }
 
     if (isBlocked != null && await isBlocked!(remoteNickname)) {
-      throw StateError('Unblock this user before calling');
+      throw CallSetupIssue.blocked;
+    }
+    await checkCallPeers([remoteNickname]);
+    if (_disposed || stillRequested?.call() == false) return;
+    if (_activeSession != null || isGroupCallActive?.call() == true) {
+      throw StateError('Call changed while checking compatibility');
     }
     if (!await _platformBridge.requestCallPermissions(video: video)) {
       throw StateError('Microphone and camera permission are required for this call');
     }
+    if (stillRequested?.call() == false) return;
     // Special access is opt-in from Settings. Outgoing calls do not need it.
     if (_disposed || _activeSession != null || isGroupCallActive?.call() == true) {
       throw StateError('Call superseded while requesting permissions');
@@ -492,8 +504,8 @@ class CallCoordinator {
         );
         try {
           await _callService.end();
-        } catch (cleanupError) {
-          print('CALL_OUTGOING_CLEANUP_FAILED: $cleanupError');
+        } catch (_) {
+          debugEvent('CALL_OUTGOING_CLEANUP_FAILED');
         }
 
         if (_activeSession?.callId == callId) {
@@ -523,7 +535,7 @@ class CallCoordinator {
     _outgoingRingTimeout = null;
     _stopCallAudio(callId);
 
-    print('CALL_OUTGOING_NO_ANSWER: callId=$callId');
+    debugEvent('CALL_OUTGOING_NO_ANSWER');
 
     _publishHistory(
       session,
@@ -543,8 +555,8 @@ class CallCoordinator {
       } else {
         await _callService.end();
       }
-    } catch (error) {
-      print('CALL_OUTGOING_TIMEOUT_CLEANUP: $error');
+    } catch (_) {
+      debugEvent('CALL_OUTGOING_TIMEOUT_CLEANUP');
       // Avoid closing a replacement call after timeout.
       if (_activeSession?.callId == callId) {
         await _callService.end(expectedCallId: callId);
@@ -649,8 +661,8 @@ class CallCoordinator {
       _historyRetryAttempts.remove(eventKey);
       _historyInFlightKeys.remove(eventKey);
 
-      print('CALL_HISTORY_EVENT_PERSISTED: $eventKey');
-    } catch (error, stackTrace) {
+      debugEvent('CALL_HISTORY_EVENT_PERSISTED');
+    } catch (_) {
       if (_disposed) {
         _historyInFlightKeys.remove(eventKey);
         return;
@@ -663,12 +675,7 @@ class CallCoordinator {
       final exponent = (attempt - 1).clamp(0, 6).toInt();
       final delaySeconds = min(300, 5 * (1 << exponent));
 
-      print(
-        'CALL_HISTORY_EVENT_RETRY: '
-        'event=$eventKey attempt=$attempt '
-        'retryIn=${delaySeconds}s error=$error',
-      );
-      print('CALL_HISTORY_EVENT_RETRY_STACK: $stackTrace');
+      debugEvent('CALL_HISTORY_EVENT_RETRY');
 
       _historyRetryTimers[eventKey]?.cancel();
       _historyRetryTimers[eventKey] = Timer(
@@ -724,8 +731,8 @@ class CallCoordinator {
       } else {
         await _callService.end(expectedCallId: current.callId);
       }
-    } catch (error) {
-      print('CALL_LOCAL_END_FAILED: ${error.runtimeType}');
+    } catch (_) {
+      debugEvent('CALL_LOCAL_END_FAILED');
       try {
         await _callService.end(expectedCallId: current.callId);
       } catch (_) {
@@ -765,10 +772,7 @@ class CallCoordinator {
         session.state != CallState.ringing ||
         signal == null ||
         signal.type != 'offer') {
-      print(
-        'CALL_ANSWER_IGNORED: incoming call is not answerable '
-        'state=${session?.state} offerType=${signal?.type}',
-      );
+      debugEvent('CALL_ANSWER_IGNORED');
       return;
     }
 
@@ -952,8 +956,7 @@ class CallCoordinator {
   Future<void> _handleIncomingOffer(CallSignal signal) async {
     final session = signal.session;
     if (!_pendingIncomingCallGate.begin(session)) {
-      print('CALL_OFFER_IGNORED: duplicate or already terminated '
-          'callId=${session.callId}');
+      debugEvent('CALL_OFFER_IGNORED');
       return;
     }
 
@@ -977,7 +980,7 @@ class CallCoordinator {
           localChatId = await resolveDirectChat?.call(peer);
         } catch (_) {
           // The first call may precede creation of the conversation.
-          print('CALL_LOCAL_CHAT_LOOKUP_UNAVAILABLE');
+          debugEvent('CALL_LOCAL_CHAT_LOOKUP_UNAVAILABLE');
         }
       }
       if (_disposed) return;
@@ -988,8 +991,7 @@ class CallCoordinator {
       if (!_pendingIncomingCallGate.isPending(session) ||
           _pendingIncomingCallGate.wasTerminated(session)) {
         _pendingPlatformActions.remove(session.callId);
-        print('CALL_OFFER_SUPERSEDED_DURING_PLATFORM_CHECK: '
-            'callId=${session.callId}');
+        debugEvent('CALL_OFFER_SUPERSEDED_DURING_PLATFORM_CHECK');
         return;
       }
 
@@ -1142,8 +1144,8 @@ class CallCoordinator {
         chatId: session.chatId,
         kind: session.kind,
       ).timeout(const Duration(seconds: 3));
-    } catch (error) {
-      print('CALL_BUSY_SIGNAL_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_BUSY_SIGNAL_FAILED');
     }
   }
 
@@ -1174,10 +1176,7 @@ class CallCoordinator {
           signalRemote == null ||
           signalRemote.isEmpty ||
           activeRemote != signalRemote) {
-        print(
-          'CALL_SIGNAL_IGNORED: authenticated session identity mismatch '
-          'type=${signal.type} callId=${session.callId}',
-        );
+        debugEvent('CALL_SIGNAL_IGNORED');
         return;
       }
     }
@@ -1188,8 +1187,7 @@ class CallCoordinator {
             _pendingIncomingCallGate.captureTermination(signal);
         _pendingPlatformActions.remove(session.callId);
         if (matchedPendingOffer) {
-          print('CALL_TERMINAL_BUFFERED_DURING_OFFER_CHECK: '
-              'type=${signal.type} callId=${session.callId}');
+          debugEvent('CALL_TERMINAL_BUFFERED_DURING_OFFER_CHECK');
         }
         return;
       }
@@ -1222,7 +1220,7 @@ class CallCoordinator {
         final remote = activeSessionForSignal.remoteNickname!;
         unawaited(_callService.startIceRestart(remoteNickname: remote)
             .catchError((Object error) {
-          print('CALL_REMOTE_RESTART_FAILED: $error');
+          debugEvent('CALL_REMOTE_RESTART_FAILED');
         }));
       } else if (activeSessionForSignal.state == CallState.reconnecting) {
         _scheduleIceRestartRetry(activeSessionForSignal.callId);
@@ -1270,10 +1268,7 @@ class CallCoordinator {
         if (!_activeCallIsOutgoing ||
             currentSession == null ||
             !currentSession.canAcceptAnswer) {
-          print(
-            'CALL_ANSWER_IGNORED: invalid direction/state '
-            'callId=${session.callId}',
-          );
+          debugEvent('CALL_ANSWER_IGNORED');
           return;
         }
 
@@ -1311,10 +1306,7 @@ class CallCoordinator {
             activeRemote != signalRemote ||
             (currentSession.state != CallState.ringing &&
                 currentSession.state != CallState.connecting)) {
-          print(
-            'CALL_BUSY_IGNORED: session identity/direction mismatch '
-            'callId=${session.callId}',
-          );
+          debugEvent('CALL_BUSY_IGNORED');
           return;
         }
 
@@ -1384,10 +1376,7 @@ class CallCoordinator {
               currentSession == null ||
               (currentSession.state != CallState.ringing &&
                   currentSession.state != CallState.connecting)) {
-            print(
-              'CALL_REJECT_IGNORED: invalid direction/state '
-              'callId=${session.callId}',
-            );
+            debugEvent('CALL_REJECT_IGNORED');
             return;
           }
           // The authenticated reject is itself a reliable local terminal
@@ -1455,22 +1444,22 @@ class CallCoordinator {
         remoteNickname: remoteNickname,
         signal: signal.payload,
       );
-    } catch (error) {
+    } catch (_) {
       if (signal.type == 'ice-candidate' || signal.type.startsWith('media-')) {
         // A rejected candidate or optional camera negotiation must not
         // hang up the audio session. WebRTC reports connection loss separately.
-        print('CALL_OPTIONAL_SIGNAL_SKIPPED: ${signal.type}');
+        debugEvent('CALL_OPTIONAL_SIGNAL_SKIPPED');
         return;
       }
       if (signal.type.startsWith('ice-restart-')) {
         // A transient restart exchange failure must leave the call in its
         // reconnecting window so the bounded retry can run.
-        print('CALL_ICE_RESTART_SIGNAL_FAILED: $error');
+        debugEvent('CALL_ICE_RESTART_SIGNAL_FAILED');
         return;
       }
       // An old signal failure must not change a replacement call.
       if (_activeSession?.callId != session.callId) {
-        print('CALL_SIGNAL_HANDLE_FAILED (stale call): $error');
+        debugEvent('CALL_SIGNAL_HANDLE_FAILED');
         return;
       }
 
@@ -1483,8 +1472,8 @@ class CallCoordinator {
 
       try {
         await _callService.end();
-      } catch (cleanupError) {
-        print('CALL_SIGNAL_CLEANUP_FAILED: $cleanupError');
+      } catch (_) {
+        debugEvent('CALL_SIGNAL_CLEANUP_FAILED');
       }
 
       if (_activeSession?.callId == session.callId) {
@@ -1498,7 +1487,7 @@ class CallCoordinator {
         _sessionController.add(null);
       }
 
-      print('CALL_SIGNAL_HANDLE_FAILED: $error');
+      debugEvent('CALL_SIGNAL_HANDLE_FAILED');
     }
   }
 
@@ -1565,10 +1554,7 @@ class CallCoordinator {
 
         final signal = _incomingOfferSignal;
         if (signal == null || signal.type != 'offer') {
-          print(
-            'CALL_ANSWER_IGNORED: authenticated incoming offer unavailable '
-            'callId=${session.callId}',
-          );
+          debugEvent('CALL_ANSWER_IGNORED');
           return;
         }
 
@@ -1660,7 +1646,7 @@ class CallCoordinator {
               );
             }
           }
-        } catch (error) {
+        } catch (_) {
           // Do not clear a different call if the active session changed
           // while the asynchronous answer operation was running.
           if (_activeSession?.callId == session.callId) {
@@ -1678,8 +1664,8 @@ class CallCoordinator {
 
             try {
               await _callService.end();
-            } catch (cleanupError) {
-              print('CALL_ANSWER_CLEANUP_FAILED: $cleanupError');
+            } catch (_) {
+              debugEvent('CALL_ANSWER_CLEANUP_FAILED');
             }
 
             if (_activeSession?.callId == session.callId) {
@@ -1694,7 +1680,7 @@ class CallCoordinator {
             }
           }
 
-          print('CALL_ANSWER_FAILED: $error');
+          debugEvent('CALL_ANSWER_FAILED');
         } finally {
           _answeringCallIds.remove(session.callId);
         }
@@ -1714,7 +1700,7 @@ class CallCoordinator {
                 ? CallKind.video
                 : CallKind.voice,
           ).catchError((Object error) {
-            print('CALL_REJECT_FAILED: $error');
+            debugEvent('CALL_REJECT_FAILED');
           }),
         );
 

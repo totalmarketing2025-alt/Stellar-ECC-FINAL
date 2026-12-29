@@ -985,6 +985,7 @@ class MessageBubble extends StatelessWidget {
     required this.onDelete,
     this.onEdit,
     this.onReport,
+    this.onRetryAfterKeyChange,
     this.onDeleteForEveryone,
     this.onTogglePin,
     required this.onLoadAttachment,
@@ -1004,6 +1005,7 @@ class MessageBubble extends StatelessWidget {
   final VoidCallback onDelete;
   final VoidCallback? onEdit;
   final VoidCallback? onReport;
+  final VoidCallback? onRetryAfterKeyChange;
   final VoidCallback? onDeleteForEveryone;
   final VoidCallback? onTogglePin;
   final Future<Uint8List> Function(String blobId) onLoadAttachment;
@@ -1200,6 +1202,14 @@ class MessageBubble extends StatelessWidget {
                         }
                       },
                     ),
+                  if (isOutgoing && message.status == MessageStatus.keyChanged &&
+                      !message.isDeleted && !message.isExpired)
+                    TextButton.icon(
+                      onPressed: onRetryAfterKeyChange,
+                      icon: const Icon(Icons.refresh, size: 17),
+                      label: Text(stellarText(context,
+                          'Key changed. Send again to verified contact')),
+                    ),
                   if (isOutgoing &&
                       uploadTotalBytes != null &&
                       uploadTotalBytes! > 0 &&
@@ -1383,6 +1393,7 @@ class _StatusTicks extends StatelessWidget {
         icon = Icons.done_all;
         color = StellarColors.success;
         break;
+      case MessageStatus.keyChanged:
       case MessageStatus.failed:
         icon = Icons.error_outline;
         color = StellarColors.danger;
