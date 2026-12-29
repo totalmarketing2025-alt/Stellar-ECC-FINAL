@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import '../security/contact_verification_screen.dart';
 import '../../widgets/user_safety.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -531,7 +532,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 color: StellarColors.accentBlue,
               ),
               title: Text(stellarText(context, "Safety number / QR code")),
-              onTap: () {},
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const VerifyContacts())),
             ),
             ListTile(
               leading: const Icon(
@@ -554,7 +555,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               subtitle: const Text(
                 'Compare fingerprints to confirm no one is intercepting this chat',
               ),
-              onTap: () {},
+              onTap: () => verifyContact(context, widget.userId),
             ),
             ListTile(
               leading: const Icon(

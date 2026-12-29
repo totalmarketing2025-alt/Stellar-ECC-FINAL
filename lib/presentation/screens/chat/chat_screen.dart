@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import '../security/contact_verification_screen.dart';
 import '../../widgets/user_safety.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -26,6 +27,7 @@ import '../../widgets/ttl_picker_sheet.dart';
 import '../../widgets/attachment_picker_sheet.dart';
 import '../../widgets/attachment_view_policy_sheet.dart';
 import '../../../core/media/attachment_payload.dart';
+import '../../../core/security/debug_event.dart';
 
 Map<String, Color> _groupSenderColors(Iterable<String> nicknames) {
   final normalized = nicknames
@@ -174,8 +176,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           _hasMoreMessages = false;
         }
       });
-    } catch (error) {
-      debugPrint('CHAT_LOAD_OLDER_MESSAGES_FAILED: $error');
+    } catch (_) {
+      debugEvent('CHAT_LOAD_OLDER_MESSAGES_FAILED');
     } finally {
       if (mounted) setState(() => _loadingOlderMessages = false);
     }
@@ -210,9 +212,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       );
       if (!mounted || _searchRequest != request) return;
       setState(() => _searchResults = results);
-    } catch (error) {
+    } catch (_) {
       if (mounted && _searchRequest == request) {
-        debugPrint('CHAT_SEARCH_FAILED: $error');
+        debugEvent('CHAT_SEARCH_FAILED');
         setState(() => _searchResults = const []);
       }
     }
@@ -262,7 +264,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ref.invalidate(chatMessagesProvider(widget.chatId));
         ref.invalidate(chatListProvider);
       }).catchError((Object error) {
-        debugPrint('CHAT_GROUP_HISTORY_SYNC_ERROR: $error');
+        debugEvent('CHAT_GROUP_HISTORY_SYNC_ERROR');
       }),
     );
   }
@@ -283,7 +285,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ref.invalidate(chatMessagesProvider(widget.chatId));
         ref.invalidate(chatListProvider);
       }).catchError((Object error) {
-        debugPrint('CHAT_MARK_READ_ERROR: $error');
+        debugEvent('CHAT_MARK_READ_ERROR');
       }),
     );
   }
@@ -498,6 +500,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       ),
       body: Column(
         children: [
+          if (chat?.chatType == ChatType.direct && chat?.peerName != null)
+            ContactKeyWarning(chat!.peerName!, chat.peerDeviceId ?? 1),
           _DisappearingBanner(
             ttlSeconds: chat?.defaultTtlSeconds ?? TtlPreset.oneHour,
             onTap: () => _showChatTtlPicker(chat),

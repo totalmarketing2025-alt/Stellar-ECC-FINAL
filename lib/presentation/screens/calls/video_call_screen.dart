@@ -17,6 +17,7 @@ import '../../widgets/call_control_dock.dart';
 import 'add_participant_to_call_dialog.dart';
 import '../../widgets/stellar_avatar.dart';
 import '../../widgets/incoming_call_actions.dart';
+import '../../../core/security/debug_event.dart';
 
 class VideoCallScreen extends ConsumerStatefulWidget {
   const VideoCallScreen({
@@ -62,8 +63,8 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
       await _localRenderer.initialize();
       await _remoteRenderer.initialize();
       _renderersReady = true;
-    } catch (error) {
-      print('CALL_RENDERER_INIT_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_RENDERER_INIT_FAILED');
       await _releaseRenderers();
       if (mounted) _closeCallScreen();
       return;
@@ -145,7 +146,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
       );
 
       if (mounted) setState(() {});
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
         setState(() {
           _session = CallSession(
@@ -157,7 +158,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
           );
         });
       }
-      print('VIDEO_CALL_START_FAILED: $error');
+      debugEvent('VIDEO_CALL_START_FAILED');
     }
   }
 
@@ -228,8 +229,8 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     for (final renderer in [_localRenderer, _remoteRenderer]) {
       try {
         await renderer.dispose();
-      } catch (error) {
-        print('CALL_RENDERER_RELEASE_FAILED: $error');
+      } catch (_) {
+        debugEvent('CALL_RENDERER_RELEASE_FAILED');
       }
     }
   }

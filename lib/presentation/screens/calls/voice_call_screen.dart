@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../security/contact_verification_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -17,6 +18,7 @@ import '../../widgets/stellar_avatar.dart';
 import '../../widgets/incoming_call_actions.dart';
 import '../../widgets/call_control_dock.dart';
 import 'add_participant_to_call_dialog.dart';
+import '../../../core/security/debug_event.dart';
 
 class VoiceCallScreen extends ConsumerStatefulWidget {
   const VoiceCallScreen({
@@ -61,8 +63,8 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
       await _localRenderer.initialize();
       await _remoteRenderer.initialize();
       _renderersReady = true;
-    } catch (error) {
-      print('CALL_RENDERER_INIT_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_RENDERER_INIT_FAILED');
       await _releaseRenderers();
       if (mounted) _closeCallScreen();
       return;
@@ -147,7 +149,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
         chatId: widget.chatId,
         video: false,
       );
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
         setState(() {
           _session = CallSession(
@@ -159,7 +161,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
           );
         });
       }
-      print('VOICE_CALL_START_FAILED: $error');
+      debugEvent('VOICE_CALL_START_FAILED');
     }
   }
 
@@ -234,8 +236,8 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
     for (final renderer in [_localRenderer, _remoteRenderer]) {
       try {
         await renderer.dispose();
-      } catch (error) {
-        print('CALL_RENDERER_RELEASE_FAILED: $error');
+      } catch (_) {
+        debugEvent('CALL_RENDERER_RELEASE_FAILED');
       }
     }
   }
@@ -472,19 +474,9 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
   }
 
   void _showSafetyNumberCompare(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: StellarColors.bgElevated,
-        title: Text(stellarText(context, "Safety Number")),
-        content: const Text(
-          'Compare this number with your contact in person or over a separate '
-          'trusted channel to confirm no one is intercepting your conversation.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text(stellarText(context, "Close"))),
-        ],
-      ),
-    );
+    final remote = _session?.remoteNickname;
+    if (remote != null && remote.isNotEmpty && ref.read(isUnlockedProvider)) {
+      verifyContact(context, remote, allowCamera: false);
+    }
   }
 }

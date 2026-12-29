@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 
 import 'signal_stores.dart';
+import '../storage/contact_trust.dart';
 import 'signal_bundle_serializer.dart';
 import 'directory_signal_adapter.dart';
 import '../network/directory_user_bundle.dart';
@@ -53,6 +54,13 @@ class SessionManager {
         _sessionLocks.remove(key);
       }
     }
+  }
+
+  Future<bool> confirmContact(ContactTrustSnapshot shown, Uint8List localKey,
+      bool Function() stillActive) {
+    final address = SignalProtocolAddress(shown.name, shown.deviceId);
+    return _withSessionLock(address, () =>
+        identityStore.confirmContact(shown, localKey, stillActive));
   }
 
   Future<PreKeyBundle> buildLocalPreKeyBundle() async {
@@ -136,6 +144,27 @@ class SessionManager {
     });
   }
 
+  // Serialize first-use lookup and encryption together. Multiple ICE
+  // candidates may arrive before the first offer has finished sending.
+  Future<CiphertextMessage> encryptControl(
+    SignalProtocolAddress address,
+    Uint8List signed,
+    Future<DirectoryUserBundle> Function() lookup,
+  ) => _withSessionLock(address, () async {
+    if (!await sessionStore.containsSession(address)) {
+      final remote = await lookup();
+      if (remote.nickname.trim().toLowerCase() != address.getName() ||
+          remote.deviceId != address.getDeviceId()) {
+        throw const FormatException('Directory address mismatch');
+      }
+      final bundle = const DirectorySignalAdapter().toPreKeyBundle(remote);
+      await SessionBuilder(sessionStore, preKeyStore, signedPreKeyStore,
+          identityStore, address).processPreKeyBundle(bundle);
+    }
+    return SessionCipher(sessionStore, preKeyStore, signedPreKeyStore,
+        identityStore, address).encrypt(signed);
+  });
+
   Future<CiphertextMessage> encryptForSend(
     SignalProtocolAddress recipient,
     Uint8List plaintext,
@@ -169,6 +198,12 @@ class SessionManager {
       );
 
       if (ciphertext is PreKeySignalMessage) {
+        // Check availability before libsignal starts parallel key loads.
+        // Invalid identifiers must surface as an awaited delivery failure.
+        if (!await signedPreKeyStore.containsSignedPreKey(
+            ciphertext.getSignedPreKeyId())) {
+          throw const FormatException('Unknown local signed prekey');
+        }
         // First message from this sender — establishes the session inline
         // via X3DH if one doesn't already exist.
         return cipher.decrypt(ciphertext);

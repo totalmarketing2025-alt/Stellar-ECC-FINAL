@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import '../storage/database.dart';
 import 'relay_client.dart';
+import '../security/debug_event.dart';
 
 /// Durable recovery worker for outgoing encrypted relay envelopes.
 ///
@@ -48,7 +49,7 @@ class OutgoingTransportOutboxService {
   void scheduleFlush() {
     if (_disposed) return;
     unawaited(flush().catchError((Object error) {
-      print('TRANSPORT_FLUSH_ERROR: ${error.runtimeType}');
+      debugEvent('TRANSPORT_FLUSH_ERROR');
     }));
   }
 
@@ -105,6 +106,19 @@ class OutgoingTransportOutboxService {
     final state = row['state'] as String;
 
     try {
+      final recipient = row['recipient_route'] as String?;
+      if (state == 'pending' && recipient != null &&
+          db.contactTrust.read(recipient.trim().toLowerCase(), 1)?.changed == true) {
+        // Already queued envelopes also wait for an explicit comparison.
+        await db.transportOutboxDao.retry(
+          transportId: transportId,
+          attemptCount: row['attempt_count'] as int,
+          nextAttemptAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 10,
+          lastError: 'CONTACT_REVIEW',
+        );
+        _scheduleRetryFlush(10);
+        return;
+      }
       final transportType =
           row['transport_type'] as String? ?? 'message';
 
@@ -121,10 +135,7 @@ class OutgoingTransportOutboxService {
         );
 
         await db.transportOutboxDao.markRelaySent(transportId);
-        print(
-          'TRANSPORT_OUTBOX_SILENT_RECEIPT_CONFIRMED: '
-          'type=$transportType transportId=$transportId',
-        );
+        debugEvent('TRANSPORT_OUTBOX_SILENT_RECEIPT_CONFIRMED');
         await onRelaySent(transportId);
         return;
       }
@@ -151,10 +162,7 @@ class OutgoingTransportOutboxService {
           }
 
           await db.transportOutboxDao.markRelaySent(transportId);
-          print(
-            'TRANSPORT_OUTBOX_MESSAGE_ACCEPTED: '
-            'transportId=$transportId',
-          );
+          debugEvent('TRANSPORT_OUTBOX_MESSAGE_ACCEPTED');
         } else if (state != 'relay_sent') {
           throw StateError('Unknown transport outbox state: $state');
         }
@@ -170,19 +178,13 @@ class OutgoingTransportOutboxService {
 
         await db.transportOutboxDao.markRelaySent(transportId);
 
-        print(
-          'TRANSPORT_OUTBOX_RELAY_SENT: '
-          'transportId=$transportId',
-        );
+        debugEvent('TRANSPORT_OUTBOX_RELAY_SENT');
 
         await onRelaySent(transportId);
       } else if (state == 'relay_sent') {
         // The relay send already succeeded before a possible crash.
         // Recover the post-send lifecycle through ChatRepository.
-        print(
-          'TRANSPORT_OUTBOX_RELAY_ALREADY_SENT: '
-          'transportId=$transportId',
-        );
+        debugEvent('TRANSPORT_OUTBOX_RELAY_ALREADY_SENT');
 
         await onRelaySent(transportId);
       } else {
@@ -190,7 +192,7 @@ class OutgoingTransportOutboxService {
           'Unknown transport outbox state: $state',
         );
       }
-    } catch (error, stackTrace) {
+    } catch (error) {
       onUploadFinished?.call(row['message_id'] as String);
       final attempt = (row['attempt_count'] as int) + 1;
       final delaySeconds = _retryDelaySeconds(attempt);
@@ -202,22 +204,12 @@ class OutgoingTransportOutboxService {
         transportId: transportId,
         attemptCount: attempt,
         nextAttemptAt: nextAttemptAt,
-        lastError: error.toString(),
+        lastError: 'TRANSPORT_RETRY',
       );
       _scheduleRetryFlush(delaySeconds);
 
-      print(
-        'TRANSPORT_OUTBOX_RETRY: '
-        'transportId=$transportId '
-        'attempt=$attempt '
-        'next=${delaySeconds}s '
-        'error=$error',
-      );
+      debugEvent('TRANSPORT_OUTBOX_RETRY');
 
-      print(
-        'TRANSPORT_OUTBOX_RETRY_STACK: '
-        '$stackTrace',
-      );
     }
   }
 

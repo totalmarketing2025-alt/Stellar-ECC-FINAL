@@ -25,11 +25,13 @@ import '../../core/calls/call_coordinator.dart';
 import '../../core/calls/call_platform_bridge.dart';
 import '../../core/calls/minimized_call.dart';
 import '../../core/calls/call_service.dart';
+import '../../core/calls/call_signal_cipher.dart';
 import '../../core/calls/group_call_coordinator.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../domain/models/chat.dart';
 import '../../domain/models/contact.dart';
 import '../../domain/models/message.dart';
+import '../../core/security/debug_event.dart';
 
 const _relayUrl =
     'wss://stellar-ecc-final.totalmarketing2025.workers.dev/v1/connect';
@@ -135,6 +137,8 @@ final guardNicknameProvider = Provider<String?>((ref) =>
 final relayClientProvider = Provider<RelayClient>((ref) {
   final client = RelayClient(
     relayUrl: _relayUrl,
+    callCipher: CallSignalCipher(ref.watch(sessionManagerProvider),
+        ref.watch(directoryClientProvider).lookupBundle),
     identityStore: ref.watch(identityKeyStoreProvider),
   );
   ref.onDispose(() => unawaited(client.dispose()));
@@ -236,11 +240,7 @@ final Provider<CallCoordinator> callCoordinatorProvider = Provider<CallCoordinat
         if (alreadyPersisted) {
           ref.invalidate(chatMessagesProvider(localChatId));
           ref.invalidate(chatListProvider);
-          print(
-            'CALL_HISTORY_EVENT_REUSED: '
-            'callId=${event.callId} phase=${event.phase} '
-            'messageId=$messageId',
-          );
+          debugEvent('CALL_HISTORY_EVENT_REUSED');
           return;
         }
       }

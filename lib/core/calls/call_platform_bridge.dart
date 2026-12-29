@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import '../security/debug_event.dart';
 
 class CallPlatformAction {
   const CallPlatformAction({
@@ -55,8 +56,8 @@ class CallPlatformBridge {
           pendingAction = action;
         }
       }
-    } catch (error) {
-      print('CALL_ACTION_HANDLER_READY_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_ACTION_HANDLER_READY_FAILED');
     }
 
     // Deliver the stored action before actions received during initialization.
@@ -74,8 +75,8 @@ class CallPlatformBridge {
   Future<bool> isExternalCallActive() async {
     try {
       return await _channel.invokeMethod<bool>('isExternalCallActive') ?? false;
-    } on PlatformException catch (error) {
-      print('CALL_EXTERNAL_ACTIVITY_CHECK_FAILED: ${error.code}');
+    } on PlatformException catch (_) {
+      debugEvent('CALL_EXTERNAL_ACTIVITY_CHECK_FAILED');
       return false;
     } on MissingPluginException {
       return false;
@@ -97,8 +98,8 @@ class CallPlatformBridge {
       );
       return result?['microphoneGranted'] == true &&
           (!video || result?['cameraGranted'] == true);
-    } on PlatformException catch (error) {
-      print('CALL_PERMISSION_REQUEST_FAILED: ${error.code}');
+    } on PlatformException catch (_) {
+      debugEvent('CALL_PERMISSION_REQUEST_FAILED');
       return false;
     } on MissingPluginException {
       return false;
@@ -111,8 +112,8 @@ class CallPlatformBridge {
     if (!Platform.isAndroid) return;
     try {
       await _channel.invokeMethod<bool>('requestFullScreenCallAccess');
-    } on PlatformException catch (error) {
-      print('CALL_FULLSCREEN_ACCESS_REQUEST_FAILED: ${error.code}');
+    } on PlatformException catch (_) {
+      debugEvent('CALL_FULLSCREEN_ACCESS_REQUEST_FAILED');
     } on MissingPluginException {
       // Other Android embeddings may not provide this optional call feature.
     }
@@ -131,8 +132,8 @@ class CallPlatformBridge {
         'callChannelEnabled': state?['callChannelEnabled'] == true,
         'fullScreenIntentAllowed': state?['fullScreenIntentAllowed'] == true,
       };
-    } on PlatformException catch (error) {
-      print('CALL_UI_ACCESS_STATE_FAILED: ${error.code}');
+    } on PlatformException catch (_) {
+      debugEvent('CALL_UI_ACCESS_STATE_FAILED');
       return const <String, bool>{'ready': false};
     } on MissingPluginException {
       return const <String, bool>{'ready': false};
@@ -148,8 +149,8 @@ class CallPlatformBridge {
             'openIncomingCallUiAccessSettings',
           ) ??
           false;
-    } on PlatformException catch (error) {
-      print('CALL_UI_SETTINGS_OPEN_FAILED: ${error.code}');
+    } on PlatformException catch (_) {
+      debugEvent('CALL_UI_SETTINGS_OPEN_FAILED');
       return false;
     } on MissingPluginException {
       return false;
@@ -165,8 +166,8 @@ class CallPlatformBridge {
             <String, dynamic>{'enabled': enabled},
           ) ??
           false;
-    } on PlatformException catch (error) {
-      print('CALL_PROXIMITY_UPDATE_FAILED: ${error.code}');
+    } on PlatformException catch (_) {
+      debugEvent('CALL_PROXIMITY_UPDATE_FAILED');
       return false;
     } on MissingPluginException {
       return false;
@@ -274,8 +275,8 @@ class CallPlatformBridge {
       );
 
       return result == true;
-    } catch (error) {
-      print('CALL_SET_ACTIVE_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_SET_ACTIVE_FAILED');
       return false;
     }
   }
@@ -294,8 +295,8 @@ class CallPlatformBridge {
       );
 
       return result == true;
-    } catch (error) {
-      print('CALL_SET_ENDED_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_SET_ENDED_FAILED');
       return false;
     }
   }
@@ -307,8 +308,8 @@ class CallPlatformBridge {
         'startOutgoingRingback',
         <String, dynamic>{'callId': callId},
       );
-    } catch (error) {
-      print('CALL_START_RINGBACK_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_START_RINGBACK_FAILED');
     }
   }
 
@@ -328,8 +329,8 @@ class CallPlatformBridge {
         },
       );
       return result == true;
-    } catch (error) {
-      print('CALL_FOREGROUND_START_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_FOREGROUND_START_FAILED');
       return false;
     }
   }
@@ -342,8 +343,8 @@ class CallPlatformBridge {
         <String, dynamic>{'callId': callId},
       );
       return result == true;
-    } catch (error) {
-      print('CALL_FOREGROUND_STOP_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_FOREGROUND_STOP_FAILED');
       return false;
     }
   }
@@ -355,8 +356,8 @@ class CallPlatformBridge {
         'stopCallRingtone',
         <String, dynamic>{'callId': callId},
       );
-    } catch (error) {
-      print('CALL_STOP_RINGTONE_FAILED: $error');
+    } catch (_) {
+      debugEvent('CALL_STOP_RINGTONE_FAILED');
     }
   }
 

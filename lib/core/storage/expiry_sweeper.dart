@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'database.dart';
 import '../media/media_attachment_service.dart';
+import '../security/debug_event.dart';
 
 /// Enforces the "messages disappear after their TTL" guarantee while the
 /// app is running (a foreground ticker), and is additionally invoked from
@@ -29,7 +30,7 @@ class ExpirySweeper {
           .expireInterruptedViewOnce()
           .then((_) => sweepOnce())
           .catchError((Object error) {
-            print('EXPIRY_SWEEPER_STARTUP_ERROR: $error');
+            debugEvent('EXPIRY_SWEEPER_STARTUP_ERROR');
           }),
     );
   }
@@ -37,6 +38,7 @@ class ExpirySweeper {
   void stop() => _timer?.cancel();
 
   Future<void> sweepOnce() async {
+    _db.callInvites.sweep();
     // Media must be cleaned before expired messages are deleted.
     //
     // message -> media_blob uses ON DELETE CASCADE, so deleting the

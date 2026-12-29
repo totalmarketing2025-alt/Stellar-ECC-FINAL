@@ -1,6 +1,5 @@
 package ecc.stellar.app
 
-import android.util.Log
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import ecc.stellar.app.calls.StellarCallManager
@@ -12,8 +11,8 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
             // FCM displays a generic private Android alert in the background.
             // The app-owned channel is used to update/group it after decrypt.
             StellarMessageNotifications.ensureChannel(applicationContext)
-        } catch (error: Throwable) {
-            Log.e("StellarFCM", "Failed to prepare FCM message channel", error)
+        } catch (_: Throwable) {
+            debugEvent("FCM_CHANNEL_SETUP_FAILED")
         }
     }
 
@@ -50,14 +49,14 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         if (data["type"] == "call-ended") {
             val callId = data["callId"].orEmpty()
             if (!Regex("[0-9a-fA-F]{32}").matches(callId)) {
-                Log.w("StellarFCM", "Invalid call-ended wake ignored")
+                debugEvent("CALL_END_WAKE_IGNORED")
                 return
             }
             // A call-ended wake is server-routed from an authenticated relay
             // peer. Cancel only this call ID so stale/out-of-order pushes
             // cannot dismiss a newer incoming call.
             StellarCallManager.setCallEnded(this, callId)
-            Log.i("StellarFCM", "CALL_NOTIFICATION_CANCELLED: $callId")
+            debugEvent("CALL_NOTIFICATION_CANCELLED")
             return
         }
 
@@ -72,7 +71,7 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         // FCM may discard pending non-collapsible wakes after its per-device
         // queue limit. The durable relay remains authoritative; show one
         // recovery summary and drain it without reposting every message.
-        Log.w("StellarFCM", "Pending FCM wakes were discarded; requesting full relay sync")
+        debugEvent("FCM_SYNC_REQUESTED")
         if (WantedModeWipeState.hasPending(applicationContext)) return
         scheduleBackgroundMessageSync()
         runCatching { StellarMessageNotifications.showRecoverySummary(applicationContext) }
@@ -94,16 +93,9 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
         try {
             StellarNativePush.schedule(applicationContext, refresh = true)
 
-            Log.d(
-                "StellarFCM",
-                "FIX4 FCM token refresh queued for authenticated registration"
-            )
-        } catch (error: Throwable) {
-            Log.e(
-                "StellarFCM",
-                "FIX4 failed to schedule token refresh registration",
-                error
-            )
+            debugEvent("FCM_REFRESH_QUEUED")
+        } catch (_: Throwable) {
+            debugEvent("FCM_REFRESH_QUEUE_FAILED")
         }
     }
 }

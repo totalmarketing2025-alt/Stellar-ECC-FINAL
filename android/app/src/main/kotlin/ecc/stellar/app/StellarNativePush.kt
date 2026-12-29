@@ -1,7 +1,6 @@
 package ecc.stellar.app
 
 import android.os.Build
-import android.util.Log
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
@@ -83,16 +82,9 @@ internal object StellarNativePush {
                     request
                 )
 
-            Log.d(
-                "StellarFCM",
-                "Push sync scheduled; wake marked pending"
-            )
-        } catch (error: Throwable) {
-            Log.e(
-                "StellarFCM",
-                "FIX1 failed to schedule push sync",
-                error
-            )
+            debugEvent("PUSH_SYNC_SCHEDULED")
+        } catch (_: Throwable) {
+            debugEvent("PUSH_SYNC_SCHEDULE_FAILED")
         }
     }
 

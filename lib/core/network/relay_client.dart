@@ -9,8 +9,10 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/status.dart' as ws_status;
 
 import 'directory_client.dart';
+import '../calls/call_signal_cipher.dart';
 import 'envelope.dart';
 import '../crypto/signal_stores.dart';
+import '../security/debug_event.dart';
 
 class RelayDelivery {
   const RelayDelivery({
@@ -66,7 +68,10 @@ class RelayClient {
   RelayClient({
     required this.relayUrl,
     required this.identityStore,
+    this.callCipher,
   });
+
+  final CallSignalCipher? callCipher;
 
   final String relayUrl;
   final StellarIdentityKeyStore identityStore;
@@ -351,9 +356,9 @@ class RelayClient {
       _pendingDeliveries.clear();
       _expectedChunkBinary = null;
 
-      print('RELAY_DEBUG: BEFORE_READY peer=$peer');
+      debugEvent('RELAY_BEFORE_READY');
       await connectedChannel.ready.timeout(const Duration(seconds: 8));
-      print('RELAY_DEBUG: AFTER_READY peer=$peer');
+      debugEvent('RELAY_AFTER_READY');
 
       if (!identical(_channel, channel) || _manuallyDisconnected) {
         await channel.sink.close(ws_status.normalClosure);
@@ -681,7 +686,7 @@ class RelayClient {
                 final readyCallback = onReady;
                 if (readyCallback != null) {
                   unawaited(readyCallback().catchError((Object error) {
-                    print('RELAY_READY_CALLBACK_FAILED: $error');
+                    debugEvent('RELAY_READY_CALLBACK_FAILED');
                   }));
                 }
               }
@@ -1239,6 +1244,13 @@ class RelayClient {
     required String recipient,
     required Uint8List plaintext,
   }) async {
+    final cipher = callCipher;
+    if (cipher == null) throw StateError('Call encryption unavailable');
+    final generation = _accountGeneration;
+    final encrypted = await cipher.seal(recipient, plaintext);
+    if (generation != _accountGeneration) {
+      throw StateError('Inactive call identity');
+    }
     final deliveryToken = Uint8List.fromList(
       List<int>.generate(
         16,
@@ -1252,7 +1264,7 @@ class RelayClient {
     final envelope = Envelope(
       deliveryToken: deliveryToken,
       recipientRoute: recipient,
-      ciphertext: plaintext,
+      ciphertext: encrypted,
       relayTtlSeconds: 120,
     );
 
@@ -1267,22 +1279,35 @@ class RelayClient {
     );
   }
 
-  Future<void> sendCallWake({
+  // Push only wakes the native UI. The verified invitation supplies chatId.
+  static Map<String, dynamic> callWakePayload({
     required String recipient,
     required String callId,
     required String kind,
-    String? chatId,
     bool group = false,
     String event = 'incoming',
-  }) async {
-    final payload = <String, dynamic>{
+  }) => <String, dynamic>{
       if (group) 'group': true,
       'event': event,
       'recipient': recipient,
       'callId': callId,
       'kind': kind,
-      if (chatId != null && chatId.isNotEmpty) 'chatId': chatId,
     };
+
+  Future<void> sendCallWake({
+    required String recipient,
+    required String callId,
+    required String kind,
+    bool group = false,
+    String event = 'incoming',
+  }) async {
+    final payload = callWakePayload(
+      recipient: recipient,
+      callId: callId,
+      kind: kind,
+      group: group,
+      event: event,
+    );
 
     Object? lastError;
 

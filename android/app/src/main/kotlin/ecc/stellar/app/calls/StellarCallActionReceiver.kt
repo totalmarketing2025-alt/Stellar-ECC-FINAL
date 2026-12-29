@@ -1,9 +1,9 @@
 package ecc.stellar.app.calls
 
+import ecc.stellar.app.debugEvent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.util.Log
 import android.os.Handler
 import android.os.Looper
 
@@ -42,7 +42,7 @@ class StellarCallActionReceiver : BroadcastReceiver() {
             if (attempts < 12) {
                 handler.postDelayed({ attempt() }, 150L)
             } else {
-                Log.w("StellarCallAction", "Telecom connection unavailable for call action")
+                debugEvent("CALL_ACTION_CONNECTION_UNAVAILABLE")
                 // Do not fake an accepted call: without Telecom and live
                 // signaling, opening the call UI would be misleading.
                 pending.finish()

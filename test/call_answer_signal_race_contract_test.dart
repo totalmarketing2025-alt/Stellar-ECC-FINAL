@@ -70,14 +70,13 @@ void main() {
     );
     expect(incomingOfferStart, greaterThan(answerStart));
     expect(drainStart, greaterThan(incomingOfferStart));
-    expect(
-      coordinator.substring(drainStart, coordinator.indexOf('} catch (error)', drainStart)),
-      contains('_pendingIncomingIceSignals.isNotEmpty'),
-    );
-    expect(
-      coordinator.substring(drainStart, coordinator.indexOf('} catch (error)', drainStart)),
-      contains('List<CallSignal>.from(_pendingIncomingIceSignals)'),
-    );
+    final drainEnd = coordinator.indexOf(RegExp(r'\} catch \([^)]+\)'), drainStart);
+    expect(drainEnd, greaterThan(drainStart));
+    final drain = coordinator.substring(drainStart, drainEnd);
+    expect(drain, contains('_pendingIncomingIceSignals.isNotEmpty'));
+    expect(drain, contains('List<CallSignal>.from(_pendingIncomingIceSignals)'));
+    expect(drain, contains('_pendingIncomingIceSignals.clear()'));
+    expect(drain, contains('signal: pendingSignal.payload'));
   });
 
   test('a caller termination during the Android check blocks ringing', () {

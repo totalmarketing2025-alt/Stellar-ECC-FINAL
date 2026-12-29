@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:developer' as developer;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -10,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/firebase_options.dart';
 import '../calls/call_signal_authenticator.dart';
+import '../calls/call_signal_cipher.dart';
 import '../calls/group_call_protocol.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import 'delivery_scheduler.dart';
@@ -19,6 +19,7 @@ import 'push_handler.dart';
 import '../storage/database.dart';
 import '../storage/providers.dart';
 import '../../presentation/state/app_providers.dart';
+import '../security/debug_event.dart';
 
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(
@@ -83,13 +84,8 @@ Future<void> stellarPushBackgroundMain() async {
         'backgroundComplete',
         success,
       );
-    } catch (error, stackTrace) {
-      developer.log(
-        'FIX5-B backgroundComplete failed.',
-        name: 'stellar_ecc.push.background',
-        error: error,
-        stackTrace: stackTrace,
-      );
+    } catch (_) {
+      debugEvent('BACKGROUND_COMPLETE_FAILED');
     }
   }
 
@@ -128,10 +124,7 @@ Future<void> stellarPushBackgroundMain() async {
           ).trim().toLowerCase();
 
     if (nickname == null || nickname.isEmpty) {
-      developer.log(
-        'FIX5-B no local nickname; ending background sync.',
-        name: 'stellar_ecc.push.background',
-      );
+      debugEvent('BACKGROUND_IDENTITY_MISSING');
 
       await complete();
       return;
@@ -174,6 +167,7 @@ Future<void> stellarPushBackgroundMain() async {
     Future<bool> showVerifiedGroupInvitation({
       required String plaintext,
       required String senderNickname,
+      required void Function() cacheVerified,
     }) async {
       try {
         const prefix = 'STELLAR_CALL_V1:';
@@ -217,13 +211,9 @@ Future<void> stellarPushBackgroundMain() async {
         final signature = Uint8List.fromList(base64Decode(signatureValue));
         if (signature.length != 64) return false;
 
-        final directoryClient =
-            providerContainer.read(directoryClientProvider);
-        final remote = await directoryClient.lookupBundle(sender);
-        final identityKey = IdentityKey.fromBytes(
-          base64Decode(remote.identityKey),
-          0,
-        );
+        final trust = db.contactTrust.read(sender, 1);
+        if (trust == null || trust.changed) return false;
+        final identityKey = IdentityKey.fromBytes(trust.pinned, 0);
         final authenticated = CallSignalAuthenticator.verifyAndPreserveSignature(
           identityKey: identityKey,
           recipient: nickname,
@@ -245,25 +235,17 @@ Future<void> stellarPushBackgroundMain() async {
           return false;
         }
 
-        // Keep the invite envelope queued for the foreground coordinator.
+        // Persist only a verified invitation. Android can bring the
+        // foreground engine up immediately after this call.
+        cacheVerified();
         final shown = await backgroundChannel.invokeMethod<bool>(
           'registerVerifiedGroupInvitation',
           {'roomId': roomId},
         );
-        developer.log(
-          shown == true
-              ? 'Verified background group invitation notification shown.'
-              : 'Verified background group invitation notification blocked.',
-          name: 'stellar_ecc.push.background',
-        );
+        debugEvent('BACKGROUND_INVITATION_CHECKED');
         return shown == true;
-      } catch (error, stackTrace) {
-        developer.log(
-          'Background group invitation verification failed.',
-          name: 'stellar_ecc.push.background',
-          error: error,
-          stackTrace: stackTrace,
-        );
+      } catch (_) {
+        debugEvent('BACKGROUND_INVITATION_FAILED');
         return false;
       }
     }
@@ -306,11 +288,7 @@ Future<void> stellarPushBackgroundMain() async {
         processingQueue = processingQueue.then(
           (_) async {
             try {
-              developer.log(
-                'FIX5-D encrypted envelope received: '
-                '${bytes.length} bytes',
-                name: 'stellar_ecc.push.background',
-              );
+              debugEvent('BACKGROUND_DELIVERY_RECEIVED');
 
               // The envelope delivery token is the persistent application
               // dedupe key. Relay delivery IDs are transport-local and must
@@ -326,11 +304,7 @@ Future<void> stellarPushBackgroundMain() async {
                   );
 
               if (alreadyProcessed) {
-                developer.log(
-                  'FIX5-D envelope already processed; '
-                  'skipping Signal decrypt.',
-                  name: 'stellar_ecc.push.background',
-                );
+                debugEvent('BACKGROUND_DELIVERY_DUPLICATE');
 
                 if (deliveryId != null && client.ownsDelivery(delivery)) {
                   confirm(deliveryId);
@@ -340,15 +314,25 @@ Future<void> stellarPushBackgroundMain() async {
               }
 
               if (DeliveryScheduler.isCall(bytes)) {
-                final plaintextCall = utf8.decode(envelope.ciphertext);
-                final sender = delivery.senderNickname?.trim();
-                if (sender != null && sender.isNotEmpty &&
+                final sender = delivery.senderNickname?.trim().toLowerCase() ?? '';
+                final frame = envelope.ciphertext;
+                final token = envelope.deliveryToken;
+                if (CallSignalCipher.backgroundInvite(frame) && sender.isNotEmpty &&
                     !(await providerContainer.read(blockedUsersProvider.future))
-                        .contains(sender.toLowerCase())) {
-                  await showVerifiedGroupInvitation(
-                    plaintext: plaintextCall,
-                    senderNickname: sender,
-                  );
+                        .contains(sender)) {
+                  await db.messageDao.processDeliveryOnce(token, () async {
+                    final cached = db.callInvites.read(token, sender, frame);
+                    final signed = cached ?? await client.callCipher!.open(sender, frame);
+                    await showVerifiedGroupInvitation(
+                      plaintext: signed,
+                      senderNickname: sender,
+                      cacheVerified: () {
+                        if (cached == null) {
+                          db.callInvites.store(token, sender, frame, signed);
+                        }
+                      },
+                    );
+                  }, deferForForeground: true);
                 }
                 // Call signals have their own authenticated foreground
                 // router. Leave them unprocessed and unacknowledged here.
@@ -367,19 +351,13 @@ Future<void> stellarPushBackgroundMain() async {
               if (deliveryId != null && client.ownsDelivery(delivery)) {
                 confirm(deliveryId);
               }
-            } catch (error, stackTrace) {
+            } catch (_) {
               // No processed marker and no Relay ACK are written when
               // decrypt/application processing fails. The queued envelope
               // therefore remains retryable.
               processingFailed = true;
 
-              developer.log(
-                'FIX10 envelope processing failed; '
-                'leaving delivery queued for retry.',
-                name: 'stellar_ecc.push.background',
-                error: error,
-                stackTrace: stackTrace,
-              );
+              debugEvent('BACKGROUND_DELIVERY_RETRY');
             }
           },
         );
@@ -389,13 +367,8 @@ Future<void> stellarPushBackgroundMain() async {
 
     await client.connect(peer: nickname);
     if (!completed) signalActivity();
-  } catch (error, stackTrace) {
-    developer.log(
-      'FIX5-B background message sync failed.',
-      name: 'stellar_ecc.push.background',
-      error: error,
-      stackTrace: stackTrace,
-    );
+  } catch (_) {
+    debugEvent('BACKGROUND_SYNC_FAILED');
 
     await complete(
       success: false,

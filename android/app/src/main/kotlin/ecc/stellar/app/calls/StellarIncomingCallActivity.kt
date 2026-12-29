@@ -18,6 +18,7 @@ import ecc.stellar.app.R
 class StellarIncomingCallActivity : Activity() {
 
     private var displayedIncomingCallId: String? = null
+    private var updateCallerLabel: (() -> Unit)? = null
     private var callEndedReceiverRegistered = false
     private val expiryHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val closeExpired = Runnable { finish() }
@@ -78,12 +79,16 @@ class StellarIncomingCallActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        updateCallerLabel?.invoke()
         applyImmersiveMode()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) applyImmersiveMode()
+        if (hasFocus) {
+            updateCallerLabel?.invoke()
+            applyImmersiveMode()
+        }
     }
 
     companion object {
@@ -135,6 +140,7 @@ class StellarIncomingCallActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
 
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
@@ -273,13 +279,7 @@ class StellarIncomingCallActivity : Activity() {
             )
         )
 
-        val initial = remote.trim()
-            .firstOrNull()
-            ?.uppercaseChar()
-            ?.toString() ?: "S"
-
         val avatar = TextView(this).apply {
-            text = initial
             textSize = 48f
             setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
@@ -301,12 +301,25 @@ class StellarIncomingCallActivity : Activity() {
         )
 
         val title = TextView(this).apply {
-            text = remote.ifBlank { getString(R.string.app_name) }
             textSize = 22f
             setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         }
+
+        // A full-screen Activity isn't redacted by Notification.publicVersion.
+        // Suppress both name and initial while the keyguard is showing.
+        updateCallerLabel = {
+            val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+            val label = if (keyguard?.isKeyguardLocked == false) {
+                remote.ifBlank { getString(R.string.app_name) }
+            } else {
+                getString(R.string.app_name)
+            }
+            title.text = label
+            avatar.text = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "S"
+        }
+        updateCallerLabel?.invoke()
 
         content.addView(
             title,

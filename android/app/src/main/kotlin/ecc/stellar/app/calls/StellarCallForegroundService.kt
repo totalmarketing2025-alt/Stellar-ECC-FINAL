@@ -1,5 +1,6 @@
 package ecc.stellar.app.calls
 
+import ecc.stellar.app.debugEvent
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -46,7 +47,7 @@ class StellarCallForegroundService : Service() {
             try {
                 context.startService(intent)
             } catch (_: IllegalStateException) {
-                android.util.Log.w("StellarTelecom", "Background stop request restricted")
+                debugEvent("CALL_STOP_RESTRICTED")
             }
         }
     }
@@ -118,6 +119,13 @@ class StellarCallForegroundService : Service() {
             if (kind == "video") getString(R.string.notification_stellar_video_call)
             else getString(R.string.notification_stellar_voice_call)
 
+        val publicCard = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_stellar)
+            .setContentTitle(title)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setOngoing(true)
+            .build()
+
         val notification = NotificationCompat.Builder(
             this,
             CHANNEL_ID,
@@ -125,6 +133,8 @@ class StellarCallForegroundService : Service() {
             .setSmallIcon(R.drawable.ic_stat_stellar)
             .setContentTitle(title)
             .setContentText(remoteNickname)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicCard)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

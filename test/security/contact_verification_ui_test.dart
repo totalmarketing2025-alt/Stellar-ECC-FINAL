@@ -1,0 +1,221 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:stellar_ecc/core/crypto/contact_code.dart';
+import 'package:stellar_ecc/core/network/directory_client.dart';
+import 'package:stellar_ecc/core/network/directory_user_bundle.dart';
+import 'package:stellar_ecc/core/network/relay_client.dart';
+import 'package:stellar_ecc/core/security/platform_key_store.dart';
+import 'package:stellar_ecc/core/storage/contact_trust.dart';
+import 'package:stellar_ecc/core/storage/database.dart';
+import 'package:stellar_ecc/core/storage/providers.dart';
+import 'package:stellar_ecc/presentation/screens/security/contact_verification_screen.dart';
+import 'package:stellar_ecc/presentation/state/app_providers.dart';
+
+class _Database extends Fake implements StellarDatabase {
+  _Database(this.contactTrust);
+  @override
+  final ContactTrust contactTrust;
+}
+
+class _Keys extends Fake implements PlatformKeyStore {
+  final identity = generateIdentityKeyPair();
+  @override
+  Future<Uint8List?> readSecret(String key) async => identity.serialize();
+}
+
+class _Relay extends Fake implements RelayClient {}
+
+class _Directory extends Fake implements DirectoryClient {
+  int requests = 0;
+  @override
+  Future<DirectoryUserBundle> lookupBundle(String nickname) async {
+    requests++;
+    throw StateError('internal test diagnostic');
+  }
+}
+
+// ContactCode is computed in a real isolate. Give it wall-clock time to
+// return while keeping animations under the control of the widget tester.
+Future<void> _waitForCode(WidgetTester tester) async {
+  final elapsed = Stopwatch()..start();
+  while (find.byType(QrImageView).evaluate().isEmpty &&
+      elapsed.elapsed < const Duration(seconds: 8)) {
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  expect(find.byType(QrImageView), findsOneWidget);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester tester, String text) async {
+  final target = find.text(text);
+  await tester.ensureVisible(target);
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  late ContactTrust trust;
+  late _Keys keys;
+  late _Directory directory;
+  late Uint8List peer;
+  setUp(() {
+    final sql = sqlite3.openInMemory();
+    addTearDown(sql.dispose);
+    sql.execute('CREATE TABLE trusted_identity (name TEXT, device_id INTEGER, '
+        'key_bytes BLOB, PRIMARY KEY(name,device_id))');
+    ContactTrust.migrate(sql);
+    trust = ContactTrust(sql);
+    keys = _Keys();
+    directory = _Directory();
+    peer = generateIdentityKeyPair().getPublicKey().serialize();
+  });
+
+  Future<void> open(WidgetTester tester,
+      {bool unlocked = true, bool allowCamera = false}) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        databaseProvider.overrideWithValue(_Database(trust)),
+        platformKeyStoreProvider.overrideWithValue(keys),
+        directoryClientProvider.overrideWithValue(directory),
+        localNicknameProvider.overrideWith((ref) =>
+            LocalNicknameController(keys, _Relay())
+              ..restoreBackgroundIdentity('alice')),
+        isUnlockedProvider.overrideWith((ref) => unlocked),
+      ],
+      child: MaterialApp(
+        home: ContactVerificationScreen(
+            peer: 'bob', device: 1, allowCamera: allowCamera),
+      ),
+    ));
+    await tester.pump();
+  }
+
+  testWidgets('manual comparison is local and requires explicit confirmation',
+      (tester) async {
+    trust.pin('bob', 1, peer);
+    await open(tester);
+    await _waitForCode(tester);
+    final digits =
+        tester.widget<SelectableText>(find.byType(SelectableText)).data!;
+    expect(digits.replaceAll(RegExp(r'\s'), ''), matches(RegExp(r'^\d{60}$')));
+    expect(find.text('Scan contact QR'), findsNothing);
+    expect(find.text('Verified on this device'), findsNothing);
+    await _tap(tester, 'Both numbers match');
+    expect(
+        find.text('I compared all 60 digits and they match.'), findsOneWidget);
+    await _tap(tester, 'Cancel');
+    expect(trust.read('bob', 1)!.verifiedLocal, isNull);
+    await _tap(tester, 'Both numbers match');
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirm verification'));
+    await tester.pump();
+    await _waitForCode(tester);
+    expect(
+        trust
+            .read('bob', 1)!
+            .verifiedFor(keys.identity.getPublicKey().serialize()),
+        isTrue);
+    expect(find.text('Verified on this device'), findsWidgets);
+    expect(find.text('Both numbers match'), findsNothing);
+    expect(directory.requests, 0);
+  });
+
+  testWidgets('a key change during confirmation keeps sending paused',
+      (tester) async {
+    trust.pin('bob', 1, peer);
+    await open(tester);
+    await _waitForCode(tester);
+    await _tap(tester, 'Both numbers match');
+    final replacement = generateIdentityKeyPair().getPublicKey().serialize();
+    trust.recordDirectoryKey('bob', 1, replacement);
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirm verification'));
+    await tester.pump();
+    await _waitForCode(tester);
+    expect(
+        find.text('The keys changed. Compare the new code.'), findsOneWidget);
+    expect(
+        find.text('The key changed. Sending is paused until you verify again.'),
+        findsOneWidget);
+    expect(find.text('Verified on this device'), findsNothing);
+    expect(trust.read('bob', 1)!.pinned, peer);
+    expect(trust.read('bob', 1)!.candidate, replacement);
+    expect(trust.allows('bob', 1, peer, sending: true), isFalse);
+  });
+
+  testWidgets('no pin or failed directory check cannot show a verified code',
+      (tester) async {
+    await open(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('Exchange an encrypted message first.'), findsOneWidget);
+    expect(directory.requests, 0);
+    await _tap(tester, 'Check the current key');
+    expect(directory.requests, 1);
+    expect(find.textContaining('internal test diagnostic'), findsNothing);
+    expect(find.byType(QrImageView), findsNothing);
+    expect(find.text('Both numbers match'), findsNothing);
+    expect(trust.read('bob', 1), isNull);
+  });
+
+  testWidgets('a locked account hides contact details and all actions',
+      (tester) async {
+    await open(tester, unlocked: false);
+    expect(find.text('@bob'), findsNothing);
+    expect(find.byType(QrImageView), findsNothing);
+    expect(find.text('Check the current key'), findsNothing);
+    expect(directory.requests, 0);
+  });
+
+  testWidgets('scanning verifies only the selected contact’s matching code',
+      (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = 'dev.steenbakker.mobile_scanner/scanner';
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('$channel/event'), (call) async => null);
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('$channel/method'),
+        (call) async => switch (call.method) {
+              'state' => 1,
+              'start' => {
+                  'textureId': 1,
+                  'size': {'width': 640.0, 'height': 480.0},
+                },
+              _ => null,
+            });
+    trust.pin('bob', 1, peer);
+    await open(tester, allowCamera: true);
+    await _waitForCode(tester);
+    final local = keys.identity.getPublicKey().serialize();
+    Future<void> scan(String name) async {
+      final code = ContactCode.create(
+          localName: name,
+          localKey: peer,
+          peerName: 'alice',
+          peerKey: local,
+          peerDevice: 1);
+      await _tap(tester, 'Scan contact QR');
+      final camera = tester.widget<MobileScanner>(find.byType(MobileScanner));
+      camera.onDetect!(BarcodeCapture(barcodes: [
+        Barcode(format: BarcodeFormat.qrCode, rawValue: code.qr),
+      ]));
+      await tester.pump();
+    }
+
+    await scan('other');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Numbers do not match.'), findsOneWidget);
+    expect(trust.read('bob', 1)!.verifiedLocal, isNull);
+    await scan('bob');
+    await _waitForCode(tester);
+    expect(trust.read('bob', 1)!.verifiedFor(local), isTrue);
+    expect(find.text('Both numbers match'), findsNothing);
+    expect(directory.requests, 0);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+}

@@ -3,7 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:qr_flutter/qr_flutter.dart';
+import 'contact_verification_screen.dart';
+import '../../widgets/call_privacy_settings.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/theme/stellar_theme.dart';
@@ -44,6 +45,7 @@ class SecurityCenterScreen extends ConsumerWidget {
             ),
           _ScoreCard(score: score),
           const ReputationSettings(),
+          const CallPrivacySettings(),
 
           _SectionHeader(stellarText(context, "Devices & Sessions")),
           ListTile(
@@ -145,7 +147,7 @@ class SecurityCenterScreen extends ConsumerWidget {
   }
 
   void _openQrVerify(BuildContext context) {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => const _QrVerifyScreen()));
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => const VerifyContacts()));
   }
 
   void _openFingerprint(BuildContext context) {
@@ -373,75 +375,6 @@ class _SessionManagementSheet extends ConsumerWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _QrVerifyScreen extends ConsumerWidget {
-  const _QrVerifyScreen();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final nickname = ref.watch(localNicknameProvider) ?? 'unknown';
-
-    return Scaffold(
-      appBar: AppBar(title: Text(stellarText(context, "Verify Contact"))),
-      body: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          children: [
-            const Text(
-              'Have your contact scan this code, or scan theirs, to confirm '
-              'you\'re both talking to who you think you are.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: StellarColors.textSecondary),
-            ),
-            const SizedBox(height: 24),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)),
-              child: QrImageView(
-                // Real payload would embed the identity public key bytes,
-                // not just the nickname — kept to nickname here since the
-                // identity key export format is decided alongside the
-                // recovery/export flow (Phase 5 onboarding) rather than
-                // duplicated ad hoc here.
-                data: 'stellar-ecc://verify/$nickname',
-                size: 220,
-                backgroundColor: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 24),
-            OutlinedButton.icon(
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const _QrScanScreen()),
-              ),
-              icon: const Icon(Icons.qr_code_scanner),
-              label: Text(stellarText(context, "Scan a code instead")),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _QrScanScreen extends StatelessWidget {
-  const _QrScanScreen();
-
-  @override
-  Widget build(BuildContext context) {
-    // Uses mobile_scanner's MobileScanner widget in a real build; kept as
-    // a thin screen here so the camera-permission-gated widget has an
-    // obvious single place to live once wired to an actual verification
-    // result callback (compare scanned fingerprint against the local
-    // session's safety number, then mark StellarIdentityKeyStore's
-    // trusted-identity record as user-verified).
-    return Scaffold(
-      appBar: AppBar(title: Text(stellarText(context, "Scan Code"))),
-      body: Center(
-        child: Text(stellarText(context, "Camera scanner view"), style: TextStyle(color: StellarColors.textSecondary)),
       ),
     );
   }

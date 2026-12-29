@@ -30,11 +30,13 @@ void main() {
   ).readAsStringSync();
 
   test('FCM wakes sync and recovers when its offline wake queue overflows', () {
-    expect(service, contains('scheduleBackgroundMessageSync()'));
-    expect(service, contains('StellarMessageNotifications.showRecoverySummary('));
+    const handler = 'override fun onDeletedMessages()';
+    expect(service, contains(handler));
+    final recovery = service.split(handler).last.split('private fun ').first;
+    expect(recovery, contains('scheduleBackgroundMessageSync()'));
+    expect(recovery, contains('StellarMessageNotifications.showRecoverySummary('));
+    expect(recovery, contains('debugEvent("FCM_SYNC_REQUESTED")'));
     expect(service, isNot(contains('showGenericMessageNotification')));
-    expect(service, contains('override fun onDeletedMessages()'));
-    expect(service, contains('Pending FCM wakes were discarded'));
     expect(helper, contains('manager.notify(tag, 0, notification)'));
     expect(helper, contains('stableId(messageKey)'));
   });

@@ -1,5 +1,6 @@
 package ecc.stellar.app.calls
 
+import ecc.stellar.app.debugEvent
 import ecc.stellar.app.R
 
 import android.app.NotificationChannel
@@ -10,7 +11,6 @@ import android.os.Build
 import android.content.Intent
 import android.Manifest
 import android.content.pm.PackageManager
-import android.util.Log
 
 object StellarIncomingCallNotification {
 
@@ -31,14 +31,14 @@ object StellarIncomingCallNotification {
                 as NotificationManager
 
         if (!manager.areNotificationsEnabled()) {
-            Log.w("StellarFCM", "CALL_NOTIFICATION_BLOCKED: app notifications disabled")
+            debugEvent("CALL_NOTIFICATION_DISABLED")
             return
         }
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
         ) {
-            Log.w("StellarFCM", "CALL_NOTIFICATION_BLOCKED: POST_NOTIFICATIONS denied")
+            debugEvent("CALL_NOTIFICATION_PERMISSION_DENIED")
             return
         }
 
@@ -59,7 +59,7 @@ object StellarIncomingCallNotification {
             manager.getNotificationChannel(CHANNEL_ID)?.importance ==
                 NotificationManager.IMPORTANCE_NONE
         ) {
-            Log.w("StellarFCM", "CALL_NOTIFICATION_BLOCKED: call channel disabled")
+            debugEvent("CALL_NOTIFICATION_CHANNEL_DISABLED")
             return
         }
 
@@ -116,68 +116,65 @@ object StellarIncomingCallNotification {
                 PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder =
-            android.app.Notification.Builder(context, CHANNEL_ID)
-                .setSmallIcon(ecc.stellar.app.R.drawable.ic_stat_stellar)
-                .setContentTitle(
-                    if (remoteNickname.isBlank()) {
-                        context.getString(R.string.app_name)
-                    } else {
-                        remoteNickname
-                    }
-                )
-                .setContentText(
-                    if (kind == "video") {
-                        context.getString(R.string.notification_incoming_video_call)
-                    } else {
-                        context.getString(R.string.notification_incoming_voice_call)
-                    }
-                )
-                .setCategory(
-                    android.app.Notification.CATEGORY_CALL
-                )
-                .setTimeoutAfter(remaining)
-                .setOnlyAlertOnce(true)
-                .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
-                .setOngoing(true)
-                .setAutoCancel(false)
-                .setContentIntent(contentPending)
+        // Build a separate lock-screen view without the caller's nickname.
+        // Keep Answer / Reject and their original immutable intents on both.
+        fun callCard(displayName: String): android.app.Notification.Builder {
+            val builder =
+                android.app.Notification.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(ecc.stellar.app.R.drawable.ic_stat_stellar)
+                    .setContentTitle(displayName)
+                    .setContentText(
+                        if (kind == "video") {
+                            context.getString(R.string.notification_incoming_video_call)
+                        } else {
+                            context.getString(R.string.notification_incoming_voice_call)
+                        }
+                    )
+                    .setCategory(
+                        android.app.Notification.CATEGORY_CALL
+                    )
+                    .setTimeoutAfter(remaining)
+                    .setOnlyAlertOnce(true)
+                    .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
+                    .setOngoing(true)
+                    .setAutoCancel(false)
+                    .setContentIntent(contentPending)
 
-        if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
-            builder.setFullScreenIntent(fullScreenPending, true)
+            if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
+                builder.setFullScreenIntent(fullScreenPending, true)
+            }
+
+
+            // CallStyle already provides Answer and Decline on Android 12+.
+            // Add explicit actions only on older versions to avoid a third button.
+            if (Build.VERSION.SDK_INT < 31) {
+                builder.addAction(
+                    android.app.Notification.Action.Builder(null, context.getString(R.string.notification_answer), answerPending).build()
+                ).addAction(
+                    android.app.Notification.Action.Builder(null, context.getString(R.string.notification_reject), rejectPending).build()
+                )
+            }
+
+            if (Build.VERSION.SDK_INT >= 31) {
+                builder.setStyle(
+                    android.app.Notification.CallStyle.forIncomingCall(
+                        android.app.Person.Builder()
+                            .setName(displayName)
+                            .build(),
+                        rejectPending,
+                        answerPending
+                    )
+                )
+            }
+            return builder
         }
 
-
-        // CallStyle already provides Answer and Decline on Android 12+.
-        // Add explicit actions only on older versions to avoid a third button.
-        if (Build.VERSION.SDK_INT < 31) {
-            builder.addAction(
-                android.app.Notification.Action.Builder(null, context.getString(R.string.notification_answer), answerPending).build()
-            ).addAction(
-                android.app.Notification.Action.Builder(null, context.getString(R.string.notification_reject), rejectPending).build()
-            )
-        }
-
-        if (Build.VERSION.SDK_INT >= 31) {
-            builder.setStyle(
-                android.app.Notification.CallStyle.forIncomingCall(
-                    android.app.Person.Builder()
-                        .setName(
-                            if (remoteNickname.isBlank()) {
-                                context.getString(R.string.app_name)
-                            } else {
-                                remoteNickname
-                            }
-                        )
-                        .build(),
-                    rejectPending,
-                    answerPending
-                )
-            )
-        }
-
+        val genericName = context.getString(R.string.app_name)
+        val publicCard = callCard(genericName).build()
+        val builder = callCard(remoteNickname.ifBlank { genericName })
+            .setPublicVersion(publicCard)
         manager.notify("stellar.call.$callId", id(callId), builder.build())
-        Log.i("StellarFCM", "CALL_NOTIFICATION_POSTED: $callId")
+        debugEvent("CALL_NOTIFICATION_POSTED")
     }
 
     fun cancel(context: Context, callId: String) {

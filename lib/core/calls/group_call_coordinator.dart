@@ -14,9 +14,11 @@ import '../network/relay_client.dart';
 import '../storage/database.dart';
 import '../windows/windows_call_timing.dart';
 import 'call_media_state.dart';
+import 'call_privacy.dart';
 import 'call_signal_authenticator.dart';
 import 'call_signal_router.dart';
 import 'group_call_protocol.dart';
+import '../security/debug_event.dart';
 
 /// Maximum four participants, direct DTLS-SRTP media between each pair.
 /// This first release handles in-app invitations; native background group
@@ -73,11 +75,11 @@ class GroupCallCoordinator {
         'roomId': roomId,
         'video': video,
       });
-      if (accepted != true) print('GROUP_FOREGROUND_REQUEST_REJECTED');
+      if (accepted != true) debugEvent('GROUP_FOREGROUND_REQUEST_REJECTED');
     } on MissingPluginException {
       // Native foreground service is Android-only.
-    } on PlatformException catch (error) {
-      print('GROUP_FOREGROUND_FAILED: ${error.code}');
+    } on PlatformException catch (_) {
+      debugEvent('GROUP_FOREGROUND_FAILED');
     }
   }
 
@@ -147,7 +149,7 @@ class GroupCallCoordinator {
     } catch (_) {
       final attempt = _historyRetryAttempts[eventKey] ?? 0;
       if (_disposed || attempt >= 4) {
-        print('GROUP_CALL_HISTORY_EVENT_FAILED: ${event.phase}');
+        debugEvent('GROUP_CALL_HISTORY_EVENT_FAILED');
         return;
       }
       final delay = Duration(seconds: 1 << attempt);
@@ -254,7 +256,7 @@ class GroupCallCoordinator {
       _incomingQueue = _incomingQueue
           .then((_) => _handleSignal(signal))
           .catchError((Object error) {
-        print('GROUP_CALL_SIGNAL_FAILED');
+        debugEvent('GROUP_CALL_SIGNAL_FAILED');
       }).whenComplete(() { _queuedSignals--; });
     });
   }
@@ -399,7 +401,7 @@ class GroupCallCoordinator {
         try {
           await _send(member, 'group-invite');
         } catch (_) {
-          print('GROUP_CALL_INVITE_FAILED');
+          debugEvent('GROUP_CALL_INVITE_FAILED');
           final states = {..._room!.connectionStates};
           states[member] = GroupMemberCallState.failed;
           _room = _room!.copyWith(connectionStates: states);
@@ -417,7 +419,7 @@ class GroupCallCoordinator {
             group: true,
           );
         } catch (_) {
-          print('GROUP_CALL_WAKE_FAILED');
+          debugEvent('GROUP_CALL_WAKE_FAILED');
         }
       }
       _invitationTimeout = Timer(const Duration(seconds: 60), () {
@@ -554,7 +556,7 @@ class GroupCallCoordinator {
       try {
         await _send(member, 'group-join');
       } catch (_) {
-        print('GROUP_JOIN_ANNOUNCE_FAILED');
+        debugEvent('GROUP_JOIN_ANNOUNCE_FAILED');
       }
     }
   }
@@ -965,7 +967,7 @@ class GroupCallCoordinator {
         'negotiationId': negotiation,
       });
     } catch (_) {
-      print('GROUP_ICE_RESTART_FAILED');
+      debugEvent('GROUP_ICE_RESTART_FAILED');
     } finally {
       peer.restarting = false;
     }
@@ -1116,7 +1118,7 @@ class GroupCallCoordinator {
         unawaited(_send(nickname, 'group-ice', {
           'candidate': candidate.toMap(),
         }).catchError((Object error) {
-          print('GROUP_ICE_SEND_FAILED');
+          debugEvent('GROUP_ICE_SEND_FAILED');
         }));
       };
       pc.onConnectionState = (state) {
@@ -1188,8 +1190,8 @@ class GroupCallCoordinator {
           _directUpgradeRoomId = null;
           _emit();
         }
-      } catch (error) {
-        print('GROUP_DIRECT_UPGRADE_FINISH_FAILED: $error');
+      } catch (_) {
+        debugEvent('GROUP_DIRECT_UPGRADE_FINISH_FAILED');
       } finally {
         _finishingDirectUpgrade = false;
       }
@@ -1245,6 +1247,8 @@ class GroupCallCoordinator {
     final generation = _generation;
     final room = _room!;
     final roomId = room.roomId;
+    final relayOnly = await CallPrivacy().readEnabled();
+    if (!_isCurrent(generation, roomId)) return;
     final directPeer = hasDirectCall()
         ? GroupCallProtocol.normalize(activeDirectPeer() ?? '')
         : '';
@@ -1319,7 +1323,9 @@ class GroupCallCoordinator {
       }
       validated.add(Map<String, dynamic>.from(entry));
     }
-    _iceConfiguration = {'iceServers': validated};
+    _iceConfiguration = CallPrivacy.iceConfiguration(
+      validated, relayOnly: relayOnly,
+    );
   }
 
   Future<void> _send(String recipient, String type,
@@ -1330,11 +1336,15 @@ class GroupCallCoordinator {
     if (!room.members.contains(recipientName) || recipientName == _local) {
       throw StateError('Unauthorized group call recipient');
     }
+    final outgoing = _iceConfiguration?['iceTransportPolicy'] == 'relay'
+        ? CallPrivacy.protectOutgoing(fields)
+        : fields;
+    if (outgoing == null) return;
     final generation = _generation;
     final identity = await sessionManager.identityStore.getIdentityKeyPair();
     if (!_isCurrent(generation, room.roomId)) return;
     final payload = <String, dynamic>{
-      ...fields,
+      ...outgoing,
       'type': type,
       'roomId': room.roomId,
       'membersDigest': room.membersDigest,
@@ -1438,7 +1448,7 @@ class GroupCallCoordinator {
             'videoEnabled': enabled, 'mediaRevision': revision,
           });
         } catch (_) {
-          print('GROUP_MEDIA_ANNOUNCE_FAILED');
+          debugEvent('GROUP_MEDIA_ANNOUNCE_FAILED');
         }
       }
     } finally {

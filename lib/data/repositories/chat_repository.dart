@@ -19,6 +19,7 @@ import '../../core/moderation/moderation_client.dart';
 import '../../core/security/reputation_service.dart';
 import '../../domain/models/message.dart';
 import '../../domain/models/chat.dart';
+import '../../core/security/debug_event.dart';
 
 /// Coordinates: encrypt (SessionManager) -> persist locally as plaintext
 /// in the ephemeral store (StellarDatabase) -> send ciphertext over the
@@ -99,10 +100,7 @@ class ChatRepository {
       // The distribution envelope is already encrypted and persisted.
       // Once handed to the relay, no message/moderation row is required.
       await db.transportOutboxDao.delete(transportId);
-      print(
-        'GROUP_DISTRIBUTION_OUTBOX_COMPLETE: '
-        'transportId=$transportId',
-      );
+      debugEvent('GROUP_DISTRIBUTION_OUTBOX_COMPLETE');
       return;
     }
 
@@ -111,10 +109,7 @@ class ChatRepository {
       // They are complete once the relay confirms durable acceptance.
       await db.transportOutboxDao.delete(transportId);
 
-      print(
-        'CONTROL_OUTBOX_COMPLETE: '
-        'type=$transportType transportId=$transportId',
-      );
+      debugEvent('CONTROL_OUTBOX_COMPLETE');
       return;
     }
 
@@ -150,12 +145,7 @@ class ChatRepository {
       if (unfinishedTransports.isNotEmpty) {
         await db.transportOutboxDao.defer(transportId);
 
-        print(
-          'GROUP_TRANSPORT_WAITING: '
-          'messageId=$messageId '
-          'unfinished=${unfinishedTransports.length} '
-          'retryIn=30s',
-        );
+        debugEvent('GROUP_TRANSPORT_WAITING');
         return;
       }
     }
@@ -171,10 +161,7 @@ class ChatRepository {
       await db.transportOutboxDao.delete(transportId);
     }
 
-    print(
-      'TRANSPORT_OUTBOX_COMPLETE: '
-      'messageId=$messageId transportId=$transportId',
-    );
+    debugEvent('TRANSPORT_OUTBOX_COMPLETE');
     onChatChanged?.call(chatId);
   }
 
@@ -281,8 +268,8 @@ class ChatRepository {
         }
         try {
           await _enqueuePairwiseControl(peer, request);
-        } catch (error) {
-          print('GROUP_HISTORY_REQUEST_FAILED: groupId=$groupId peer=$peer error=$error');
+        } catch (_) {
+          debugEvent('GROUP_HISTORY_REQUEST_FAILED');
         }
       }
       await transportOutbox.flush();
@@ -380,10 +367,10 @@ class ChatRepository {
           recipientRoute: sender,
           deliveryToken: rawToken,
         );
-      } catch (error) {
+      } catch (_) {
         // The message is already marked read locally. Log failures without
         // preventing other receipts from being attempted.
-        print('READ_RECEIPT_SEND_ERROR: sender=$sender error=$error');
+        debugEvent('READ_RECEIPT_SEND_ERROR');
       }
     }
   }
@@ -408,8 +395,8 @@ class ChatRepository {
         recipientRoute: sender,
         deliveryToken: rawToken,
       );
-    } catch (error) {
-      print('READ_RECEIPT_SEND_ERROR: sender=$sender error=$error');
+    } catch (_) {
+      debugEvent('READ_RECEIPT_SEND_ERROR');
     }
   }
 
@@ -674,7 +661,6 @@ class ChatRepository {
       }
 
       // 2. Encrypt via the Double Ratchet session with the recipient.
-      print('SEND_STEP_1_BEFORE_SESSION');
       await _ensureDirectSession(
         peerName: peerName,
         peerDeviceId: peerDeviceId,
@@ -683,21 +669,19 @@ class ChatRepository {
         const Duration(seconds: 15),
         onTimeout: () => throw StateError('SEND TIMEOUT: DIRECT SESSION'),
       );
-      print('SEND_STEP_2_AFTER_SESSION');
 
       final address = SignalProtocolAddress(peerName, peerDeviceId);
 
-      print('SEND_STEP_3_BEFORE_ENCRYPT');
       CiphertextMessage ciphertextMessage;
       try {
         ciphertextMessage = await sessionManager.encryptForSend(
           address,
           plaintextBytes,
         );
-      } catch (firstError, firstStack) {
-        print('SIGNAL_SESSION_RECOVERY: encryption failed; rebuilding session');
-        print('SIGNAL_SESSION_RECOVERY_ERROR: $firstError');
-        print('SIGNAL_SESSION_RECOVERY_STACK: $firstStack');
+      } on UntrustedIdentityException {
+        rethrow; // A changed identity requires user verification.
+      } catch (_) {
+        debugEvent('SIGNAL_SESSION_RECOVERY');
 
         await sessionManager.deleteSession(address);
 
@@ -716,12 +700,9 @@ class ChatRepository {
           plaintextBytes,
         );
       }
-      print('SEND_STEP_4_AFTER_ENCRYPT');
 
       // 3. Wrap in the relay envelope. The delivery token is a fresh random
-      // id per send — never the sender's static identity (sealed sender,
-      // Phase 4 §2) — the relay only learns a rotating token and the
-      // recipient's route.
+      // id per send. The relay still sees authenticated routing identities.
       final envelope = Envelope(
         envelopeVersion: 2,
         ciphertextType: ciphertextMessage.getType(),
@@ -743,17 +724,12 @@ class ChatRepository {
         createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
       );
 
-      print(
-        'TRANSPORT_OUTBOX_ENQUEUED: '
-        'messageId=$messageId',
-      );
+      debugEvent('TRANSPORT_OUTBOX_ENQUEUED');
 
       // The durable outbox worker is the sole relay sender.
       // Return after durable enqueue. Relay completion updates the status.
-      print('SEND_STEP_5_OUTBOX_FLUSH');
       transportOutbox.scheduleFlush();
-      print('SEND_STEP_6_OUTBOX_SCHEDULED');
-    } catch (e, st) {
+    } catch (_) {
       final pendingTransport =
           await db.transportOutboxDao.byId(messageId);
 
@@ -762,14 +738,10 @@ class ChatRepository {
       }
       onChatChanged?.call(chatId);
       if (pendingTransport != null) {
-        print(
-          'SEND_DIRECT_MESSAGE_RETRY_PENDING: '
-          'messageId=$messageId state=${pendingTransport['state']}',
-        );
+        debugEvent('SEND_DIRECT_MESSAGE_RETRY_PENDING');
       }
 
-      print('SEND_DIRECT_MESSAGE_ERROR: $e');
-      print('SEND_DIRECT_MESSAGE_STACK: $st');
+      debugEvent('SEND_DIRECT_MESSAGE_ERROR');
       rethrow;
     }
     final row = await db.messageDao.displayRow(chatId, messageId);
@@ -976,19 +948,15 @@ class ChatRepository {
         encodedByTransport[transportId] = encoded;
       }
 
-      print(
-        'GROUP_TRANSPORT_OUTBOX_ENQUEUED: '
-        'messageId=$messageId recipients=${remoteMembers.length}',
-      );
+      debugEvent('GROUP_TRANSPORT_OUTBOX_ENQUEUED');
 
       // The durable outbox worker is the sole relay sender for all
       // recipients. Failed recipient rows remain retryable.
       transportOutbox.scheduleFlush();
-    } catch (error, stack) {
+    } catch (_) {
       // Do not mark the message failed merely because one group delivery
       // failed; durable recipient rows may still be retried.
-      print('SEND_GROUP_MESSAGE_ERROR: $error');
-      print('SEND_GROUP_MESSAGE_STACK: $stack');
+      debugEvent('SEND_GROUP_MESSAGE_ERROR');
       rethrow;
     }
 
@@ -1482,7 +1450,7 @@ class ChatRepository {
       }
 
       if (incomingEpoch < currentEpoch) {
-        print('GROUP_DISTRIBUTION_STALE: groupId=$groupId epoch=$incomingEpoch current=$currentEpoch');
+        debugEvent('GROUP_DISTRIBUTION_STALE');
         return null;
       }
 
@@ -1518,7 +1486,7 @@ class ChatRepository {
           senderNickname: authenticatedSender,
           text: 'You were removed from the group by $authenticatedSender.',
         );
-        print('GROUP_MEMBER_REMOVED: groupId=$groupId epoch=$incomingEpoch');
+        debugEvent('GROUP_MEMBER_REMOVED');
         return notice;
       }
 
@@ -1686,13 +1654,13 @@ class ChatRepository {
             membershipEpoch: incomingEpoch,
             memberNicknames: newlyAddedMembers,
           ).catchError((Object error) {
-            print('GROUP_HISTORY_SHARE_FAILED: groupId=$groupId error=$error');
+            debugEvent('GROUP_HISTORY_SHARE_FAILED');
           }),
         );
       }
       await db.chatDao.setHidden(groupId, false);
       onChatChanged?.call(groupId);
-      print('GROUP_DISTRIBUTION_PROCESSED: groupId=$groupId sender=$authenticatedSender epoch=$incomingEpoch');
+      debugEvent('GROUP_DISTRIBUTION_PROCESSED');
       return null;
     }
 
@@ -1898,7 +1866,7 @@ class ChatRepository {
           if (updated) onChatChanged?.call(chatId);
         }
       } on FormatException {
-        print('READ_RECEIPT_INVALID_FORMAT');
+        debugEvent('READ_RECEIPT_INVALID_FORMAT');
       }
       return null;
     }
@@ -2164,10 +2132,7 @@ class ChatRepository {
         );
       }
 
-      print(
-        'INCOMING_CHAT_AUTO_CREATED: '
-        'chatId=$chatId peer=$senderNickname',
-      );
+      debugEvent('INCOMING_CHAT_AUTO_CREATED');
     }
 
     if (chatRow['chat_type'] == 'group') {
@@ -2268,9 +2233,8 @@ class ChatRepository {
         recipientRoute: senderNickname,
         deliveryToken: envelope.deliveryToken,
       );
-    } catch (error, stackTrace) {
-      print('DELIVERY_ACK_SEND_ERROR: $error');
-      print('DELIVERY_ACK_SEND_STACK: $stackTrace');
+    } catch (_) {
+      debugEvent('DELIVERY_ACK_SEND_ERROR');
     }
 
     final row = await db.messageDao.displayRow(chatId, messageId);
@@ -2903,8 +2867,8 @@ class ChatRepository {
             mimeType: mimeType,
             ttlSeconds: ttlSeconds,
           );
-        } catch (error) {
-          print('GROUP_HISTORY_ATTACHMENT_IMPORT_FAILED: messageId=$messageId error=$error');
+        } catch (_) {
+          debugEvent('GROUP_HISTORY_ATTACHMENT_IMPORT_FAILED');
         }
       }
 
@@ -2938,13 +2902,13 @@ class ChatRepository {
         if (localEpoch < membershipEpoch) {
           try {
             await retryGroupKeySync(groupId);
-          } catch (error) {
-            print('GROUP_KEY_SYNC_RETRY_FAILED: groupId=$groupId error=$error');
+          } catch (_) {
+            debugEvent('GROUP_KEY_SYNC_RETRY_FAILED');
           }
         }
       }
-    } catch (error) {
-      print('GROUP_KEY_SYNC_SCAN_FAILED: $error');
+    } catch (_) {
+      debugEvent('GROUP_KEY_SYNC_SCAN_FAILED');
     }
   }
 
@@ -3073,7 +3037,7 @@ class ChatRepository {
         );
       } catch (error) {
         firstError ??= error;
-        print('GROUP_ROSTER_UPDATE_FAILED: groupId=$groupId peer=$peer error=$error');
+        debugEvent('GROUP_ROSTER_UPDATE_FAILED');
       }
     }
     if (removedNickname != null) {
@@ -3089,7 +3053,7 @@ class ChatRepository {
         );
       } catch (error) {
         firstError ??= error;
-        print('GROUP_REMOVAL_NOTICE_FAILED: groupId=$groupId peer=$removedNickname error=$error');
+        debugEvent('GROUP_REMOVAL_NOTICE_FAILED');
       }
     }
     if (firstError != null) {
@@ -3229,9 +3193,9 @@ class ChatRepository {
         plaintext: message,
         ttlSeconds: group['default_ttl_sec'] as int? ?? 3600,
       );
-    } catch (error) {
+    } catch (_) {
       // The durable transport outbox retries delivery after transient failures.
-      print('GROUP_MEMBERSHIP_NOTICE_PENDING: groupId=$groupId error=$error');
+      debugEvent('GROUP_MEMBERSHIP_NOTICE_PENDING');
     }
   }
 

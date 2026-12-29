@@ -7,6 +7,8 @@ import 'package:sqlcipher_flutter_libs/sqlcipher_flutter_libs.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../security/platform_key_store.dart';
+import 'contact_trust.dart';
+import 'call_invite_cache.dart';
 
 /// Opens the ephemeral, SQLCipher-encrypted local message database and
 /// exposes small DAO-style wrapper classes over hand-written SQL — no
@@ -16,6 +18,8 @@ class StellarDatabase {
 
   final Database _db;
 
+  late final CallInviteCache callInvites = CallInviteCache(_db);
+  late final ContactTrust contactTrust = ContactTrust(_db);
   late final TrustedIdentityDao trustedIdentityDao = TrustedIdentityDao(_db);
   late final PreKeyDao preKeyDao = PreKeyDao(_db);
   late final SignedPreKeyDao signedPreKeyDao = SignedPreKeyDao(_db);
@@ -322,6 +326,9 @@ CREATE TABLE IF NOT EXISTS moderation_outbox (
       );
     ''');
 
+    ContactTrust.migrate(db);
+    CallInviteCache.migrate(db);
+
     db.execute('''
       CREATE TABLE IF NOT EXISTS pre_key (
         id     INTEGER PRIMARY KEY,
@@ -435,6 +442,8 @@ CREATE TABLE IF NOT EXISTS moderation_outbox (
         'session',
         'signed_pre_key',
         'pre_key',
+        'call_invite_cache',
+        'contact_trust',
         'trusted_identity',
         'delivery_claim',
         'processed_envelope',
@@ -465,14 +474,6 @@ class TrustedIdentityDao {
     );
     if (rows.isEmpty) return null;
     return rows.first['key_bytes'] as Uint8List;
-  }
-
-  Future<void> upsert(String name, int deviceId, Uint8List keyBytes) async {
-    _db.execute(
-      'INSERT INTO trusted_identity (name, device_id, key_bytes) VALUES (?, ?, ?) '
-      'ON CONFLICT(name, device_id) DO UPDATE SET key_bytes = excluded.key_bytes',
-      [name, deviceId, keyBytes],
-    );
   }
 }
 
@@ -1667,8 +1668,9 @@ class MessageDao {
 
   Future<void> processDeliveryOnce(
     Uint8List token,
-    Future<void> Function() apply,
-  ) async {
+    Future<void> Function() apply, {
+    bool deferForForeground = false,
+  }) async {
     final owner = _db.select('SELECT hex(randomblob(16)) AS id').single['id'] as String;
     final timer = Stopwatch()..start();
     while (true) {
@@ -1689,7 +1691,7 @@ class MessageDao {
     }
     try {
       await apply();
-      if (!await isProcessedEnvelope(token)) {
+      if (!deferForForeground && !await isProcessedEnvelope(token)) {
         throw StateError('Delivery not committed');
       }
     } finally {

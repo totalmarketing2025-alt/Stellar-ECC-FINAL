@@ -1,5 +1,6 @@
 package ecc.stellar.app.calls
 
+import ecc.stellar.app.debugEvent
 import ecc.stellar.app.BlockedCallers
 import ecc.stellar.app.NativeCallWindow
 import ecc.stellar.app.StellarCallWake
@@ -38,8 +39,8 @@ object StellarCallManager {
         }
         try {
             incoming(context, id, wake.remote, wake.kind, wake.chatId)
-        } catch (error: Exception) {
-            android.util.Log.w("StellarTelecom", "Using incoming notification fallback", error)
+        } catch (_: Exception) {
+            debugEvent("CALL_FALLBACK_REQUESTED")
             fallback(context, id, wake.remote, wake.kind, wake.chatId)
         }
         return remaining(id)
@@ -50,8 +51,8 @@ object StellarCallManager {
         try {
             StellarIncomingCallNotification.show(context, id, remote, kind, chat)
             StellarCallAudio.startIncomingRingtone(context, id)
-        } catch (error: Exception) {
-            android.util.Log.w("StellarTelecom", "Incoming fallback unavailable", error)
+        } catch (_: Exception) {
+            debugEvent("CALL_FALLBACK_UNAVAILABLE")
         }
     }
 
@@ -313,7 +314,7 @@ class StellarConnectionService : ConnectionService() {
             ) ?: "voice"
 
         if (callId.isBlank()) {
-            android.util.Log.e("StellarTelecom", "Incoming call missing callId; refusing invalid connection")
+            debugEvent("CALL_CONNECTION_REJECTED")
             return Connection.createFailedConnection(
                 DisconnectCause(DisconnectCause.ERROR)
             )
