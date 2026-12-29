@@ -187,12 +187,13 @@ Future<void> stellarPushBackgroundMain() async {
         sender: sender,
         recipient: nickname,
         background: true,
-        canReceive: () async {
-          final blocked = await providerContainer.read(blockedUsersProvider.future);
+        readBlocked: () async {
+          // A foreground engine may edit the list while this worker drains.
+          final blocked = await providerContainer.read(blockedStoreProvider).read();
           if (!client.ownsDelivery(delivery) || completed) {
             throw StateError('Inactive call identity');
           }
-          return !blocked.contains(sender);
+          return blocked;
         },
         onReady: (signed, roomId) async {
           await backgroundChannel.invokeMethod<bool>(

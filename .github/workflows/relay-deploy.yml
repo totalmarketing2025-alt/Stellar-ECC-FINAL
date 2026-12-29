@@ -2,13 +2,15 @@ name: Relay Deploy
 
 on:
   push:
-    branches:
-      - main
-      - block6-android-incoming-call
+    branches: [main]
     paths:
       - "backend/cloudflare-relay/**"
+      - "wrangler.jsonc"
       - ".github/workflows/relay-deploy.yml"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: stellar-ecc-final-cloudflare-deploy
@@ -16,75 +18,87 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend/cloudflare-relay
+    env:
+      WRANGLER_SEND_METRICS: "false"
+      WRANGLER_HIDE_BANNER: "true"
+      NO_COLOR: "1"
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Install dependencies
-        working-directory: backend/cloudflare-relay
-        run: npm install
+      - name: Verify Relay before publishing
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          node tests/inbox.workerd.mjs
+          node_modules/.bin/wrangler deploy --dry-run
 
-      - name: Deploy Relay Worker
-        working-directory: backend/cloudflare-relay
+      - name: Reject stale runs and record prior routing without account data
         env:
+          GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: npm run deploy
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          node_modules/.bin/wrangler deployments list --json | node scripts/verify-relay.mjs history
 
-      - name: Configure Worker Secrets
-        working-directory: backend/cloudflare-relay
+      - name: Publish a single version with its existing Worker secrets
+        id: release
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           FCM_CLIENT_EMAIL: ${{ secrets.FCM_CLIENT_EMAIL }}
           FCM_PRIVATE_KEY: ${{ secrets.FCM_PRIVATE_KEY }}
           MODERATOR_USERNAME: ${{ secrets.MODERATOR_USERNAME }}
           MODERATOR_PASSWORD: ${{ secrets.MODERATOR_PASSWORD }}
-        shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "$FCM_CLIENT_EMAIL" || -z "$FCM_PRIVATE_KEY" ||
-                -z "$MODERATOR_USERNAME" || -z "$MODERATOR_PASSWORD" ]]; then
-            echo "::error::One or more required Worker GitHub Secrets are missing."
-            exit 1
-          fi
-
-          secret_file="$(mktemp)"
-          trap 'rm -f "$secret_file"' EXIT
-          chmod 600 "$secret_file"
-
-          node - "$secret_file" <<'NODE'
+          umask 077
+          staging="$(mktemp -d)"
+          trap 'rm -rf -- "$staging"' EXIT
+          node - "$staging/bindings.json" <<'NODE'
           const fs = require("node:fs");
-          const file = process.argv[2];
-          const names = [
-            "FCM_CLIENT_EMAIL",
-            "FCM_PRIVATE_KEY",
-            "MODERATOR_USERNAME",
-            "MODERATOR_PASSWORD",
-          ];
-          const values = Object.fromEntries(
-            names.map((name) => [name, process.env[name]])
-          );
-          fs.writeFileSync(file, JSON.stringify(values), { mode: 0o600 });
+          const values = {};
+          for (const name of ["FCM_CLIENT_EMAIL","FCM_PRIVATE_KEY","MODERATOR_USERNAME","MODERATOR_PASSWORD"]) {
+            const value = process.env[name];
+            if (!value?.trim() || value.trim() === "DEV_PLACEHOLDER" ||
+                value.trim().startsWith("dev-placeholder@")) throw Error("Missing or placeholder " + name);
+            values[name] = value;
+          }
+          fs.writeFileSync(process.argv[2], JSON.stringify(values), { mode: 0o600 });
           NODE
+          unset FCM_CLIENT_EMAIL FCM_PRIVATE_KEY MODERATOR_USERNAME MODERATOR_PASSWORD
+          tag="git-${GITHUB_SHA:0:12}"
+          node_modules/.bin/wrangler deploy --tag "$tag" --secrets-file "$staging/bindings.json" > "$staging/result"
+          version="$(sed -nE 's/^.*Current Version ID: *([0-9a-f-]{36}).*/\1/p' "$staging/result")"
+          [[ "$version" =~ ^[a-f0-9-]{36}$ ]] || { echo "::error::Missing new Worker version ID"; exit 1; }
+          echo "Worker $version from $tag"
+          printf 'version=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
 
-          # Retry transient Cloudflare Worker update conflicts (11024).
-          for attempt in 1 2 3 4 5; do
-            if npx wrangler secret bulk "$secret_file"; then
-              exit 0
-            fi
-            if [[ "$attempt" -eq 5 ]]; then
-              echo "::error::Worker secret upload failed after 5 attempts."
-              exit 1
-            fi
-            delay=$((attempt * 15))
-            echo "::warning::Secret upload attempt $attempt failed; retrying in ${delay}s."
-            sleep "$delay"
-          done
+      - name: Verify fresh V2 responses on the published version
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: node scripts/verify-relay.mjs health "$VERSION" "$TAG"
 
-# FCM deploy trigger
+      - name: Verify Cloudflare routing and recheck after propagation
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          node_modules/.bin/wrangler deployments status --json | node scripts/verify-relay.mjs deployment "$VERSION"
+          sleep 60
+          env -u CLOUDFLARE_API_TOKEN node scripts/verify-relay.mjs health "$VERSION" "$TAG"
+          node_modules/.bin/wrangler deployments status --json | node scripts/verify-relay.mjs deployment "$VERSION"

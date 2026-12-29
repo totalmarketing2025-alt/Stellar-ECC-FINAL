@@ -697,3 +697,14 @@ test("OAuth outage does not poison subsequent requests", async () => {
   await assert.rejects(room.fcmBearer());
   assert.equal(await room.fcmBearer(), "ok");
 });
+
+test("health reports support for versioned call wakes without changing the inbox revision", async () => {
+  const { default: worker } = await import("../src/index.js");
+  const response = await worker.fetch(new Request("https://relay.test/health"), {});
+  const health = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(health.service, "stellar-relay");
+  assert.equal(health.ok, true);
+  assert.equal(health.relayRevision, "inbox-v2-52");
+  assert.equal(health.callWakeSignalingVersion, 2);
+});

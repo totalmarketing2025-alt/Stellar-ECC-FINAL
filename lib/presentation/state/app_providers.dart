@@ -281,6 +281,7 @@ final Provider<GroupCallCoordinator> groupCallCoordinatorProvider = Provider<Gro
     throw StateError('A local nickname is required for group calls');
   }
   final coordinator = GroupCallCoordinator(
+    readBlocked: () => ref.read(blockedUsersProvider.future),
     checkCallPeers: ref.watch(callCompatibilityProvider).requireAll,
     db: ref.watch(databaseProvider),
     relay: ref.watch(relayClientProvider),
@@ -563,9 +564,13 @@ final Provider<ChatRepository> chatRepositoryProvider =
       'localNicknameProvider must be set before chatRepositoryProvider is used',
     );
   }
+  final blocks = ref.watch(blockedStoreProvider);
   final repository = ChatRepository(
+    // The foreground and headless Android engines have separate provider
+    // caches. Read the persisted policy when sending or draining the queue.
     isBlocked: (peer) async =>
-        (await ref.read(blockedUsersProvider.future)).contains(peerKey(peer)),
+        blocks.owner != peerKey(nickname) ||
+        (await blocks.read()).contains(peerKey(peer)),
     db: ref.watch(databaseProvider),
     sessionManager: ref.watch(sessionManagerProvider),
     groupCrypto: ref.watch(groupCryptoProvider),

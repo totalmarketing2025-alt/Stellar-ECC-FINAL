@@ -48,6 +48,7 @@ void main() {
         var reject = true;
         final coordinator = GroupCallCoordinator(
             db: db,
+            readBlocked: () async => <String>{},
             relay: _Relay(),
             directory: _Directory(),
             sessionManager: _Sessions(),

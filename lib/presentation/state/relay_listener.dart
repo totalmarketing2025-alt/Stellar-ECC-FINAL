@@ -180,12 +180,12 @@ class RelayListener {
             final sender = delivery.senderNickname?.trim().toLowerCase() ?? '';
             final frame = envelope.ciphertext;
             final token = envelope.deliveryToken;
-            Future<bool> canReceive() async {
+            Future<Set<String>> readBlocked() async {
               final blocked = await ref.read(blockedUsersProvider.future);
               if (_disposed || !_relayClient.ownsDelivery(delivery)) {
                 throw StateError('Inactive call identity');
               }
-              return !blocked.contains(sender);
+              return blocked;
             }
 
             Future<void> dispatch(String signed) async {
@@ -209,7 +209,7 @@ class RelayListener {
                 sender: sender,
                 recipient: ref.read(localNicknameProvider)?.trim().toLowerCase() ?? '',
                 background: false,
-                canReceive: canReceive,
+                readBlocked: readBlocked,
                 onReady: (signed, _) => dispatch(signed),
               );
               if (status == GroupInviteStatus.waitingForMembers) {
@@ -233,7 +233,7 @@ class RelayListener {
                 throw StateError('Inactive call identity');
               }
               if (sender.isNotEmpty && CallSignalCipher.isEncrypted(frame) &&
-                  await canReceive()) {
+                  !(await readBlocked()).contains(sender)) {
                 await dispatch(await _relayClient.callCipher!.open(sender, frame));
               }
               // Legacy unencrypted frames are never dispatched.

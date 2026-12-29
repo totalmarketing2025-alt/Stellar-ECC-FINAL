@@ -7,6 +7,7 @@ import '../network/delivery_scheduler.dart';
 import '../network/envelope.dart';
 import '../storage/call_invite_cache.dart';
 import '../storage/database.dart';
+import 'call_compatibility.dart';
 import 'call_signal_authenticator.dart';
 import 'call_signal_cipher.dart';
 import 'group_call_protocol.dart';
@@ -24,7 +25,7 @@ class GroupInviteHandoff {
     required String sender,
     required String recipient,
     required bool background,
-    required Future<bool> Function() canReceive,
+    required Future<Set<String>> Function() readBlocked,
     required Future<void> Function(String signed, String roomId) onReady,
   }) async {
     final token = envelope.deliveryToken;
@@ -41,7 +42,7 @@ class GroupInviteHandoff {
         db.callInvites.remove(token);
       }
 
-      if (!await canReceive()) return finish();
+      if ((await readBlocked()).contains(sender)) return finish();
       final cached = db.callInvites.read(token, sender, frame);
       if (cached == null) {
         // Expiry can run after the token claim on another engine. A sweep
@@ -62,6 +63,9 @@ class GroupInviteHandoff {
         db.callInvites.store(token, sender, frame, signed, sentAt: sentAt);
       }
 
+      // Reading the block list may cross a platform channel. Read the
+      // roster afterwards so an edit during that wait is not missed.
+      final blocked = await readBlocked();
       final chatId = payload['chatId'] as String;
       final chat = await db.chatDao.byId(chatId);
       final rows = await db.chatDao.groupMembers(chatId);
@@ -78,7 +82,10 @@ class GroupInviteHandoff {
       }
 
       // A key change, block, account switch or expiry may race roster I/O.
-      if (!await canReceive() ||
+      if (!CallCompatibility.allowsLocalPeers(
+              members.where((member) => member != recipient),
+              blocked,
+              db.contactTrust) ||
           db.callInvites.read(token, sender, frame) == null ||
           _verify(db, signed, sender, recipient) == null) {
         return finish();

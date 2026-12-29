@@ -9,7 +9,11 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:stellar_ecc/core/calls/call_signal_authenticator.dart';
 import 'package:stellar_ecc/core/calls/call_signal_cipher.dart';
 import 'package:stellar_ecc/core/calls/call_compatibility.dart';
+import 'package:stellar_ecc/core/calls/call_signal_router.dart';
+import 'package:stellar_ecc/core/calls/group_call_coordinator.dart';
 import 'package:stellar_ecc/core/calls/group_invite_handoff.dart';
+import 'package:stellar_ecc/core/network/directory_client.dart';
+import 'package:stellar_ecc/domain/models/call_session.dart';
 import 'package:stellar_ecc/core/calls/group_call_protocol.dart';
 import 'package:stellar_ecc/core/crypto/call_capability.dart';
 import 'package:stellar_ecc/core/crypto/contact_code.dart';
@@ -103,7 +107,8 @@ class _User {
         'nickname': name,
         'bundle': await manager.buildLocalDirectoryBundle(nickname: name)
       });
-  Uint8List signed(String type, String to, {int? sentAt}) {
+  Uint8List signed(String type, String to,
+      {int? sentAt, List<String> members = const ['alice', 'bob']}) {
     final payload = <String, dynamic>{
       'type': type,
       'recipient': to,
@@ -113,7 +118,7 @@ class _User {
       'chatId': 'hidden-chat',
       if (type == 'group-invite') ...{
         'roomId': '0123456789abcdef0123456789abcdef',
-        'membersDigest': GroupCallProtocol.membershipDigest(['alice', 'bob'])
+        'membersDigest': GroupCallProtocol.membershipDigest(members)
       } else
         'sdp': 'private-session-description'
     };
@@ -136,7 +141,7 @@ class _Capture extends RelayClient {
       {required String receiptId,
       required Uint8List envelopeBytes,
       void Function(int, int)? onUploadProgress,
-      bool Function()? canContinue,
+      FutureOr<bool> Function()? canContinue,
       String wakeKind = 'message'}) async {
     expect(wakeKind, 'receipt');
     sent.add(envelopeBytes);
@@ -144,6 +149,8 @@ class _Capture extends RelayClient {
 }
 
 class _NoChat extends Fake implements ChatRepository {}
+
+class _NoDirectory extends Fake implements DirectoryClient {}
 
 class _DeliveryRelay extends _Capture {
   _DeliveryRelay(super.user, super.cipher);
@@ -158,6 +165,7 @@ class _DeliveryRelay extends _Capture {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test(
       '60 digits agree across devices, QR requires the opposite participant and expected keys',
       () {
@@ -537,6 +545,7 @@ void main() {
       late Envelope envelope;
       late List<String> received;
       late bool blocked;
+      late Set<String> otherBlocks;
       Future<void> roster() async {
         b.storage.db.execute("INSERT INTO chat VALUES('hidden-chat','group')");
         await b.storage.chatDao.addGroupMember('hidden-chat', 'bob');
@@ -552,7 +561,7 @@ void main() {
             sender: 'alice',
             recipient: 'bob',
             background: background,
-            canReceive: () async => !blocked,
+            readBlocked: () async => {if (blocked) 'alice', ...otherBlocks},
             onReady: (signed, room) async {
               if (failDispatch) throw StateError('Transient routing error');
               expect(signed, contains('group-invite'));
@@ -573,7 +582,152 @@ void main() {
       setUp(() async {
         received = [];
         blocked = false;
+        otherBlocks = {};
         await prepare(a.signed('group-invite', 'bob'));
+      });
+
+      const mesh = ['alice', 'bob', 'carol'];
+      Future<void> meshRoster() async {
+        await prepare(a.signed('group-invite', 'bob', members: mesh));
+        await roster();
+        await b.storage.chatDao.addGroupMember('hidden-chat', 'carol');
+      }
+
+      test('a roster change during a delayed block check defers ringing',
+          () async {
+        await meshRoster();
+        var checks = 0;
+        final status = await GroupInviteHandoff.process(
+            db: b.storage,
+            cipher: ba,
+            envelope: envelope,
+            sender: 'alice',
+            recipient: 'bob',
+            background: true,
+            readBlocked: () async {
+              if (++checks == 2) {
+                await b.storage.chatDao
+                    .removeGroupMember('hidden-chat', 'carol');
+              }
+              return <String>{};
+            },
+            onReady: (_, __) async => fail('Stale native ring'));
+        expect(status, GroupInviteStatus.waitingForMembers);
+        expect(await ackEligible(), isFalse);
+        await b.storage.chatDao.addGroupMember('hidden-chat', 'carol');
+        expect(await process(background: false), GroupInviteStatus.processed);
+        expect(received, ['foreground']);
+      });
+
+      void changeThirdIdentity() {
+        final trust = b.storage.contactTrust;
+        trust.pin(
+            'carol', 1, generateIdentityKeyPair().getPublicKey().serialize());
+        trust.allows(
+            'carol', 1, generateIdentityKeyPair().getPublicKey().serialize(),
+            sending: false);
+      }
+
+      for (final reason in ['blocked', 'changed identity']) {
+        for (final background in [true, false]) {
+          test(
+              'third participant $reason suppresses the whole invitation '
+              '(background=$background)', () async {
+            await meshRoster();
+            if (!background) {
+              expect(await process(background: true),
+                  GroupInviteStatus.awaitingForeground);
+              expect(received, ['native']);
+              received.clear();
+            }
+            if (reason == 'blocked') {
+              otherBlocks.add('carol');
+            } else {
+              changeThirdIdentity();
+            }
+            expect(await process(background: background),
+                GroupInviteStatus.processed);
+            expect(received, isEmpty);
+            expect(await ackEligible(), isTrue);
+            expect(b.storage.callInvites.contains(envelope.deliveryToken),
+                isFalse);
+          });
+        }
+      }
+
+      for (final when in ['ringing', 'permissions', 'before send', 'allowed']) {
+        test('coordinator rechecks the full roster ($when)', () async {
+          await meshRoster();
+          final router = CallSignalRouter();
+          final relay = _Capture(b, ba);
+          var permissions = 0;
+          final coordinator = GroupCallCoordinator(
+              checkCallPeers: (_) async => fail('Unexpected discovery'),
+              readBlocked: () async => otherBlocks,
+              db: b.storage,
+              relay: relay,
+              directory: _NoDirectory(),
+              sessionManager: b.manager,
+              signalRouter: router,
+              localNickname: 'bob',
+              hasDirectCall: () => false,
+              activeDirectPeer: () => null,
+              prepareDirectMedia: ({required video}) async => null,
+              onDirectUpgradeComplete: (_) async => false,
+              onGroupCallHistoryEvent: (_) async {},
+              requestCallPermissions: ({required video}) async {
+                permissions++;
+                if (when == 'permissions') changeThirdIdentity();
+                return true;
+              });
+          addTearDown(() async {
+            await coordinator.dispose();
+            await router.dispose();
+            await relay.dispose();
+          });
+          coordinator.start();
+          final ringing = coordinator.roomStream.first;
+          router.dispatchPlaintext(
+              session: const CallSession(
+                  callId: '0123456789abcdef0123456789abcdef',
+                  chatId: 'hidden-chat',
+                  remoteNickname: 'alice',
+                  kind: CallKind.voice,
+                  state: CallState.ringing),
+              plaintextBytes: a.signed('group-invite', 'bob', members: mesh));
+          expect(
+              (await ringing.timeout(const Duration(seconds: 2)))!.isIncoming,
+              isTrue);
+          if (when == 'ringing' || when == 'before send') {
+            otherBlocks.add('carol');
+          }
+          if (when == 'ringing' || when == 'permissions') {
+            await coordinator.acceptInvitation();
+          } else {
+            await coordinator.declineInvitation();
+          }
+          expect(coordinator.activeRoom, isNull);
+          expect(permissions, when == 'permissions' ? 1 : 0);
+          expect(relay.sent.length, when == 'allowed' ? 1 : 0);
+        });
+      }
+
+      test('a policy change during session setup stops transport', () async {
+        final relay = _Capture(
+            b,
+            CallSignalCipher(b.manager, (peer) async {
+              otherBlocks.add('carol');
+              return a.bundle(peer);
+            }));
+        addTearDown(relay.dispose);
+        await expectLater(
+            relay.sendCallSignal(
+                recipient: 'alice',
+                plaintext: b.signed('group-invite', 'alice', members: mesh),
+                stillAllowed: () async => otherBlocks.isEmpty),
+            throwsStateError);
+        expect(otherBlocks, contains('carol'));
+        expect(relay.sent, isEmpty);
       });
 
       test(

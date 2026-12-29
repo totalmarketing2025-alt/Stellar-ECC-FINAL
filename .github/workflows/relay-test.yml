@@ -1,5 +1,5 @@
 name: Relay Test
-# trigger after relay deploy
+# Public V2 and traffic checks run in Relay Deploy, after publication.
 
 on:
   pull_request:
@@ -36,13 +36,8 @@ jobs:
       - name: Exercise SQLite inboxes and sockets in workerd
         working-directory: backend/cloudflare-relay
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           node tests/inbox.workerd.mjs
-
-      - name: Check Cloudflare Relay health
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          curl -fsS https://stellar-ecc-final.totalmarketing2025.workers.dev/health
 
       - name: Test Relay authentication challenge
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

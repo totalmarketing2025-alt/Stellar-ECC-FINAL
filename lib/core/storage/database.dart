@@ -2039,6 +2039,12 @@ class TransportOutboxDao {
     ''');
   }
 
+  // Only an explicitly identified shared group is exempt from direct blocks.
+  bool isGroupMessage(String messageId) => _db.select('''
+        SELECT 1 FROM message m JOIN chat c ON c.chat_id=m.chat_id
+        WHERE m.message_id=? AND c.chat_type='group'
+      ''', [messageId]).isNotEmpty;
+
   /// A batch already returned by due() may have been retired by another
   /// connection. Retry uses a fresh transport ID, including for large uploads.
   bool stillPending(String id, {required bool message}) {

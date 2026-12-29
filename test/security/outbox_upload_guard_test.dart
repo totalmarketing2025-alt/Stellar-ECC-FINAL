@@ -90,7 +90,10 @@ void main() {
       final send = client.sendWithReceipt(
           receiptId: 'test-receipt',
           envelopeBytes: bytes,
-          canContinue: () => allowed);
+          canContinue: () async {
+            await Future<void>.delayed(Duration.zero);
+            return allowed;
+          });
       if (stop == 'normal') {
         await send;
         expect(total, bytes.length);

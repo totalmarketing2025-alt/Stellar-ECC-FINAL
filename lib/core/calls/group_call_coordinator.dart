@@ -26,9 +26,11 @@ import '../security/debug_event.dart';
 /// ringing is deliberately separate from the existing 1:1 call service.
 class GroupCallCoordinator {
   final CheckCallPeers checkCallPeers;
+  final Future<Set<String>> Function() readBlocked;
 
   GroupCallCoordinator({
     required this.checkCallPeers,
+    required this.readBlocked,
     required this.db,
     required this.relay,
     required this.directory,
@@ -318,10 +320,17 @@ class GroupCallCoordinator {
     return const <String>[];
   }
 
+  Future<bool> _locallyAllowed(Iterable<String> members) async =>
+      CallCompatibility.allowsLocalPeers(
+          members.where((member) => member != _local),
+          await readBlocked(),
+          db.contactTrust);
+
   Future<bool> _membershipStillMatches(GroupCallRoom room) async {
     try {
       final members = await _membersFor(room.chatId);
-      return GroupCallProtocol.membershipDigest(members) == room.membersDigest;
+      return GroupCallProtocol.membershipDigest(members) == room.membersDigest &&
+          await _locallyAllowed(members);
     } catch (_) {
       return false;
     }
@@ -421,6 +430,7 @@ class GroupCallCoordinator {
         try {
           await _send(member, 'group-invite');
         } catch (_) {
+          if (!_isCurrent(generation, roomId)) return;
           debugEvent('GROUP_CALL_INVITE_FAILED');
           final states = {..._room!.connectionStates};
           states[member] = GroupMemberCallState.failed;
@@ -437,10 +447,12 @@ class GroupCallCoordinator {
             callId: roomId,
             kind: video ? 'video' : 'voice',
             group: true,
+            stillAllowed: () => _canSend(room, generation),
           );
         } catch (_) {
           debugEvent('GROUP_CALL_WAKE_FAILED');
         }
+        if (!_isCurrent(generation, roomId)) return;
       }
       _invitationTimeout = Timer(const Duration(seconds: 60), () {
         final current = _room;
@@ -521,6 +533,13 @@ class GroupCallCoordinator {
       if (!await requestCallPermissions(video: room.video)) {
         throw StateError('Microphone and camera permission were denied');
       }
+      // A block, identity alert or roster edit may arrive during the OS
+      // permission prompt. Close locally before acquiring any media.
+      if (!await _membershipStillMatches(room)) {
+        await _closeRoom(room.roomId);
+        return;
+      }
+      if (!_isCurrent(generation, room.roomId)) return;
       await _prepareMedia(room.video);
       if (!_isCurrent(generation, room.roomId)) return;
       await _groupForeground('startGroupForeground', room.roomId,
@@ -675,6 +694,7 @@ class GroupCallCoordinator {
       final members = await _membersForIncomingInvitation(
         signal.session.chatId,
       );
+      if (_disposed || !await _locallyAllowed(members)) return;
       if (_disposed || _generation != invitationGeneration || _room != null) return;
       final activePeerAfterLookup = hasDirectCall()
           ? GroupCallProtocol.normalize(activeDirectPeer() ?? '')
@@ -1269,6 +1289,9 @@ class GroupCallCoordinator {
     final roomId = room.roomId;
     final relayOnly = await CallPrivacy().readEnabled();
     if (!_isCurrent(generation, roomId)) return;
+    final allowed = await _membershipStillMatches(room);
+    if (!_isCurrent(generation, roomId)) return;
+    if (!allowed) throw CallSetupIssue.retry;
     final directPeer = hasDirectCall()
         ? GroupCallProtocol.normalize(activeDirectPeer() ?? '')
         : '';
@@ -1324,6 +1347,9 @@ class GroupCallCoordinator {
       challenge: challenge, signature: base64Encode(signature),
     );
     if (!_isCurrent(generation, roomId)) return;
+    // The credential exchange may also outlive the original roster.
+    if (!await _membershipStillMatches(room)) throw CallSetupIssue.retry;
+    if (!_isCurrent(generation, roomId)) return;
     if (response['iceServers'] is! List ||
         (response['iceServers'] as List).isEmpty) {
       throw StateError('No TURN credentials for group call');
@@ -1348,6 +1374,11 @@ class GroupCallCoordinator {
     );
   }
 
+  Future<bool> _canSend(GroupCallRoom room, int generation) async =>
+      _isCurrent(generation, room.roomId) &&
+      await _membershipStillMatches(room) &&
+      _isCurrent(generation, room.roomId);
+
   Future<void> _send(String recipient, String type,
       [Map<String, dynamic> fields = const {}]) async {
     final room = _room;
@@ -1361,6 +1392,9 @@ class GroupCallCoordinator {
         : fields;
     if (outgoing == null) return;
     final generation = _generation;
+    if (!await _canSend(room, generation)) {
+      throw StateError('Group call roster changed');
+    }
     final identity = await sessionManager.identityStore.getIdentityKeyPair();
     if (!_isCurrent(generation, room.roomId)) return;
     final payload = <String, dynamic>{
@@ -1381,6 +1415,7 @@ class GroupCallCoordinator {
     );
     await relay.sendCallSignal(
       recipient: recipientName,
+      stillAllowed: () => _canSend(room, generation),
       plaintext: Uint8List.fromList(utf8.encode(
         'STELLAR_CALL_V1:${jsonEncode({
           ...payload, 'signature': base64Encode(signature),

@@ -26,6 +26,15 @@ class CallCompatibility {
   final Future<Set<String>> Function() blocked;
   final Duration timeout;
 
+  // An invitation authenticates its sender, but every device in the mesh
+  // will exchange control messages with every other participant. Apply each
+  // device's own policy before showing an invitation or contacting anyone.
+  // First contact still uses the normal Signal identity check when sealing.
+  static bool allowsLocalPeers(Iterable<String> peers, Set<String> denied,
+          ContactTrust trust) =>
+      peers.every((name) =>
+          !denied.contains(name) && trust.read(name, 1)?.changed != true);
+
   Future<void> requireAll(Iterable<String> peers) async {
     final members = GroupCallProtocol.members(peers);
     if (members.isEmpty ||

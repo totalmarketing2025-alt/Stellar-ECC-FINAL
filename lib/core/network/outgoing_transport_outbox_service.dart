@@ -14,12 +14,14 @@ class OutgoingTransportOutboxService {
     required this.db,
     required this.relayClient,
     required this.onRelaySent,
+    this.isBlocked,
     this.onUploadProgress,
     this.onUploadFinished,
   });
 
   final StellarDatabase db;
   final RelayClient relayClient;
+  final Future<bool> Function(String peer)? isBlocked;
 
   /// Called after an envelope has definitely been handed to the relay
   /// and the durable outbox has transitioned to relay_sent.
@@ -113,7 +115,6 @@ class OutgoingTransportOutboxService {
       bool underReview() => db.contactTrust.read(recipient, 1)?.changed == true;
       bool pending() =>
           db.transportOutboxDao.stillPending(transportId, message: isMessage);
-      bool canContinue() => !_disposed && !underReview() && pending();
 
       if (state == 'relay_sent') {
         // Receipt was persisted before a crash. Never upload a second time.
@@ -127,8 +128,29 @@ class OutgoingTransportOutboxService {
         if (isMessage) onUploadFinished?.call(row['message_id'] as String);
         return;
       }
-      if (underReview()) {
-        // Already queued envelopes also wait for an explicit comparison.
+      // Direct blocks must not interfere with shared group membership.
+      // Older unclassified control rows are conservatively held until unblock.
+      final group = transportType == 'group_distribution' ||
+          transportType == 'group_control' ||
+          (isMessage &&
+              db.transportOutboxDao.isGroupMessage(row['message_id'] as String));
+      Future<bool> blocked() async =>
+          !group && await isBlocked?.call(recipient) == true;
+
+      // Recheck the persisted policy across engines at every chunk and commit.
+      // Keep the pin and pending checks AFTER any asynchronous platform read.
+      Future<bool> canContinue() async {
+        if (_disposed || await blocked()) return false;
+        return !_disposed && !underReview() && pending();
+      }
+
+      final held = await blocked();
+      if (_disposed || !pending()) {
+        if (isMessage) onUploadFinished?.call(row['message_id'] as String);
+        return;
+      }
+      if (held || underReview()) {
+        // Keep the original encrypted bytes and deadline. Never upload while held.
         await db.transportOutboxDao.retry(
           transportId: transportId,
           attemptCount: row['attempt_count'] as int,
@@ -141,6 +163,7 @@ class OutgoingTransportOutboxService {
 
       if (transportType == 'ack' ||
           transportType == 'control' ||
+          transportType == 'group_control' ||
           transportType == 'group_distribution') {
         // These encrypted sidecar envelopes only need to wake the recipient
         // so the app can sync. They must never create a user-visible message

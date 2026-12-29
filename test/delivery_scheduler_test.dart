@@ -34,7 +34,7 @@ class _Relay extends Fake implements RelayClient {
     required Uint8List envelopeBytes,
     void Function(int, int)? onUploadProgress,
     String wakeKind = 'message',
-    bool Function()? canContinue,
+    FutureOr<bool> Function()? canContinue,
   }) async {
     if (receiptId == 'photo') {
       started.complete();

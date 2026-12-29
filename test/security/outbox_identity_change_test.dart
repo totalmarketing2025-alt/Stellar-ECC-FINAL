@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -101,18 +102,18 @@ class _Relay extends RelayClient {
   final sent = <Uint8List>[];
   final receipts = <String>[];
   bool offline = true;
-  void Function(bool Function())? duringSend;
+  Future<void> Function(FutureOr<bool> Function())? duringSend;
   @override
   Future<void> sendWithReceipt({
     required String receiptId,
     required Uint8List envelopeBytes,
     void Function(int, int)? onUploadProgress,
     String wakeKind = 'message',
-    bool Function()? canContinue,
+    FutureOr<bool> Function()? canContinue,
   }) async {
     if (offline) throw StateError('offline');
-    duringSend?.call(canContinue!);
-    if (!canContinue!()) throw StateError('retired');
+    await duringSend?.call(canContinue!);
+    if (!await canContinue!()) throw StateError('retired');
     receipts.add(receiptId);
     sent.add(envelopeBytes);
   }
@@ -128,6 +129,7 @@ void main() {
   late TransportOutboxDao dao;
   late ContactTrust trust;
   late bool blocked;
+  var blockReadError = false;
   const body = 'private queued text';
   setUp(() async {
     a = _User('alice');
@@ -140,6 +142,7 @@ void main() {
     relay = _Relay(a);
     directory = _Directory(b);
     blocked = false;
+    blockReadError = false;
     repo = ChatRepository(
       db: storage,
       sessionManager: a.manager,
@@ -147,7 +150,10 @@ void main() {
       relayClient: relay,
       directoryClient: directory,
       localNickname: 'alice',
-      isBlocked: (_) async => blocked,
+      isBlocked: (peer) async {
+        if (blockReadError) throw StateError('Store unavailable');
+        return peer == 'bob' && blocked;
+      },
       moderationClient: _Moderation(),
     );
     addTearDown(repo.dispose);
@@ -268,11 +274,11 @@ void main() {
         chatId: 'chat', plaintext: 'another', ttlSeconds: 300);
     await repo.transportOutbox.flush();
     var checks = 0;
-    relay.duringSend = (canContinue) {
+    relay.duringSend = (canContinue) async {
       checks++;
-      expect(canContinue(), isTrue);
+      expect(await canContinue(), isTrue);
       replaceKey();
-      expect(canContinue(), isFalse);
+      expect(await canContinue(), isFalse);
     };
     await drain();
     expect(checks, 1);
@@ -322,6 +328,103 @@ void main() {
     await expectLater(retry(), throwsStateError);
     await drain();
     expect(relay.sent, isEmpty);
+  });
+
+  for (final afterKeyChange in [false, true]) {
+    test('block before reconnect holds direct bytes (retry: $afterKeyChange)',
+        () async {
+      if (afterKeyChange) {
+        replaceKey();
+        await retry();
+        await repo.transportOutbox.flush();
+      }
+      final row = (await dao.forMessageId(queued.messageId)).single;
+      blocked = true;
+      await drain();
+      expect(relay.sent, isEmpty);
+      final held = (await dao.forMessageId(queued.messageId)).single;
+      expect(held['state'], 'pending');
+      expect(held['envelope_bytes'], row['envelope_bytes']);
+      expect(held['delivery_token'], row['delivery_token']);
+      blocked = false;
+      await drain();
+      await drain();
+      expect(relay.sent.single, row['envelope_bytes']);
+      expect(relay.receipts.single, row['transport_id']);
+    });
+  }
+
+  test('block during upload cancels future chunks and commit', () async {
+    var checks = 0;
+    relay.duringSend = (allowed) async {
+      checks++;
+      expect(await allowed(), isTrue);
+      blocked = true;
+      expect(await allowed(), isFalse);
+    };
+    await drain();
+    expect(checks, 1);
+    expect(relay.sent, isEmpty);
+    expect(await dao.byId(queued.messageId), isNotNull);
+    storage.db.execute('UPDATE message SET expires_at=0');
+    blocked = false;
+    await drain();
+    expect(relay.sent, isEmpty);
+    expect(await dao.byId(queued.messageId), isNull);
+  });
+
+  test('unavailable block storage defers rather than losing a message',
+      () async {
+    blockReadError = true;
+    await drain();
+    expect(relay.sent, isEmpty);
+    expect(await dao.byId(queued.messageId), isNotNull);
+    blockReadError = false;
+    await drain();
+    expect(relay.sent, hasLength(1));
+  });
+
+  test('block holds direct sidecars, not shared groups or other contacts',
+      () async {
+    blocked = true;
+    storage.db.execute(
+        "INSERT INTO chat(chat_id,chat_type,display_name,created_at) VALUES('grp','group','Friends',0)");
+    storage.db.execute(
+        "INSERT INTO message(message_id,chat_id,sender_id,sent_at,expires_at,status) VALUES('shared','grp','alice',0,253402300799,'sending')");
+    for (final type in [
+      'ack',
+      'control',
+      'group_control',
+      'group_distribution',
+      'message_receipt',
+      'other'
+    ]) {
+      await dao.enqueue(
+          messageId: type == 'message_receipt' ? 'shared' : type,
+          transportId: type,
+          transportType: type == 'other' ? 'ack' : type,
+          recipientRoute: type == 'other' ? 'carol' : 'bob',
+          deliveryToken: Uint8List(16),
+          envelopeBytes: Uint8List(4),
+          createdAt: 1);
+    }
+    await drain();
+    expect(
+        relay.receipts,
+        unorderedEquals([
+          'other',
+          'group_control',
+          'group_distribution',
+          'message_receipt'
+        ]));
+    expect(await dao.byId('ack'), isNotNull);
+    expect(await dao.byId('control'), isNotNull);
+    replaceKey();
+    blocked = false;
+    await drain();
+    expect(relay.sent, hasLength(4));
+    expect(await dao.byId('ack'), isNull);
+    expect(await dao.byId('control'), isNull);
   });
 
   test('expiry during normal retry also retires the pending envelope',

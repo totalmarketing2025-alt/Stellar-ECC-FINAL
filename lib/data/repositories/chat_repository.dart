@@ -45,6 +45,7 @@ class ChatRepository {
       db: db,
       relayClient: relayClient,
       onRelaySent: _onTransportRelaySent,
+      isBlocked: isBlocked,
       onUploadProgress: onUploadProgress,
       onUploadFinished: onUploadFinished,
     );
@@ -104,7 +105,8 @@ class ChatRepository {
       return;
     }
 
-    if (transportType == 'ack' || transportType == 'control') {
+    if (transportType == 'ack' || transportType == 'control' ||
+        transportType == 'group_control') {
       // ACKs and encrypted control messages do not have a chat-message row.
       // They are complete once the relay confirms durable acceptance.
       await db.transportOutboxDao.delete(transportId);
@@ -2499,7 +2501,7 @@ class ChatRepository {
         await db.transportOutboxDao.enqueue(
           messageId: transportId,
           transportId: transportId,
-          transportType: 'control',
+          transportType: 'group_control',
           deliveryToken: deliveryToken,
           recipientRoute: recipient,
           envelopeBytes: envelope.encode(),
@@ -2622,7 +2624,7 @@ class ChatRepository {
         await db.transportOutboxDao.enqueue(
           messageId: transportId,
           transportId: transportId,
-          transportType: 'control',
+          transportType: 'group_control',
           deliveryToken: deliveryToken,
           recipientRoute: route.nickname,
           envelopeBytes: envelope.encode(),
@@ -2910,6 +2912,7 @@ class ChatRepository {
     await transportOutbox.flush();
   }
 
+  // Group membership, key synchronization and history controls only.
   Future<void> _enqueuePairwiseControl(
     String peerName,
     Uint8List plaintext,
@@ -2934,7 +2937,7 @@ class ChatRepository {
       encryptedFor: pin,
       messageId: transportId,
       transportId: transportId,
-      transportType: 'control',
+      transportType: 'group_control',
       deliveryToken: token,
       recipientRoute: peerName,
       envelopeBytes: envelope.encode(),
