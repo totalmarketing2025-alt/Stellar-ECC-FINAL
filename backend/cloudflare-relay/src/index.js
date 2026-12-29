@@ -2305,6 +2305,7 @@ export class RelayRoom {
         data: {
           wake: "1",
           wakeId,
+          ...(callMeta?.signalingVersion === 2 ? { signalingVersion: "2" } : {}),
           ...(callMeta?.group === true
             ? { type: "group-call", roomId: callMeta.callId, sentAt: String(callMeta.sentAt) }
             : callMeta?.status === "ended"
@@ -2976,7 +2977,10 @@ export class RelayRoom {
         const callId = String(payload.callId || "").trim();
         const kind = String(payload.kind || "").trim().toLowerCase();
         const event = String(payload.event || "incoming").trim().toLowerCase();
-        const chatId = payload.chatId
+        // This marker only selects the native wake UI. The signed encrypted
+        // invitation is still required before the recipient can join.
+        const v2 = payload.signalingVersion === 2;
+        const chatId = !v2 && payload.chatId
           ? String(payload.chatId).trim()
           : "";
 
@@ -3013,6 +3017,7 @@ export class RelayRoom {
 
         this.ctx.waitUntil(
           this.sendPushWake(recipient, {
+            ...(v2 ? { signalingVersion: 2 } : {}),
             ...(group ? { group: true, sentAt: Date.now() } : {}),
             ...(event === "ended" ? { status: "ended" } : {}),
             callId,
@@ -5642,6 +5647,7 @@ export default {
         ok: true,
         service: "stellar-relay",
         relayRevision: "inbox-v2-52",
+        callWakeSignalingVersion: 2,
         runtime: {
           DIRECTORY_URL: Boolean(env.DIRECTORY_URL),
           RELAY_SHARED_SECRET: Boolean(env.RELAY_SHARED_SECRET),

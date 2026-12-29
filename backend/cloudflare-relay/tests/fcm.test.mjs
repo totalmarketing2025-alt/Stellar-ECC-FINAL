@@ -245,6 +245,66 @@ test("incoming call sends the expected high-priority FCM payload", async () => {
   );
 });
 
+test("call wake WebSocket forwards V2 as a string and preserves unversioned clients", async () => {
+  const pushes = [];
+  const room = configuredRoom(async (url, options = {}) => {
+    switch (new URL(url).hostname) {
+      case "directory.test":
+        return jsonResponse({ pushRegistrations: [{ token: "test", platform: "android" }] });
+      case "oauth2.googleapis.com":
+        return jsonResponse({ access_token: "mock-access-token" });
+      case "fcm.googleapis.com":
+        pushes.push(JSON.parse(options.body).message.data);
+        return jsonResponse({ name: "mock-message" });
+      default:
+        throw new Error("Unexpected network access");
+    }
+  });
+  const pending = [];
+  room.ctx = {
+    storage: { get: async () => undefined },
+    waitUntil: (promise) => pending.push(promise),
+  };
+  const ws = {
+    deserializeAttachment: () => ({
+      authenticated: true, authState: "authenticated", peer: "bob",
+    }),
+  };
+  const callId = "0123456789abcdef0123456789abcdef";
+  async function send(extra) {
+    const wake = {
+      callId, recipient: "alice", kind: "video", chatId: "direct_alice",
+      ...extra,
+    };
+    await room.webSocketMessage(ws, "STELLAR_CALL_WAKE_V1:" + JSON.stringify(wake));
+    await Promise.all(pending.splice(0));
+    assert.equal(pushes.length, 1);
+    const { wakeId, ...data } = pushes.shift();
+    assert.match(wakeId, /^[0-9a-f-]{36}$/i);
+    return data;
+  }
+  const direct = { wake: "1", type: "call", callId, remoteNickname: "bob", kind: "video" };
+  const ended = { wake: "1", type: "call-ended", callId };
+  assert.deepEqual(await send({ signalingVersion: 2 }), { ...direct, signalingVersion: "2" });
+  assert.deepEqual(await send({ signalingVersion: 2, event: "ended" }), {
+    ...ended, signalingVersion: "2",
+  });
+  assert.deepEqual(await send({}), { ...direct, chatId: "direct_alice" });
+  assert.deepEqual(await send({ event: "ended" }), ended);
+  for (const version of [1, "2", 3, null, [2]]) {
+    const data = await send({ signalingVersion: version });
+    assert.equal("signalingVersion" in data, false);
+  }
+  for (const version of [undefined, 2]) {
+    const { sentAt, ...group } = await send({ group: true, signalingVersion: version });
+    assert.match(sentAt, /^\d+$/);
+    assert.deepEqual(group, {
+      wake: "1", type: "group-call", roomId: callId,
+      ...(version === 2 ? { signalingVersion: "2" } : {}),
+    });
+  }
+});
+
 test("UNREGISTERED token is removed from Directory", async () => {
   const requests = [];
 
@@ -636,4 +696,15 @@ test("OAuth outage does not poison subsequent requests", async () => {
     ? jsonResponse({}, 503) : jsonResponse({access_token:"ok",expires_in:3600}));
   await assert.rejects(room.fcmBearer());
   assert.equal(await room.fcmBearer(), "ok");
+});
+
+test("health reports support for versioned call wakes without changing the inbox revision", async () => {
+  const { default: worker } = await import("../src/index.js");
+  const response = await worker.fetch(new Request("https://relay.test/health"), {});
+  const health = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(health.service, "stellar-relay");
+  assert.equal(health.ok, true);
+  assert.equal(health.relayRevision, "inbox-v2-52");
+  assert.equal(health.callWakeSignalingVersion, 2);
 });
