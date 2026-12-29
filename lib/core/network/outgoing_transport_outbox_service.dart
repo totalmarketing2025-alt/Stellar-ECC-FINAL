@@ -106,9 +106,28 @@ class OutgoingTransportOutboxService {
     final state = row['state'] as String;
 
     try {
-      final recipient = row['recipient_route'] as String?;
-      if (state == 'pending' && recipient != null &&
-          db.contactTrust.read(recipient.trim().toLowerCase(), 1)?.changed == true) {
+      final recipient = (row['recipient_route'] as String).trim().toLowerCase();
+      final transportType = row['transport_type'] as String? ?? 'message';
+      final isMessage =
+          transportType == 'message' || transportType == 'message_receipt';
+      bool underReview() => db.contactTrust.read(recipient, 1)?.changed == true;
+      bool pending() =>
+          db.transportOutboxDao.stillPending(transportId, message: isMessage);
+      bool canContinue() => !_disposed && !underReview() && pending();
+
+      if (state == 'relay_sent') {
+        // Receipt was persisted before a crash. Never upload a second time.
+        await onRelaySent(transportId);
+        if (isMessage) onUploadFinished?.call(row['message_id'] as String);
+        return;
+      }
+      if (state != 'pending') throw StateError('Unexpected outbox state');
+      if (!pending()) {
+        await db.transportOutboxDao.delete(transportId);
+        if (isMessage) onUploadFinished?.call(row['message_id'] as String);
+        return;
+      }
+      if (underReview()) {
         // Already queued envelopes also wait for an explicit comparison.
         await db.transportOutboxDao.retry(
           transportId: transportId,
@@ -119,8 +138,6 @@ class OutgoingTransportOutboxService {
         _scheduleRetryFlush(10);
         return;
       }
-      final transportType =
-          row['transport_type'] as String? ?? 'message';
 
       if (transportType == 'ack' ||
           transportType == 'control' ||
@@ -132,6 +149,7 @@ class OutgoingTransportOutboxService {
           receiptId: transportId,
           envelopeBytes: envelopeBytes,
           wakeKind: 'receipt',
+          canContinue: canContinue,
         );
 
         await db.transportOutboxDao.markRelaySent(transportId);
@@ -140,65 +158,36 @@ class OutgoingTransportOutboxService {
         return;
       }
 
-      if (transportType == 'message_receipt') {
-        if (state == 'pending') {
-          // Both direct and uploaded envelopes use durable receipt acceptance.
-          if (relayClient.supportsSendReceipt(envelopeBytes)) {
-            await relayClient.sendWithReceipt(
-              receiptId: transportId,
-              envelopeBytes: envelopeBytes,
-            );
-          } else {
-            await relayClient.sendWithReceipt(
-              receiptId: transportId,
-              envelopeBytes: envelopeBytes,
-              onUploadProgress: (received, total) =>
-                  onUploadProgress?.call(
-                row['message_id'] as String,
-                received,
-                total,
-              ),
-            );
-          }
-
-          await db.transportOutboxDao.markRelaySent(transportId);
-          debugEvent('TRANSPORT_OUTBOX_MESSAGE_ACCEPTED');
-        } else if (state != 'relay_sent') {
-          throw StateError('Unknown transport outbox state: $state');
-        }
-
-        // For relay_sent rows, recover only the post-send lifecycle.
+      // Legacy direct uploads need the same per-chunk cancellation check.
+      if (transportType == 'message_receipt' ||
+          (transportType == 'message' &&
+              envelopeBytes.length > RelayClient.directEnvelopeMaxBytes)) {
+        await relayClient.sendWithReceipt(
+          receiptId: transportId,
+          envelopeBytes: envelopeBytes,
+          canContinue: canContinue,
+          onUploadProgress: relayClient.supportsSendReceipt(envelopeBytes)
+              ? null
+              : (received, total) => onUploadProgress?.call(
+                  row['message_id'] as String, received, total),
+        );
+        await db.transportOutboxDao.markRelaySent(transportId);
+        debugEvent('TRANSPORT_OUTBOX_MESSAGE_ACCEPTED');
         await onRelaySent(transportId);
         onUploadFinished?.call(row['message_id'] as String);
         return;
       }
 
-      if (state == 'pending') {
-        await relayClient.send(envelopeBytes);
-
-        await db.transportOutboxDao.markRelaySent(transportId);
-
-        debugEvent('TRANSPORT_OUTBOX_RELAY_SENT');
-
-        await onRelaySent(transportId);
-      } else if (state == 'relay_sent') {
-        // The relay send already succeeded before a possible crash.
-        // Recover the post-send lifecycle through ChatRepository.
-        debugEvent('TRANSPORT_OUTBOX_RELAY_ALREADY_SENT');
-
-        await onRelaySent(transportId);
-      } else {
-        throw StateError(
-          'Unknown transport outbox state: $state',
-        );
-      }
+      await relayClient.send(envelopeBytes);
+      await db.transportOutboxDao.markRelaySent(transportId);
+      debugEvent('TRANSPORT_OUTBOX_RELAY_SENT');
+      await onRelaySent(transportId);
     } catch (error) {
       onUploadFinished?.call(row['message_id'] as String);
       final attempt = (row['attempt_count'] as int) + 1;
       final delaySeconds = _retryDelaySeconds(attempt);
       final nextAttemptAt =
-          DateTime.now().millisecondsSinceEpoch ~/ 1000 +
-              delaySeconds;
+          DateTime.now().millisecondsSinceEpoch ~/ 1000 + delaySeconds;
 
       await db.transportOutboxDao.retry(
         transportId: transportId,
@@ -209,7 +198,6 @@ class OutgoingTransportOutboxService {
       _scheduleRetryFlush(delaySeconds);
 
       debugEvent('TRANSPORT_OUTBOX_RETRY');
-
     }
   }
 
@@ -233,8 +221,7 @@ class OutgoingTransportOutboxService {
   void _scheduleRetryFlush(int delaySeconds) {
     if (_disposed || !relayClient.isConnected) return;
 
-    final target = DateTime.now().millisecondsSinceEpoch ~/ 1000 +
-        delaySeconds;
+    final target = DateTime.now().millisecondsSinceEpoch ~/ 1000 + delaySeconds;
     if (_retryTimer?.isActive == true &&
         _retryAtSeconds != null &&
         _retryAtSeconds! <= target) {
@@ -261,7 +248,6 @@ class OutgoingTransportOutboxService {
     _retryAtSeconds = null;
   }
 }
-
 
 class _Drain {
   bool requested = false;

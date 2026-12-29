@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/open.dart' as sqlite3_open;
@@ -176,6 +177,11 @@ class StellarDatabase {
     ''');
   }
 
+  // Exercise the actual schema on SQLite fixtures without introducing a
+  // plaintext alternative to open() for the application.
+  @visibleForTesting
+  static void migrateTestSchema(Database db) => _runMigrations(db);
+
   static void _runMigrations(Database db) {
     db.execute('''
       CREATE TABLE IF NOT EXISTS chat (
@@ -327,6 +333,7 @@ CREATE TABLE IF NOT EXISTS moderation_outbox (
     ''');
 
     ContactTrust.migrate(db);
+    TransportOutboxDao.installIdentityGuard(db);
     CallInviteCache.migrate(db);
 
     db.execute('''
@@ -1017,7 +1024,7 @@ class ChatDao {
 class MessageDao {
   MessageDao(this._db);
   final Database _db;
-  static const _neverExpiresAt = 253402300799;
+  static const neverExpiresAt = 253402300799;
 
   Future<void> insert({
     required String messageId,
@@ -1041,7 +1048,7 @@ class MessageDao {
         senderId,
         plaintext,
         now,
-        ttlSeconds <= 0 ? _neverExpiresAt : now + ttlSeconds,
+        ttlSeconds <= 0 ? neverExpiresAt : now + ttlSeconds,
         replyToId,
         'sending',
         deliveryToken,
@@ -1527,7 +1534,7 @@ class MessageDao {
       "UPDATE message SET status = 'delivered', "
       "delivered_at = COALESCE(delivered_at, ?) "
       "WHERE message_id = ? "
-      "AND status IN ('sending', 'sent', 'delivered')",
+      "AND status IN ('sending', 'sent', 'delivered', 'keyChanged')",
       [DateTime.now().millisecondsSinceEpoch ~/ 1000, messageId],
     );
   }
@@ -1627,7 +1634,7 @@ class MessageDao {
       _db.execute(
         "UPDATE message SET status = 'delivered', "
         'delivered_at = COALESCE(delivered_at, ?) '
-        "WHERE message_id = ? AND status IN ('sending', 'sent', 'delivered')",
+        "WHERE message_id = ? AND status IN ('sending', 'sent', 'delivered', 'keyChanged')",
         [now, messageId],
       );
     }
@@ -1993,10 +2000,60 @@ class ModerationOutboxDao {
 }
 
 
+class OutboxIdentityChanged implements Exception {
+  const OutboxIdentityChanged();
+}
+
 class TransportOutboxDao {
   TransportOutboxDao(this._db);
 
   final Database _db;
+
+  /// Runs inside the pin replacement transaction, even for a legacy queue,
+  /// a paused upload, or a row whose next attempt is still hours away.
+  /// Sender-key group messages have a separate delivery lifecycle.
+  static void installIdentityGuard(Database db) {
+    db.execute('''
+      CREATE TRIGGER IF NOT EXISTS retire_old_identity_transport
+      AFTER UPDATE OF key_bytes ON trusted_identity
+      WHEN OLD.key_bytes <> NEW.key_bytes
+      BEGIN
+        UPDATE message SET status='keyChanged'
+        WHERE status='sending' AND is_deleted=0 AND message_id IN (
+          SELECT q.message_id FROM transport_outbox q
+          JOIN message m ON m.message_id=q.message_id
+          JOIN chat c ON c.chat_id=m.chat_id
+          WHERE q.state='pending' AND q.transport_type IN ('message','message_receipt')
+            AND lower(trim(q.recipient_route))=lower(trim(OLD.name))
+            AND c.chat_type='direct' AND coalesce(c.peer_device_id,1)=OLD.device_id
+        );
+        DELETE FROM transport_outbox
+        WHERE state='pending' AND lower(trim(recipient_route))=lower(trim(OLD.name))
+          AND (transport_type IN ('ack','control','group_distribution')
+            OR NOT EXISTS (
+              SELECT 1 FROM message m JOIN chat c ON c.chat_id=m.chat_id
+              WHERE m.message_id=transport_outbox.message_id
+                AND (c.chat_type='group' OR coalesce(c.peer_device_id,1)<>OLD.device_id)
+            ));
+      END
+    ''');
+  }
+
+  /// A batch already returned by due() may have been retired by another
+  /// connection. Retry uses a fresh transport ID, including for large uploads.
+  bool stillPending(String id, {required bool message}) {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (message) {
+      return _db.select('''
+        SELECT 1 FROM transport_outbox q JOIN message m USING(message_id)
+        WHERE q.transport_id=? AND q.state='pending'
+          AND m.is_deleted=0 AND m.expires_at>?
+      ''', [id, now]).isNotEmpty;
+    }
+    return _db.select(
+        "SELECT 1 FROM transport_outbox WHERE transport_id=? AND state='pending'",
+        [id]).isNotEmpty;
+  }
 
   Future<void> enqueue({
     required String messageId,
@@ -2006,30 +2063,68 @@ class TransportOutboxDao {
     required String recipientRoute,
     required Uint8List envelopeBytes,
     required int createdAt,
+    ContactTrustSnapshot? encryptedFor,
+    Uint8List? retryLocalKey,
+    Uint8List? previousToken,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final id = transportId ?? messageId;
-
-    _db.execute(
-      '''
-      INSERT INTO transport_outbox (
-        transport_id, message_id, transport_type, delivery_token,
-        recipient_route, envelope_bytes, created_at, state,
-        attempt_count, next_attempt_at, last_error
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL)
-      ON CONFLICT(transport_id) DO UPDATE SET
-        message_id = excluded.message_id,
-        transport_type = excluded.transport_type,
-        delivery_token = excluded.delivery_token,
-        recipient_route = excluded.recipient_route,
-        envelope_bytes = excluded.envelope_bytes,
-        created_at = excluded.created_at
-      ''',
-      [
-        id, messageId, transportType, deliveryToken, recipientRoute,
-        envelopeBytes, createdAt, now,
-      ],
-    );
+    if (retryLocalKey != null && (encryptedFor == null || previousToken == null)) {
+      throw StateError('Missing retry identity');
+    }
+    // Compare and insert under the same writer lock. A confirmation racing
+    // encryption either retires this row or prevents it from being committed.
+    if (encryptedFor != null) _db.execute('BEGIN IMMEDIATE');
+    try {
+      if (encryptedFor != null) {
+        final current = ContactTrust(_db).read(encryptedFor.name, encryptedFor.deviceId);
+        if (current == null || encryptedFor.name != recipientRoute.trim().toLowerCase() ||
+            !listEquals(current.pinned, encryptedFor.pinned)) {
+          throw const OutboxIdentityChanged();
+        }
+        if (retryLocalKey != null) {
+          if (!current.verifiedFor(retryLocalKey)) {
+            throw const OutboxIdentityChanged();
+          }
+          _db.execute('''
+            UPDATE message SET status='sending', delivery_token=?
+            WHERE message_id=? AND status='keyChanged' AND delivery_token=?
+              AND is_deleted=0 AND expires_at>? AND attachment_view_opened_at IS NULL
+              AND chat_id IN (SELECT chat_id FROM chat WHERE chat_type='direct'
+                AND lower(trim(peer_name))=? AND peer_device_id=?)
+              AND NOT EXISTS (SELECT 1 FROM transport_outbox WHERE message_id=?)
+              AND NOT EXISTS (SELECT 1 FROM message_recipient_status
+                WHERE message_id=? AND (delivered_at IS NOT NULL OR read_at IS NOT NULL))
+          ''', [deliveryToken, messageId, previousToken, now, current.name,
+                current.deviceId, messageId, messageId]);
+          if (_db.updatedRows != 1) throw StateError('Message no longer retryable');
+        }
+      }
+      _db.execute(
+        '''
+        INSERT INTO transport_outbox (
+          transport_id, message_id, transport_type, delivery_token,
+          recipient_route, envelope_bytes, created_at, state,
+          attempt_count, next_attempt_at, last_error
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL)
+        ON CONFLICT(transport_id) DO UPDATE SET
+          message_id = excluded.message_id,
+          transport_type = excluded.transport_type,
+          delivery_token = excluded.delivery_token,
+          recipient_route = excluded.recipient_route,
+          envelope_bytes = excluded.envelope_bytes,
+          created_at = excluded.created_at
+        ''',
+        [
+          id, messageId, transportType, deliveryToken, recipientRoute,
+          envelopeBytes, createdAt, now,
+        ],
+      );
+      if (encryptedFor != null) _db.execute('COMMIT');
+    } catch (_) {
+      if (encryptedFor != null) _db.execute('ROLLBACK');
+      rethrow;
+    }
   }
 
   Future<List<Map<String, Object?>>> forMessageId(String messageId) async {

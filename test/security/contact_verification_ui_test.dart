@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -66,13 +68,16 @@ void main() {
   late _Keys keys;
   late _Directory directory;
   late Uint8List peer;
-  setUp(() {
-    final sql = sqlite3.openInMemory();
+  void prepare(Database sql) {
     addTearDown(sql.dispose);
     sql.execute('CREATE TABLE trusted_identity (name TEXT, device_id INTEGER, '
         'key_bytes BLOB, PRIMARY KEY(name,device_id))');
     ContactTrust.migrate(sql);
     trust = ContactTrust(sql);
+  }
+
+  setUp(() {
+    prepare(sqlite3.openInMemory());
     keys = _Keys();
     directory = _Directory();
     peer = generateIdentityKeyPair().getPublicKey().serialize();
@@ -149,6 +154,114 @@ void main() {
     expect(trust.allows('bob', 1, peer, sending: true), isFalse);
   });
 
+  String digits(WidgetTester tester) =>
+      tester.widget<SelectableText>(find.byType(SelectableText)).data!;
+
+  Future<void> openVerified(WidgetTester tester) async {
+    trust.pin('bob', 1, peer);
+    expect(
+        trust.confirm(
+            trust.read('bob', 1)!, keys.identity.getPublicKey().serialize()),
+        isTrue);
+    await open(tester);
+    await _waitForCode(tester);
+    expect(find.text('Verified on this device'), findsOneWidget);
+  }
+
+  testWidgets(
+      'a local change removes the old verified label and QR immediately',
+      (tester) async {
+    await openVerified(tester);
+    final previous = digits(tester);
+    final qr = tester.element(find.byType(QrImageView));
+    trust.recordDirectoryKey('carol', 1, peer);
+    await tester.pump();
+    await tester.pump();
+    expect(tester.element(find.byType(QrImageView)), same(qr));
+    final replacement = generateIdentityKeyPair().getPublicKey().serialize();
+    trust.recordDirectoryKey('bob', 1, replacement);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Verified on this device'), findsNothing);
+    expect(qr.mounted, isFalse);
+    await _waitForCode(tester);
+    expect(find.textContaining('The key changed.'), findsOneWidget);
+    expect(digits(tester), isNot(previous));
+    expect(find.text('Both numbers match'), findsOneWidget);
+    expect(trust.read('bob', 1)!.pinned, peer);
+    expect(directory.requests, 0);
+  });
+
+  testWidgets('a second connection refreshes on resume and while visible',
+      (tester) async {
+    final dir = Directory.systemTemp.createTempSync('stellar-public-keys-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = '${dir.path}/contacts.db';
+    prepare(sqlite3.open(file));
+    final second = sqlite3.open(file);
+    addTearDown(second.dispose);
+    final background = ContactTrust(second);
+    await openVerified(tester);
+    final previous = digits(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    background.recordDirectoryKey(
+        'bob', 1, generateIdentityKeyPair().getPublicKey().serialize());
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(find.text('Verified on this device'), findsNothing);
+    await _waitForCode(tester);
+    final firstChange = digits(tester);
+    expect(firstChange, isNot(previous));
+    background.recordDirectoryKey(
+        'bob', 1, generateIdentityKeyPair().getPublicKey().serialize());
+    await tester.pump(const Duration(seconds: 3));
+    await _waitForCode(tester);
+    expect(digits(tester), isNot(firstChange));
+    expect(find.textContaining('The key changed.'), findsOneWidget);
+    expect(trust.allows('bob', 1, peer, sending: true), isFalse);
+    expect(directory.requests, 0);
+  });
+
+  testWidgets(
+      'a stale confirmation dialog closes without approving the new key',
+      (tester) async {
+    trust.pin('bob', 1, peer);
+    await open(tester);
+    await _waitForCode(tester);
+    await _tap(tester, 'Both numbers match');
+    trust.recordDirectoryKey(
+        'bob', 1, generateIdentityKeyPair().getPublicKey().serialize());
+    await tester.pump();
+    await tester.pump();
+    await _waitForCode(tester);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('Verified on this device'), findsNothing);
+    expect(trust.read('bob', 1)!.pinned, peer);
+    expect(trust.read('bob', 1)!.verifiedLocal, isNull);
+    expect(directory.requests, 0);
+  });
+
+  testWidgets('switching local identity invalidates an open confirmation',
+      (tester) async {
+    trust.pin('bob', 1, peer);
+    await open(tester);
+    await _waitForCode(tester);
+    final previous = digits(tester);
+    await _tap(tester, 'Both numbers match');
+    final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ContactVerificationScreen)),
+        listen: false);
+    scope
+        .read(localNicknameProvider.notifier)
+        .restoreBackgroundIdentity('charlie');
+    await tester.pump();
+    await _waitForCode(tester);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(digits(tester), isNot(previous));
+    expect(trust.read('bob', 1)!.verifiedLocal, isNull);
+    expect(directory.requests, 0);
+  });
+
   testWidgets('no pin or failed directory check cannot show a verified code',
       (tester) async {
     await open(tester);
@@ -216,6 +329,21 @@ void main() {
     await _waitForCode(tester);
     expect(trust.read('bob', 1)!.verifiedFor(local), isTrue);
     expect(find.text('Both numbers match'), findsNothing);
+
+    // A key change while the camera is waiting invalidates the scan.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Scan contact QR');
+    expect(find.byType(MobileScanner), findsOneWidget);
+    trust.recordDirectoryKey(
+        'bob', 1, generateIdentityKeyPair().getPublicKey().serialize());
+    await tester.pump();
+    await tester.pump();
+    await _waitForCode(tester);
+    expect(find.byType(MobileScanner), findsNothing);
+    expect(find.text('Verified on this device'), findsNothing);
+    expect(find.textContaining('The key changed.'), findsOneWidget);
+    expect(trust.read('bob', 1)!.verifiedLocal, isNull);
     expect(directory.requests, 0);
   }, variant: const TargetPlatformVariant({TargetPlatform.android}));
 }

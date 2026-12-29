@@ -16,6 +16,7 @@ import '../../domain/models/call_session.dart';
 import '../../core/calls/call_signal_authenticator.dart';
 import '../../core/calls/call_signal_cipher.dart';
 import '../../core/calls/group_call_protocol.dart';
+import '../../core/calls/group_invite_handoff.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import 'app_providers.dart';
 import 'incoming_message_pulse.dart';
@@ -45,6 +46,7 @@ class RelayListener {
   bool _disposed = false;
   Timer? _refreshTimer;
   Timer? _renewal;
+  final _inviteRetries = <String, Timer>{};
   StreamSubscription<bool>? _connection;
 
   // Cover an offline launch, a restored account, and a long-running desktop.
@@ -147,8 +149,7 @@ class RelayListener {
     _connection ??= _relayClient.connectionStateChanges.listen((connected) {
       if (connected) _scheduleRenewal(const Duration(seconds: 3));
     });
-    _subscription ??=
-        _relayClient.incomingDelivery.listen((delivery) {
+    void receive(RelayDelivery delivery) {
       final bytes = delivery.bytes;
       final deliveryId = delivery.deliveryId;
       debugEvent('RELAY_RECEIVE');
@@ -179,27 +180,64 @@ class RelayListener {
             final sender = delivery.senderNickname?.trim().toLowerCase() ?? '';
             final frame = envelope.ciphertext;
             final token = envelope.deliveryToken;
+            Future<bool> canReceive() async {
+              final blocked = await ref.read(blockedUsersProvider.future);
+              if (_disposed || !_relayClient.ownsDelivery(delivery)) {
+                throw StateError('Inactive call identity');
+              }
+              return !blocked.contains(sender);
+            }
+
+            Future<void> dispatch(String signed) async {
+              if (_disposed || !_relayClient.ownsDelivery(delivery)) {
+                throw StateError('Inactive call identity');
+              }
+              final result = await _routeSignedCallSignal(
+                plaintext: signed, senderNickname: sender);
+              if (result == _CallSignalRouteResult.retry) {
+                throw StateError('Call routing unavailable');
+              }
+              if (CallSignalCipher.consumesPreKey(frame)) _scheduleRefresh();
+            }
+
+            if (sender.isNotEmpty && CallSignalCipher.backgroundInvite(frame)) {
+              final key = base64Encode(token);
+              final status = await GroupInviteHandoff.process(
+                db: database,
+                cipher: _relayClient.callCipher!,
+                envelope: envelope,
+                sender: sender,
+                recipient: ref.read(localNicknameProvider)?.trim().toLowerCase() ?? '',
+                background: false,
+                canReceive: canReceive,
+                onReady: (signed, _) => dispatch(signed),
+              );
+              if (status == GroupInviteStatus.waitingForMembers) {
+                // Release the delivery claim and call queue while chat metadata
+                // arrives. Replays use the cached signature until its deadline.
+                if (!_disposed && _inviteRetries.length < 16) {
+                  _inviteRetries.putIfAbsent(key, () => Timer(const Duration(seconds: 1), () {
+                    _inviteRetries.remove(key);
+                    if (!_disposed) receive(delivery);
+                  }));
+                }
+                return;
+              }
+              _inviteRetries.remove(key)?.cancel();
+              if (deliveryId != null) _ack(delivery);
+              return;
+            }
+
             await database.messageDao.processDeliveryOnce(token, () async {
               if (_disposed || !_relayClient.ownsDelivery(delivery)) {
                 throw StateError('Inactive call identity');
               }
               if (sender.isNotEmpty && CallSignalCipher.isEncrypted(frame) &&
-                  !(await ref.read(blockedUsersProvider.future)).contains(sender)) {
-                final signed = database.callInvites.read(token, sender, frame) ??
-                    await _relayClient.callCipher!.open(sender, frame);
-                if (_disposed || !_relayClient.ownsDelivery(delivery)) {
-                  throw StateError('Inactive call identity');
-                }
-                final result = await _routeSignedCallSignal(
-                  plaintext: signed, senderNickname: sender);
-                if (result == _CallSignalRouteResult.retry) {
-                  throw StateError('Call routing unavailable');
-                }
-                if (CallSignalCipher.consumesPreKey(frame)) _scheduleRefresh();
+                  await canReceive()) {
+                await dispatch(await _relayClient.callCipher!.open(sender, frame));
               }
               // Legacy unencrypted frames are never dispatched.
               await database.messageDao.markEnvelopeProcessed(token);
-              database.callInvites.remove(token);
             });
             if (deliveryId != null) _ack(delivery);
             return;
@@ -240,7 +278,8 @@ class RelayListener {
           debugEvent('RELAY_RECEIVE_ERROR');
         }
       });
-    });
+    }
+    _subscription ??= _relayClient.incomingDelivery.listen(receive);
   }
 
   Future<_CallSignalRouteResult> _routeSignedCallSignal({
@@ -443,6 +482,10 @@ class RelayListener {
     _disposed = true;
     _refreshTimer?.cancel();
     _renewal?.cancel();
+    for (final timer in _inviteRetries.values) {
+      timer.cancel();
+    }
+    _inviteRetries.clear();
     await _connection?.cancel();
     await _subscription?.cancel();
     _subscription = null;

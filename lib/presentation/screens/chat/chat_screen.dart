@@ -707,6 +707,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 : () => reportContent(context, ref, author: message.senderId,
                                     id: message.messageId, story: false),
                             onForward: () => _forwardMessage(message),
+                            onRetryAfterKeyChange: blocked ? null : () async {
+                              try {
+                                await ref.read(chatRepositoryProvider)
+                                    .retryAfterKeyChange(widget.chatId, message.messageId);
+                              } catch (_) {
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(stellarText(context,
+                                      'Not sent. Check contact verification and message expiry.'))),
+                                );
+                              }
+                            },
                             isOutgoing: message.senderId == localNickname,
                             onReply: () =>
                                 setState(() => _replyingTo = message),

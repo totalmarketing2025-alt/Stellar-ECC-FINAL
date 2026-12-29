@@ -27,6 +27,12 @@ class ContactTrust {
   ContactTrust(this._db);
   final Database _db;
 
+  /// Local connection only. Re-read the selected contact after the write.
+  Stream<void> get changes => _db.updates
+      .where((e) =>
+          e.tableName == 'trusted_identity' || e.tableName == 'contact_trust')
+      .map((_) {});
+
   static void migrate(Database db) {
     db.execute('''CREATE TABLE IF NOT EXISTS contact_trust (
       name TEXT NOT NULL, device_id INTEGER NOT NULL,
@@ -47,6 +53,14 @@ class ContactTrust {
     final row = rows.single;
     return ContactTrustSnapshot(name, deviceId, row['key_bytes'] as Uint8List,
         row['candidate'] as Uint8List?, row['verified'] as Uint8List?);
+  }
+
+  ContactTrustSnapshot forSending(String name, int deviceId) {
+    final state = read(name.trim().toLowerCase(), deviceId);
+    if (state == null || state.changed) {
+      throw StateError('A current contact key is required');
+    }
+    return state;
   }
 
   /// A mismatch never replaces a pin. While unresolved, even an old

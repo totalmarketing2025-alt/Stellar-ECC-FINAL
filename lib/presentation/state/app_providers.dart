@@ -242,6 +242,7 @@ final Provider<CallCoordinator> callCoordinatorProvider = Provider<CallCoordinat
 
         final alreadyPersisted =
             transports.isNotEmpty ||
+            status == 'keyChanged' ||
             status == 'sent' ||
             status == 'delivered' ||
             status == 'read';

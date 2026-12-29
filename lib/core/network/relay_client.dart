@@ -976,6 +976,7 @@ class RelayClient {
     Uint8List envelopeBytes, {
     String? receiptId,
     void Function(int receivedBytes, int totalBytes)? onProgress,
+    bool Function()? canContinue,
   }) async {
     if (envelopeBytes.isEmpty ||
         envelopeBytes.length > _uploadMaxBytes) {
@@ -1075,7 +1076,7 @@ class RelayClient {
 
         pending.add((
           index: index,
-          ack: _sendUploadChunkWithRetry(channel, uploadId, index, frame),
+          ack: _sendUploadChunkWithRetry(channel, uploadId, index, frame, canContinue),
         ));
       }
 
@@ -1115,6 +1116,7 @@ class RelayClient {
       throw StateError('Relay disconnected before upload completion');
     }
 
+    if (canContinue?.call() == false) throw StateError('Upload retired');
     final doneFuture = _waitForUploadAck(uploadId, 'done');
     channel.sink.add(
       '$_uploadDonePrefix${jsonEncode({
@@ -1140,8 +1142,10 @@ class RelayClient {
     String uploadId,
     int index,
     Uint8List frame,
+    bool Function()? canContinue,
   ) async {
     for (var attempt = 0; attempt < 3; attempt++) {
+      if (canContinue?.call() == false) throw StateError('Upload retired');
       final ackFuture = _waitForUploadAck(
         uploadId,
         'chunk',
@@ -1189,7 +1193,9 @@ class RelayClient {
     required Uint8List envelopeBytes,
     void Function(int receivedBytes, int totalBytes)? onUploadProgress,
     String wakeKind = 'message',
+    bool Function()? canContinue,
   }) async {
+    if (canContinue?.call() == false) throw StateError('Send retired');
     final id = receiptId.trim();
     if (id.isEmpty) {
       throw ArgumentError.value(receiptId, 'receiptId', 'Must not be empty');
@@ -1212,6 +1218,7 @@ class RelayClient {
         envelopeBytes,
         receiptId: id,
         onProgress: onUploadProgress,
+        canContinue: canContinue,
       );
       return;
     }

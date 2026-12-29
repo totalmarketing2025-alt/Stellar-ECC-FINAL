@@ -6,12 +6,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:stellar_ecc/core/network/delivery_scheduler.dart';
 import 'package:stellar_ecc/core/network/envelope.dart';
 import 'package:stellar_ecc/core/storage/database.dart';
+import 'package:stellar_ecc/core/storage/contact_trust.dart';
 import 'package:stellar_ecc/core/network/relay_client.dart';
 import 'package:stellar_ecc/core/network/outgoing_transport_outbox_service.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 class _Db extends Fake implements StellarDatabase {
-  _Db(this.transportOutboxDao);
+  _Db(this.transportOutboxDao, this.contactTrust);
+  @override
+  final ContactTrust contactTrust;
   @override
   final TransportOutboxDao transportOutboxDao;
 }
@@ -31,6 +34,7 @@ class _Relay extends Fake implements RelayClient {
     required Uint8List envelopeBytes,
     void Function(int, int)? onUploadProgress,
     String wakeKind = 'message',
+    bool Function()? canContinue,
   }) async {
     if (receiptId == 'photo') {
       started.complete();
@@ -44,18 +48,18 @@ void main() {
   test('a text enqueued during an upload completes before the photo', () async {
     final db = sqlite3.openInMemory();
     addTearDown(db.dispose);
-    db.execute('CREATE TABLE transport_outbox (transport_id TEXT PRIMARY KEY, '
-        'message_id TEXT, transport_type TEXT, envelope_bytes BLOB, '
-        'next_attempt_at INTEGER, state TEXT, created_at INTEGER, last_error TEXT)');
+    StellarDatabase.migrateTestSchema(db);
+    db.execute("INSERT INTO chat(chat_id,chat_type,display_name,created_at,peer_name,peer_device_id) VALUES('test','direct','Bob',1,'bob',1)");
     void enqueue(String id, int size) {
-      db.execute("INSERT INTO transport_outbox VALUES(?,?,'message_receipt',"
-          "?,0,'pending',0,NULL)", [id, id, Uint8List(size)]);
+      db.execute("INSERT INTO message(message_id,chat_id,sender_id,sent_at,expires_at,status) VALUES(?,'test','alice',0,253402300799,'sending')",[id]);
+      db.execute("INSERT INTO transport_outbox (transport_id,message_id,transport_type,delivery_token,recipient_route,envelope_bytes,next_attempt_at,state,created_at) VALUES(?,?,'message_receipt',?,'bob',?,0,'pending',0)",
+          [id, id, Uint8List(16), Uint8List(size)]);
     }
     final dao = TransportOutboxDao(db);
     final relay = _Relay();
     final textSent = Completer<void>();
     final service = OutgoingTransportOutboxService(
-      db: _Db(dao),
+      db: _Db(dao, ContactTrust(db)),
       relayClient: relay,
       onRelaySent: (id) async {
         await dao.delete(id);

@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:stellar_ecc/core/calls/call_signal_authenticator.dart';
 import 'package:stellar_ecc/core/calls/call_signal_cipher.dart';
 import 'package:stellar_ecc/core/calls/call_compatibility.dart';
+import 'package:stellar_ecc/core/calls/group_invite_handoff.dart';
+import 'package:stellar_ecc/core/calls/group_call_protocol.dart';
 import 'package:stellar_ecc/core/crypto/call_capability.dart';
 import 'package:stellar_ecc/core/crypto/contact_code.dart';
 import 'package:stellar_ecc/core/crypto/session_manager.dart';
@@ -19,6 +23,10 @@ import 'package:stellar_ecc/core/security/platform_key_store.dart';
 import 'package:stellar_ecc/core/storage/call_invite_cache.dart';
 import 'package:stellar_ecc/core/storage/contact_trust.dart';
 import 'package:stellar_ecc/core/storage/database.dart';
+import 'package:stellar_ecc/core/storage/providers.dart';
+import 'package:stellar_ecc/data/repositories/chat_repository.dart';
+import 'package:stellar_ecc/presentation/state/app_providers.dart';
+import 'package:stellar_ecc/presentation/state/relay_listener.dart';
 
 class _Keys extends Fake implements PlatformKeyStore {
   final _keys = <String, Uint8List>{};
@@ -44,6 +52,9 @@ class _Db extends Fake implements StellarDatabase {
         'CREATE TABLE signed_pre_key(id INTEGER PRIMARY KEY,record BLOB)');
     db.execute(
         'CREATE TABLE processed_envelope(delivery_token BLOB PRIMARY KEY,processed_at INTEGER)');
+    db.execute('CREATE TABLE chat(chat_id TEXT PRIMARY KEY,chat_type TEXT)');
+    db.execute(
+        'CREATE TABLE group_member(group_id TEXT,nickname TEXT,role TEXT,joined_at INTEGER)');
     MessageDao.createDeliveryClaims(db);
     ContactTrust.migrate(db);
     CallInviteCache.migrate(db);
@@ -62,6 +73,8 @@ class _Db extends Fake implements StellarDatabase {
   late final CallInviteCache callInvites = CallInviteCache(db);
   @override
   late final MessageDao messageDao = MessageDao(db);
+  @override
+  late final ChatDao chatDao = ChatDao(db);
 }
 
 class _User {
@@ -90,17 +103,17 @@ class _User {
         'nickname': name,
         'bundle': await manager.buildLocalDirectoryBundle(nickname: name)
       });
-  Uint8List signed(String type, String to) {
+  Uint8List signed(String type, String to, {int? sentAt}) {
     final payload = <String, dynamic>{
       'type': type,
       'recipient': to,
-      'sentAt': DateTime.now().millisecondsSinceEpoch,
+      'sentAt': sentAt ?? DateTime.now().millisecondsSinceEpoch,
       'callId': '0123456789abcdef0123456789abcdef',
       'kind': 'voice',
       'chatId': 'hidden-chat',
       if (type == 'group-invite') ...{
         'roomId': '0123456789abcdef0123456789abcdef',
-        'membersDigest': 'a' * 64
+        'membersDigest': GroupCallProtocol.membershipDigest(['alice', 'bob'])
       } else
         'sdp': 'private-session-description'
     };
@@ -123,9 +136,24 @@ class _Capture extends RelayClient {
       {required String receiptId,
       required Uint8List envelopeBytes,
       void Function(int, int)? onUploadProgress,
+      bool Function()? canContinue,
       String wakeKind = 'message'}) async {
     expect(wakeKind, 'receipt');
     sent.add(envelopeBytes);
+  }
+}
+
+class _NoChat extends Fake implements ChatRepository {}
+
+class _DeliveryRelay extends _Capture {
+  _DeliveryRelay(super.user, super.cipher);
+  final deliveries = StreamController<RelayDelivery>();
+  final acknowledged = Completer<int>();
+  @override
+  Stream<RelayDelivery> get incomingDelivery => deliveries.stream;
+  @override
+  Future<void> acknowledgeDelivery(int deliveryId) async {
+    acknowledged.complete(deliveryId);
   }
 }
 
@@ -482,7 +510,8 @@ void main() {
       final frame = await ab.seal('bob', a.signed('group-invite', 'bob'));
       await db.messageDao.processDeliveryOnce(token, () async {
         final signed = await ba.open('alice', frame);
-        db.callInvites.store(token, 'alice', frame, signed);
+        db.callInvites.store(token, 'alice', frame, signed,
+            sentAt: DateTime.now().millisecondsSinceEpoch);
       }, deferForForeground: true);
       expect(await db.messageDao.isProcessedEnvelope(token), isFalse);
       expect(db.callInvites.read(token, 'other', frame), isNull);
@@ -496,11 +525,185 @@ void main() {
       expect(db.callInvites.read(token, 'alice', frame), isNull);
       await db.messageDao
           .processDeliveryOnce(token, () async => fail('double processing'));
-      db.callInvites.store(token, 'alice', frame, 'old');
+      db.callInvites.store(token, 'alice', frame, 'old',
+          sentAt: DateTime.now().millisecondsSinceEpoch);
       db.db.execute('UPDATE call_invite_cache SET expires=0');
       expect(db.callInvites.read(token, 'alice', frame), isNull);
       db.callInvites.sweep();
       expect(db.db.select('SELECT * FROM call_invite_cache'), isEmpty);
+    });
+
+    group('group invitation handoff', () {
+      late Envelope envelope;
+      late List<String> received;
+      late bool blocked;
+      Future<void> roster() async {
+        b.storage.db.execute("INSERT INTO chat VALUES('hidden-chat','group')");
+        await b.storage.chatDao.addGroupMember('hidden-chat', 'bob');
+        await b.storage.chatDao.addGroupMember('hidden-chat', 'alice');
+      }
+
+      Future<GroupInviteStatus> process(
+              {required bool background, bool failDispatch = false}) =>
+          GroupInviteHandoff.process(
+            db: b.storage,
+            cipher: ba,
+            envelope: envelope,
+            sender: 'alice',
+            recipient: 'bob',
+            background: background,
+            canReceive: () async => !blocked,
+            onReady: (signed, room) async {
+              if (failDispatch) throw StateError('Transient routing error');
+              expect(signed, contains('group-invite'));
+              expect(room, '0123456789abcdef0123456789abcdef');
+              received.add(background ? 'native' : 'foreground');
+            },
+          );
+      Future<bool> ackEligible() =>
+          b.storage.messageDao.isProcessedEnvelope(envelope.deliveryToken);
+      Future<void> prepare(Uint8List signed) async {
+        envelope = Envelope(
+            deliveryToken: Uint8List(16),
+            recipientRoute: 'bob',
+            ciphertext: await ab.seal('bob', signed),
+            relayTtlSeconds: 120);
+      }
+
+      setUp(() async {
+        received = [];
+        blocked = false;
+        await prepare(a.signed('group-invite', 'bob'));
+      });
+
+      test(
+          'missing and stale rosters defer without losing the consumed message; one dispatch',
+          () async {
+        expect(await process(background: true),
+            GroupInviteStatus.waitingForMembers);
+        expect(await ackEligible(), isFalse);
+        expect(b.storage.callInvites.contains(envelope.deliveryToken), isTrue);
+        await roster();
+        await b.storage.chatDao.addGroupMember('hidden-chat', 'eve');
+        expect(await process(background: false),
+            GroupInviteStatus.waitingForMembers);
+        expect(received, isEmpty);
+        expect(await ackEligible(), isFalse);
+        await b.storage.chatDao.removeGroupMember('hidden-chat', 'eve');
+        expect(await process(background: true),
+            GroupInviteStatus.awaitingForeground);
+        expect(await ackEligible(), isFalse);
+        expect(await process(background: false), GroupInviteStatus.processed);
+        expect(await ackEligible(), isTrue);
+        expect(b.storage.callInvites.contains(envelope.deliveryToken), isFalse);
+        await process(background: false);
+        expect(received, ['native', 'foreground']);
+        final next = await ab.seal('bob', a.signed('offer', 'bob'));
+        expect(await ba.open('alice', next), contains('offer'));
+      });
+      test(
+          'listener retries after roster update and only acknowledges after dispatch',
+          () async {
+        expect(await process(background: true),
+            GroupInviteStatus.waitingForMembers);
+        final relay = _DeliveryRelay(b, ba);
+        final container = ProviderContainer(overrides: [
+          databaseProvider.overrideWithValue(b.storage),
+          localNicknameProvider.overrideWith((ref) =>
+              LocalNicknameController(_Keys(), relay)
+                ..restoreBackgroundIdentity('bob')),
+          blockedUsersProvider.overrideWith((ref) async => <String>{}),
+          chatRepositoryProvider.overrideWithValue(_NoChat()),
+          relayClientProvider.overrideWithValue(relay),
+        ]);
+        addTearDown(() async {
+          container.dispose();
+          await relay.deliveries.close();
+          await relay.dispose();
+        });
+        final signals = container.read(callSignalRouterProvider).incoming;
+        final routed = signals.first.timeout(const Duration(seconds: 6));
+        container.read(relayListenerProvider);
+        relay.deliveries.add(RelayDelivery(
+            bytes: envelope.encode(), deliveryId: 19, senderNickname: 'alice'));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(relay.acknowledged.isCompleted, isFalse);
+        expect(await ackEligible(), isFalse);
+        await roster();
+        final signal = await routed;
+        expect(signal.type, 'group-invite');
+        expect(signal.payload['signature'], isNotEmpty);
+        expect(
+            await relay.acknowledged.future.timeout(const Duration(seconds: 2)),
+            19);
+        expect(await ackEligible(), isTrue);
+        expect(b.storage.callInvites.contains(envelope.deliveryToken), isFalse);
+      });
+      for (final swept in [false, true]) {
+        test(
+            'expired handoff is terminal with no reopen or ring (swept=$swept)',
+            () async {
+          expect(await process(background: true),
+              GroupInviteStatus.waitingForMembers);
+          b.storage.db.execute('UPDATE call_invite_cache SET expires=0');
+          if (swept) b.storage.callInvites.sweep();
+          await roster();
+          expect(await process(background: false), GroupInviteStatus.processed);
+          expect(await ackEligible(), isTrue);
+          expect(received, isEmpty);
+          expect(
+              b.storage.db.select('SELECT * FROM call_invite_cache'), isEmpty);
+        });
+      }
+      test('foreground routing error keeps signed copy until successful retry',
+          () async {
+        await roster();
+        await expectLater(
+            process(background: false, failDispatch: true), throwsStateError);
+        expect(await ackEligible(), isFalse);
+        expect(await process(background: false), GroupInviteStatus.processed);
+        expect(received, ['foreground']);
+      });
+      for (final deny in [
+        'blocked',
+        'changed key',
+        'wrong recipient',
+        'expired',
+        'bad signature'
+      ]) {
+        test('reject $deny without presenting or retaining an invitation',
+            () async {
+          if (deny == 'wrong recipient') {
+            await prepare(a.signed('group-invite', 'eve'));
+          }
+          if (deny == 'expired') {
+            await prepare(a.signed('group-invite', 'bob',
+                sentAt: DateTime.now().millisecondsSinceEpoch - 46000));
+          }
+          if (deny == 'bad signature') {
+            final signed = a.signed('group-invite', 'bob');
+            await prepare(utf8.encode(utf8
+                .decode(signed)
+                .replaceFirst('"kind":"voice"', '"kind":"video"')));
+          }
+          if (deny == 'blocked' || deny == 'changed key') {
+            expect(await process(background: true),
+                GroupInviteStatus.waitingForMembers);
+            blocked = deny == 'blocked';
+            if (!blocked) {
+              b.storage.contactTrust.allows('alice', 1,
+                  generateIdentityKeyPair().getPublicKey().serialize(),
+                  sending: false);
+            }
+          }
+          await roster();
+          expect(await process(background: false), GroupInviteStatus.processed);
+          expect(received, isEmpty);
+          expect(await ackEligible(), isTrue);
+          expect(
+              b.storage.db.select('SELECT * FROM call_invite_cache'), isEmpty);
+        });
+      }
     });
   });
 }
