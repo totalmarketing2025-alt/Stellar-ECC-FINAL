@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../../../core/calls/call_compatibility.dart';
+import 'call_setup_notice.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:go_router/go_router.dart';
@@ -96,11 +98,14 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
     }
     try {
       await coordinator.startOutgoing(
+        stillRequested: () => mounted && !_ending,
         chatId: widget.chatId,
         video: widget.video,
       );
+    } on CallSetupIssue catch (issue) {
+      if (mounted && !_ending) _showError(callSetupMessage(context, issue));
     } catch (_) {
-      _showError(stellarFriendlyError(context));
+      if (mounted && !_ending) _showError(stellarFriendlyError(context));
     }
   }
 

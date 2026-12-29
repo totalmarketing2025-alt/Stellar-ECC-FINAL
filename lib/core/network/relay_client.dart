@@ -1280,6 +1280,7 @@ class RelayClient {
   }
 
   // Push only wakes the native UI. The verified invitation supplies chatId.
+  // The version describes signaling, independent of the V1 wake framing.
   static Map<String, dynamic> callWakePayload({
     required String recipient,
     required String callId,
@@ -1287,6 +1288,7 @@ class RelayClient {
     bool group = false,
     String event = 'incoming',
   }) => <String, dynamic>{
+      'signalingVersion': 2,
       if (group) 'group': true,
       'event': event,
       'recipient': recipient,

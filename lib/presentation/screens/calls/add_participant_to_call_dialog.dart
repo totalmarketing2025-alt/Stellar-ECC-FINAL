@@ -1,6 +1,8 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import '../../../core/calls/call_compatibility.dart';
+import 'call_setup_notice.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -106,20 +108,34 @@ Future<void> addParticipantToActiveCall({
 
   final groupChatId = _newGroupChatId();
   try {
+    bool active() => context.mounted &&
+        ref.read(callCoordinatorProvider).activeSession?.callId == session.callId &&
+        ref.read(callCoordinatorProvider).activeSession?.state == CallState.connected;
+    // A failed upgrade must not send group metadata or interrupt the call.
+    await ref.read(callCompatibilityProvider).requireAll([remote, nickname]);
+    if (!context.mounted || !active()) return;
     await ref.read(chatRepositoryProvider).createGroupChat(
       chatId: groupChatId,
       displayName: '$remote + $nickname',
       memberNicknames: [remote, nickname],
     );
     if (!context.mounted) return;
+    if (!active()) return;
     await ref.read(groupCallCoordinatorProvider).startOutgoing(
+      stillRequested: active,
       chatId: groupChatId,
       video: choice.video,
     );
     if (!context.mounted) return;
+    if (ref.read(groupCallCoordinatorProvider).activeRoom?.chatId != groupChatId) return;
     GoRouter.of(context).go(
       '/group/call/${Uri.encodeComponent(groupChatId)}'
       '${choice.video ? '?video=1' : ''}',
+    );
+  } on CallSetupIssue catch (issue) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(callSetupMessage(context, issue))),
     );
   } catch (_) {
     if (!context.mounted) return;

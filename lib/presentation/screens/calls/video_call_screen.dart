@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../../../core/calls/call_compatibility.dart';
+import 'call_setup_notice.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -43,6 +45,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
   Offset _pipOffset = const Offset(16, 60);
   CallSession? _session;
   bool _closingCallScreen = false;
+  CallSetupIssue? _setupIssue;
   late final ProviderContainer _container;
   bool _renderersReady = false;
   Timer? _elapsedTimer;
@@ -100,6 +103,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
         return;
       }
       setState(() {
+        _setupIssue = null;
         _session = session;
       });
       _syncProximity();
@@ -140,12 +144,17 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
 
     try {
       await coordinator.startOutgoing(
+        stillRequested: () => mounted && !_closingCallScreen,
         remoteNickname: remoteNickname,
         chatId: widget.chatId,
         video: true,
       );
 
       if (mounted) setState(() {});
+    } on CallSetupIssue catch (issue) {
+      if (mounted && !_closingCallScreen && _session == null) {
+        setState(() => _setupIssue = issue);
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -337,6 +346,10 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final setupIssue = _setupIssue;
+    if (setupIssue != null) {
+      return CallSetupNotice(issue: setupIssue, onClose: _closeCallScreen);
+    }
     final l10n = AppLocalizations.of(context);
     return PopScope(
       canPop: !_canMinimize,

@@ -1,6 +1,21 @@
 # Stellar 0.2.0+57 security pilot
 
-Use isolated test accounts on this branch. Existing public builds use a different call format. Use the pilot on **both ends** and on **every member** of a group call. There is no automatic fallback to unencrypted signaling. An old client may display a wake notification without completing a call. Plan a coordinated migration and explicit version messaging before release. Keep existing installs and backups intact.
+Use isolated test accounts. Keep production installs and existing backups intact.
+
+## Encrypted call compatibility
+
+Only clients that understand encrypted V2 signaling can exchange calls. The installed 0.1.16 client cannot process V2. To keep calling, update and open Stellar at each endpoint, including all members of a group call. A contact with a legacy app can still use ordinary chat. No caller sends a V1 offer as a fallback, and an incoming V1 frame cannot start a session.
+
+The existing directory bundle carries a Signal identity signature covering the normalized account, device, registration, identity, V2 support and UTC day. The statement expires after 30 UTC days, with one day of forward clock tolerance. Registration, startup and prekey updates publish the statement. The foreground app retries missed publication after reconnect and renews during long sessions. A dormant client may need to reopen the app. A recent statement is evidence of compatibility, not proof of live reachability. It does not grant verified status. Directory lookups and the coarse issue day are visible to the directory service.
+
+Before ringback, microphone or camera capture, call history or invitations, the initiating client checks each peer's signed statement and identity pin, even when a chat session already exists. Missing support prompts an update. A malformed, expired or unavailable result stops the attempt with retry guidance. A key change requires manual re-verification. Adding a participant checks compatibility before creating the new group. A changed roster aborts setup.
+
+### Rollout order
+
+1. Validate and deploy the backward-compatible Relay Worker first. It forwards an optional V2 wake marker for Android. Older clients still receive the prior wake shape for legacy traffic. The marker only controls native presentation. Flutter requires the encrypted, signed offer before a call can be answered.
+2. Verify a real Android background call after that change. An old relay omits the marker, preventing the new direct-call push from ringing on a sleeping device. On Windows and in the foreground the encrypted offer remains authoritative.
+3. Distribute signed updates together for Android and Windows. Test new-to-new, old-to-new, new-to-old and mixed groups. Old callers cannot be given a new explanatory screen without updating their installed code and may experience a timeout. A prior debug build labeled +57 without compatibility checks should also be replaced.
+4. For rollback keep the compatible relay deployed. Stop distribution of the affected client and issue a corrective update. Never enable plaintext fallback.
 
 ## Contact verification
 

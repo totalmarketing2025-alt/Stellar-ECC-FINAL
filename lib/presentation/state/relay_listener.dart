@@ -44,6 +44,26 @@ class RelayListener {
   final _acking = <int>{};
   bool _disposed = false;
   Timer? _refreshTimer;
+  Timer? _renewal;
+  StreamSubscription<bool>? _connection;
+
+  // Cover an offline launch, a restored account, and a long-running desktop.
+  // Use the normal bundle PUT, never auto-register an expired identity.
+  void _scheduleRenewal(Duration delay) {
+    if (_disposed) return;
+    _renewal?.cancel();
+    _renewal = Timer(delay, () {
+      if (_disposed) return;
+      final nickname = ref.read(localNicknameProvider);
+      if (nickname == null || nickname.isEmpty) return;
+      if (ref.read(sessionManagerProvider).needsBundleRefresh(nickname)) {
+        if (_relayClient.isConnected) _scheduleRefresh();
+        _scheduleRenewal(const Duration(minutes: 5));
+      } else {
+        _scheduleRenewal(const Duration(days: 1));
+      }
+    });
+  }
   bool _refreshing = false;
   bool _refreshNeeded = false;
 
@@ -79,9 +99,10 @@ class RelayListener {
       final directory = ref.read(directoryClientProvider);
       await manager.ensureMinimumPreKeys();
       if (_disposed) return;
-      final bundle = await manager.buildLocalDirectoryBundle();
+      final bundle = await manager.buildLocalDirectoryBundle(nickname: nickname);
       if (_disposed || ref.read(localNicknameProvider) != nickname) return;
       await directory.updateBundle(nickname: nickname, preKeyBundle: bundle);
+      if (!_disposed) manager.markBundlePublished(nickname);
     } catch (_) {
       debugEvent('DIRECTORY_BUNDLE_REFRESH_ERROR');
     } finally {
@@ -122,6 +143,10 @@ class RelayListener {
   }
 
   void start() {
+    _scheduleRenewal(const Duration(seconds: 12));
+    _connection ??= _relayClient.connectionStateChanges.listen((connected) {
+      if (connected) _scheduleRenewal(const Duration(seconds: 3));
+    });
     _subscription ??=
         _relayClient.incomingDelivery.listen((delivery) {
       final bytes = delivery.bytes;
@@ -417,6 +442,8 @@ class RelayListener {
   Future<void> dispose() async {
     _disposed = true;
     _refreshTimer?.cancel();
+    _renewal?.cancel();
+    await _connection?.cancel();
     await _subscription?.cancel();
     _subscription = null;
   }

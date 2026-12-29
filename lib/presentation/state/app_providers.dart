@@ -26,6 +26,7 @@ import '../../core/calls/call_platform_bridge.dart';
 import '../../core/calls/minimized_call.dart';
 import '../../core/calls/call_service.dart';
 import '../../core/calls/call_signal_cipher.dart';
+import '../../core/calls/call_compatibility.dart';
 import '../../core/calls/group_call_coordinator.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../domain/models/chat.dart';
@@ -174,8 +175,16 @@ final callServiceProvider = Provider<CallService>((ref) {
   return service;
 });
 
+final callCompatibilityProvider = Provider<CallCompatibility>((ref) =>
+    CallCompatibility(
+      lookup: ref.watch(directoryClientProvider).lookupBundle,
+      trust: ref.watch(databaseProvider).contactTrust,
+      blocked: () => ref.read(blockedUsersProvider.future),
+    ));
+
 final Provider<CallCoordinator> callCoordinatorProvider = Provider<CallCoordinator>((ref) {
   final coordinator = CallCoordinator(
+    checkCallPeers: ref.watch(callCompatibilityProvider).requireAll,
     isBlocked: (peer) async =>
         (await ref.read(blockedUsersProvider.future)).contains(peerKey(peer)),
     signalRouter: ref.watch(callSignalRouterProvider),
@@ -271,6 +280,7 @@ final Provider<GroupCallCoordinator> groupCallCoordinatorProvider = Provider<Gro
     throw StateError('A local nickname is required for group calls');
   }
   final coordinator = GroupCallCoordinator(
+    checkCallPeers: ref.watch(callCompatibilityProvider).requireAll,
     db: ref.watch(databaseProvider),
     relay: ref.watch(relayClientProvider),
     directory: ref.watch(directoryClientProvider),

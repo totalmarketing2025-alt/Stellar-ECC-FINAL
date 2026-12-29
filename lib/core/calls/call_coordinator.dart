@@ -6,6 +6,7 @@ import '../../domain/models/call_session.dart';
 import '../../domain/models/call_event.dart';
 import '../windows/windows_call_timing.dart';
 import 'call_media_state.dart';
+import 'call_compatibility.dart';
 import 'pending_incoming_call_gate.dart';
 import 'pending_call_platform_actions.dart';
 import 'call_platform_bridge.dart';
@@ -14,7 +15,10 @@ import 'call_signal_router.dart';
 import '../security/debug_event.dart';
 
 class CallCoordinator {
+  final CheckCallPeers checkCallPeers;
+
   CallCoordinator({
+    required this.checkCallPeers,
     required CallSignalRouter signalRouter,
     required CallService callService,
     required CallPlatformBridge platformBridge,
@@ -417,6 +421,7 @@ class CallCoordinator {
   }
 
   Future<void> startOutgoing({
+    bool Function()? stillRequested,
     required String remoteNickname,
     required String chatId,
     required bool video,
@@ -426,11 +431,17 @@ class CallCoordinator {
     }
 
     if (isBlocked != null && await isBlocked!(remoteNickname)) {
-      throw StateError('Unblock this user before calling');
+      throw CallSetupIssue.blocked;
+    }
+    await checkCallPeers([remoteNickname]);
+    if (_disposed || stillRequested?.call() == false) return;
+    if (_activeSession != null || isGroupCallActive?.call() == true) {
+      throw StateError('Call changed while checking compatibility');
     }
     if (!await _platformBridge.requestCallPermissions(video: video)) {
       throw StateError('Microphone and camera permission are required for this call');
     }
+    if (stillRequested?.call() == false) return;
     // Special access is opt-in from Settings. Outgoing calls do not need it.
     if (_disposed || _activeSession != null || isGroupCallActive?.call() == true) {
       throw StateError('Call superseded while requesting permissions');

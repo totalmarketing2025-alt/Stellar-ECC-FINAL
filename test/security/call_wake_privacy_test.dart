@@ -7,7 +7,7 @@ import 'package:stellar_ecc/domain/models/call_session.dart';
 void main() {
   const callId = '0123456789abcdef0123456789abcdef';
 
-  test('direct and group wakes carry only the routing and ringing fields', () {
+  test('direct and group wakes identify V2 without sending the chat ID', () {
     for (final group in [true, false]) {
       for (final event in group ? ['incoming'] : ['incoming', 'ended']) {
         final payload = RelayClient.callWakePayload(
@@ -18,6 +18,7 @@ void main() {
           event: event,
         );
         expect(payload, {
+          'signalingVersion': 2,
           'recipient': 'bob',
           'callId': callId,
           'kind': 'video',

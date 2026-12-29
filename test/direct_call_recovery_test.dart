@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:stellar_ecc/core/calls/call_coordinator.dart';
+import 'package:stellar_ecc/core/calls/call_compatibility.dart';
 import 'package:stellar_ecc/core/calls/call_platform_bridge.dart';
 import 'package:stellar_ecc/core/calls/call_service.dart';
 import 'package:stellar_ecc/core/calls/call_signal_router.dart';
@@ -10,16 +11,23 @@ import 'package:stellar_ecc/domain/models/call_session.dart';
 
 class _Bridge extends Fake implements CallPlatformBridge {
   final accepted = Completer<bool>();
+  int permissions = 0;
+  int rings = 0;
+  @override
+  Future<int?> presentVerifiedCall({
+    required String callId, required String remoteNickname,
+    required String kind, required String chatId, required int sentAt,
+  }) async => null;
   @override
   Future<bool> setCallActive(String callId) => accepted.future;
   @override
   Future<bool> isExternalCallActive() async => false;
   @override
-  Future<bool> requestCallPermissions({required bool video}) async => true;
+  Future<bool> requestCallPermissions({required bool video}) async { permissions++; return true; }
   @override
   Future<void> requestFullScreenCallAccess() async {}
   @override
-  Future<void> startOutgoingRingback(String callId) async {}
+  Future<void> startOutgoingRingback(String callId) async { rings++; }
   @override
   Future<void> stopCallRingtone(String callId) async {}
 }
@@ -91,9 +99,10 @@ void main() {
   late CallSignalRouter router;
   late _Bridge bridge;
   late _Service service;
+  late CheckCallPeers checkPeers;
 
   Future<void> deliver(CallSession session, String type) async {
-    router.dispatch(session: session, type: type, payload: {'type': type});
+    router.dispatch(session: session, type: type, payload: {'type': type, 'sentAt': DateTime.now().millisecondsSinceEpoch});
     await Future<void>.delayed(Duration.zero);
   }
 
@@ -101,7 +110,9 @@ void main() {
     router = CallSignalRouter();
     bridge = _Bridge();
     service = _Service();
+    checkPeers = (peers) async {};
     calls = CallCoordinator(
+      checkCallPeers: (peers) => checkPeers(peers),
       signalRouter: router,
       callService: service,
       platformBridge: bridge,
@@ -189,6 +200,36 @@ void main() {
     await answer;
     expect(service.starts, 0);
     expect(calls.activeSession, isNull);
+  });
+
+  for (final video in [false, true]) {
+    test('unsupported peer never starts media, history or ringing (video=$video)', () async {
+      checkPeers = (peers) async {
+        expect(peers, ['caller']);
+        throw CallSetupIssue.update;
+      };
+      await expectLater(calls.startOutgoing(remoteNickname: 'caller',
+          chatId: 'direct_caller', video: video), throwsA(CallSetupIssue.update));
+      expect(calls.activeSession, isNull);
+      expect(bridge.permissions, 0);
+      expect(bridge.rings, 0);
+      expect(service.starts, 0);
+    });
+  }
+
+  test('dismissal while checking a contact cannot start a late call', () async {
+    final wait = Completer<void>();
+    checkPeers = (_) => wait.future;
+    var requested = true;
+    final start = calls.startOutgoing(remoteNickname: 'caller',
+        chatId: 'direct_caller', video: true, stillRequested: () => requested);
+    requested = false;
+    wait.complete();
+    await start;
+    expect(bridge.permissions, 0);
+    expect(bridge.rings, 0);
+    expect(calls.activeSession, isNull);
+    expect(service.starts, 0);
   });
 
   test('duplicate answer, stale screen and remote retry preserve call', () async {

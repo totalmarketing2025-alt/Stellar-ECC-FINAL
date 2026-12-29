@@ -59,6 +59,12 @@ jobs:
         shell: pwsh
         run: ./windows/tests/background_smoke.ps1 -Exe 'build/windows/x64/runner/Release/stellar_ecc.exe'
 
+      - name: Validate Windows security and private call setup
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./windows/tests/private_call_smoke.ps1
+
       - name: Download and verify Microsoft C++ runtime
         shell: pwsh
         run: |

@@ -27,6 +27,18 @@ class SessionManager {
   final StellarSignedPreKeyStore signedPreKeyStore;
   final StellarSessionStore sessionStore;
 
+  // Process-local hint only. A new launch must advertise its own capabilities.
+  String? _publishedFor;
+  DateTime? _publishedAt;
+  void markBundlePublished(String nickname) {
+    _publishedFor = nickname;
+    _publishedAt = DateTime.now();
+  }
+
+  bool needsBundleRefresh(String nickname) =>
+      _publishedFor != nickname || _publishedAt == null ||
+      DateTime.now().difference(_publishedAt!).abs() >= const Duration(days: 7);
+
   // Signal Double Ratchet state is mutable. Every operation touching the
   // same remote Signal address must be serialized so concurrent encrypt/
   // decrypt operations cannot race on the persisted session state.
@@ -114,10 +126,11 @@ class SessionManager {
   /// published to the Directory server.
   ///
   /// Private identity/prekey material never leaves the local stores.
-  Future<Map<String, dynamic>> buildLocalDirectoryBundle() async {
+  Future<Map<String, dynamic>> buildLocalDirectoryBundle({required String nickname}) async {
     const serializer = SignalBundleSerializer();
 
     return serializer.buildBundle(
+      nickname: nickname,
       identityStore: identityStore,
       preKeyStore: preKeyStore,
       signedPreKeyStore: signedPreKeyStore,

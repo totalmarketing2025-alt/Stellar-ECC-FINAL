@@ -6,6 +6,8 @@ import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:stellar_ecc/core/calls/call_signal_authenticator.dart';
 import 'package:stellar_ecc/core/calls/call_signal_cipher.dart';
+import 'package:stellar_ecc/core/calls/call_compatibility.dart';
+import 'package:stellar_ecc/core/crypto/call_capability.dart';
 import 'package:stellar_ecc/core/crypto/contact_code.dart';
 import 'package:stellar_ecc/core/crypto/session_manager.dart';
 import 'package:stellar_ecc/core/crypto/signal_stores.dart';
@@ -86,7 +88,7 @@ class _User {
   Future<DirectoryUserBundle> bundle(String _) async =>
       DirectoryUserBundle.fromJson({
         'nickname': name,
-        'bundle': await manager.buildLocalDirectoryBundle()
+        'bundle': await manager.buildLocalDirectoryBundle(nickname: name)
       });
   Uint8List signed(String type, String to) {
     final payload = <String, dynamic>{
@@ -202,6 +204,168 @@ void main() {
       ab = CallSignalCipher(a.manager, b.bundle);
       ba = CallSignalCipher(b.manager, a.bundle);
     });
+    CallCompatibility check(Future<DirectoryUserBundle> Function(String) lookup,
+            {Set<String> denied = const {}}) =>
+        CallCompatibility(
+            lookup: lookup,
+            trust: a.storage.contactTrust,
+            blocked: () async => denied,
+            timeout: const Duration(seconds: 2));
+
+    test(
+        'V2 support on both endpoints allows encrypted setup without conferring verified status',
+        () async {
+      final gate = check(b.bundle);
+      await gate.requireAll(['Bob', '@bob']);
+      expect(a.storage.contactTrust.read('bob', 1)!.verifiedFor(a.public),
+          isFalse);
+      await CallCompatibility(
+          lookup: a.bundle,
+          trust: b.storage.contactTrust,
+          blocked: () async => {}).requireAll(['alice']);
+      final offer = a.signed('offer', 'bob');
+      expect(await ba.open('alice', await ab.seal('bob', offer)),
+          utf8.decode(offer));
+      final answer = b.signed('answer', 'alice');
+      expect(await ab.open('bob', await ba.seal('alice', answer)),
+          utf8.decode(answer));
+      await expectLater(ba.open('alice', offer), throwsFormatException);
+    });
+
+    test(
+        'verified peer changing to a legacy bundle blocks calls even with an open chat session',
+        () async {
+      final offer = a.signed('offer', 'bob');
+      await ba.open('alice', await ab.seal('bob', offer));
+      final trust = a.storage.contactTrust;
+      expect(trust.confirm(trust.read('bob', 1)!, a.public), isTrue);
+      final legacy = await b.manager.buildLocalDirectoryBundle(nickname: 'bob');
+      legacy.remove('callCapability');
+      final parsed =
+          DirectoryUserBundle.fromJson({'nickname': 'bob', 'bundle': legacy});
+      final gate = check((_) async => parsed);
+      await expectLater(
+          gate.requireAll(['bob']), throwsA(CallSetupIssue.update));
+      expect(trust.read('bob', 1)!.verifiedFor(a.public), isTrue);
+      final chat = await a.manager.encryptForSend(
+          const SignalProtocolAddress('bob', 1), utf8.encode('hello'));
+      expect(
+          utf8.decode(await b.manager
+              .decryptReceived(const SignalProtocolAddress('alice', 1), chat)),
+          'hello');
+      await check(b.bundle).requireAll(['bob']);
+    });
+
+    test(
+        'signed capability is scoped to nickname, registration, device and identity, and expires',
+        () async {
+      final now = DateTime.utc(2026, 12, 29);
+      final record = CallCapability.issue(
+          nickname: 'Bob',
+          deviceId: 1,
+          registrationId: 42,
+          identity: b.pair,
+          now: now);
+      bool supports(
+              {String name = 'bob',
+              int id = 1,
+              int registration = 42,
+              IdentityKey? key,
+              int days = 0,
+              Object? data}) =>
+          CallCapability.supportsEncryptedCalls(data ?? record,
+              nickname: name,
+              deviceId: id,
+              registrationId: registration,
+              identity: key ?? b.pair.getPublicKey(),
+              now: now.add(Duration(days: days)));
+      expect(supports(), isTrue);
+      expect(supports(name: 'alice'), isFalse);
+      expect(supports(id: 2), isFalse);
+      expect(supports(registration: 41), isFalse);
+      expect(supports(key: a.pair.getPublicKey()), isFalse);
+      expect(supports(days: 29), isTrue);
+      expect(supports(days: 30), isFalse);
+      expect(supports(days: -2), isFalse);
+      expect(supports(data: {...record, 'version': 1}), isFalse);
+      expect(supports(data: {...record, 'signature': 'bad'}), isFalse);
+      expect(supports(data: {...record, 'day': (record['day'] as int) + 1}),
+          isFalse);
+    });
+
+    test(
+        'invalid capability, wrong lookup or directory failure never becomes permission to call',
+        () async {
+      final raw = await b.manager.buildLocalDirectoryBundle(nickname: 'bob');
+      raw['callCapability'] = {'version': 2};
+      final bad =
+          DirectoryUserBundle.fromJson({'nickname': 'bob', 'bundle': raw});
+      for (final gate in [
+        check((_) async => bad),
+        check(a.bundle),
+        check((_) async => throw StateError('offline'))
+      ]) {
+        await expectLater(
+            gate.requireAll(['bob']), throwsA(CallSetupIssue.retry));
+      }
+      expect(a.storage.contactTrust.read('bob', 1), isNull);
+      expect(await a.manager.hasSession(const SignalProtocolAddress('bob', 1)),
+          isFalse);
+    });
+
+    test(
+        'group check covers all peers, stops for one legacy member and does not query blocked users',
+        () async {
+      final carol = _User('carol');
+      final dana = _User('dana');
+      await Future.wait([carol.setup(), dana.setup()]);
+      final legacy =
+          await carol.manager.buildLocalDirectoryBundle(nickname: 'carol');
+      legacy.remove('callCapability');
+      final calls = <String>[];
+      final peers = {'bob': b, 'carol': carol, 'dana': dana};
+      var useLegacy = true;
+      Future<DirectoryUserBundle> lookup(String name) async {
+        calls.add(name);
+        if (name == 'carol' && useLegacy) {
+          return DirectoryUserBundle.fromJson(
+              {'nickname': 'carol', 'bundle': legacy});
+        }
+        return peers[name]!.bundle(name);
+      }
+
+      await expectLater(check(lookup, denied: {'bob'}).requireAll(peers.keys),
+          throwsA(CallSetupIssue.blocked));
+      expect(calls, isEmpty);
+      await expectLater(
+          check(lookup).requireAll(peers.keys), throwsA(CallSetupIssue.update));
+      expect(calls, unorderedEquals(peers.keys));
+      useLegacy = false;
+      await check(lookup).requireAll(peers.keys);
+      expect(calls, hasLength(6));
+    });
+
+    test(
+        'identity change suspends new calls, original session is preserved until re-verification',
+        () async {
+      await check(b.bundle).requireAll(['bob']);
+      final trust = a.storage.contactTrust;
+      expect(trust.confirm(trust.read('bob', 1)!, a.public), isTrue);
+      final other = _User('bob');
+      await other.setup();
+      await expectLater(check(other.bundle).requireAll(['bob']),
+          throwsA(CallSetupIssue.verify));
+      final changed = trust.read('bob', 1)!;
+      expect(changed.pinned, b.public);
+      expect(changed.candidate, other.public);
+      expect(changed.verifiedFor(a.public), isFalse);
+      await expectLater(
+          check(b.bundle).requireAll(['bob']), throwsA(CallSetupIssue.verify));
+      expect(await a.manager.confirmContact(changed, a.public, () => true),
+          isTrue);
+      await check(other.bundle).requireAll(['bob']);
+    });
+
     test(
         'relay sees encrypted offer, answer and group signaling, and chat still works afterwards',
         () async {

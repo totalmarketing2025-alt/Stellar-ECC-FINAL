@@ -105,7 +105,7 @@ Future<void> _synchronizeSignalBundleInBackground(
 
     if (await _hasPendingNativeWipe()) return;
 
-    final bundle = await sessionManager.buildLocalDirectoryBundle();
+    final bundle = await sessionManager.buildLocalDirectoryBundle(nickname: nickname);
     if (await _hasPendingNativeWipe()) return;
 
     try {
@@ -120,6 +120,7 @@ Future<void> _synchronizeSignalBundleInBackground(
       return;
     }
 
+    sessionManager.markBundlePublished(nickname);
     debugEvent('DIRECTORY_SYNC_COMPLETE');
   } catch (_) {
     debugEvent('DIRECTORY_SYNC_FAILED');

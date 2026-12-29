@@ -46,6 +46,9 @@ class StellarFirebaseMessagingService : FirebaseMessagingService() {
     }
 
     private fun routeCall(data: Map<String, String>, sentAt: Long) {
+        // Foreground sync still runs for unsupported wakes. Never ring or
+        // cancel from these hints when an older caller uses plaintext V1.
+        if (!StellarDirectCallWakePolicy.supports(data)) return
         if (data["type"] == "call-ended") {
             val callId = data["callId"].orEmpty()
             if (!Regex("[0-9a-fA-F]{32}").matches(callId)) {

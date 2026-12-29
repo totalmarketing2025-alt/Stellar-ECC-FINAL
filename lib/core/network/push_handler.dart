@@ -185,7 +185,7 @@ class PushHandler {
       );
     }
 
-    final bundle = await sessionManager.buildLocalDirectoryBundle();
+    final bundle = await sessionManager.buildLocalDirectoryBundle(nickname: nickname);
 
     final registrationId = bundle['registrationId'];
     final deviceId = bundle['deviceId'];

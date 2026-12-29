@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../../../core/calls/call_compatibility.dart';
+import 'call_setup_notice.dart';
 import '../security/contact_verification_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -43,6 +45,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
   bool _frontCamera = true;
   CallSession? _session;
   bool _closingCallScreen = false;
+  CallSetupIssue? _setupIssue;
   late final ProviderContainer _container;
   bool _renderersReady = false;
   StreamSubscription<CallSession?>? _sessionSubscription;
@@ -100,6 +103,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
       }
 
       setState(() {
+        _setupIssue = null;
         _session = session;
       });
       _syncProximity();
@@ -145,10 +149,15 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
 
     try {
       await coordinator.startOutgoing(
+        stillRequested: () => mounted && !_closingCallScreen,
         remoteNickname: remoteNickname,
         chatId: widget.chatId,
         video: false,
       );
+    } on CallSetupIssue catch (issue) {
+      if (mounted && !_closingCallScreen && _session == null) {
+        setState(() => _setupIssue = issue);
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -277,6 +286,10 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final setupIssue = _setupIssue;
+    if (setupIssue != null) {
+      return CallSetupNotice(issue: setupIssue, onClose: _closeCallScreen);
+    }
     final l10n = AppLocalizations.of(context);
     final session = _session;
     final identity = session?.remoteNickname?.isNotEmpty == true

@@ -79,12 +79,13 @@ class _ChooseNicknameScreenState
       final sessionManager = ref.read(sessionManagerProvider);
 
       final bundle =
-          await sessionManager.buildLocalDirectoryBundle();
+          await sessionManager.buildLocalDirectoryBundle(nickname: nickname);
 
       await directory.register(
         nickname: nickname,
         preKeyBundle: bundle,
       );
+      sessionManager.markBundlePublished(nickname);
 
       await ref
           .read(localNicknameProvider.notifier)

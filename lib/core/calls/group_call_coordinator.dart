@@ -14,6 +14,7 @@ import '../network/relay_client.dart';
 import '../storage/database.dart';
 import '../windows/windows_call_timing.dart';
 import 'call_media_state.dart';
+import 'call_compatibility.dart';
 import 'call_privacy.dart';
 import 'call_signal_authenticator.dart';
 import 'call_signal_router.dart';
@@ -24,7 +25,10 @@ import '../security/debug_event.dart';
 /// This first release handles in-app invitations; native background group
 /// ringing is deliberately separate from the existing 1:1 call service.
 class GroupCallCoordinator {
+  final CheckCallPeers checkCallPeers;
+
   GroupCallCoordinator({
+    required this.checkCallPeers,
     required this.db,
     required this.relay,
     required this.directory,
@@ -331,11 +335,21 @@ class GroupCallCoordinator {
   }
 
   Future<void> startOutgoing({
+    bool Function()? stillRequested,
     required String chatId,
     required bool video,
   }) async {
     if (_room != null) {
       throw StateError('Another call is already active');
+    }
+    final expectedGeneration = _generation;
+    final initial = await _membersFor(chatId);
+    final initialPeer = activeDirectPeer();
+    await checkCallPeers(initial.where((member) => member != _local));
+    if (_disposed || stillRequested?.call() == false) return;
+    if (_generation != expectedGeneration || _room != null ||
+        activeDirectPeer() != initialPeer) {
+      throw StateError('Call changed while checking compatibility');
     }
     if (!await requestCallPermissions(video: video)) {
       throw StateError('Microphone and camera permission are required for this call');
@@ -347,6 +361,12 @@ class GroupCallCoordinator {
       throw StateError('The active call cannot be upgraded');
     }
     final members = await _membersFor(chatId);
+    if (_disposed || stillRequested?.call() == false) return;
+    if (_generation != expectedGeneration || activeDirectPeer() != initialPeer ||
+        GroupCallProtocol.membershipDigest(members) !=
+            GroupCallProtocol.membershipDigest(initial)) {
+      throw CallSetupIssue.retry;
+    }
     if (_room != null) {
       throw StateError('Another call started while opening group');
     }
