@@ -1,3 +1,41 @@
+// Keep the advertised version and both stages of the wake path in sync.
+const CALL_WAKE_SIGNALING_VERSION = 2;
+
+function wakeConfiguration(env) {
+  const present = value => typeof value === "string" && value.trim().length > 0;
+  return {
+    DIRECTORY_URL: present(env.DIRECTORY_URL),
+    RELAY_SHARED_SECRET: present(env.RELAY_SHARED_SECRET),
+    FCM_PROJECT_ID: present(env.FCM_PROJECT_ID),
+    FCM_CLIENT_EMAIL: present(env.FCM_CLIENT_EMAIL) &&
+      !env.FCM_CLIENT_EMAIL.trim().startsWith("dev-placeholder@"),
+    FCM_PRIVATE_KEY: present(env.FCM_PRIVATE_KEY) &&
+      env.FCM_PRIVATE_KEY.trim() !== "DEV_PLACEHOLDER",
+  };
+}
+
+function relayHealth(url, env) {
+  const runtime = wakeConfiguration(env);
+  const metadata = env.CF_VERSION_METADATA;
+  // Echo only a bounded random challenge. This distinguishes a new response
+  // from an earlier success without exposing any client or configuration data.
+  const probe = url.searchParams.get("probe");
+  return Response.json({
+    ok: true,
+    service: "stellar-relay",
+    relayRevision: "inbox-v2-52",
+    callWakeSignalingVersion: CALL_WAKE_SIGNALING_VERSION,
+    workerVersion: metadata?.id ?? null,
+    buildTag: /^git-[a-f0-9]{12}$/.test(metadata?.tag) ? metadata.tag : null,
+    ...(typeof probe === "string" && /^[a-f0-9]{32}$/.test(probe) ? { probe } : {}),
+    runtime,
+  }, { headers: {
+    "Cache-Control": "no-store, no-cache, max-age=0, must-revalidate",
+    "CDN-Cache-Control": "no-store",
+    "Cloudflare-CDN-Cache-Control": "no-store",
+  } });
+}
+
 function readU16(bytes, offset) {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     .getUint16(offset, false);
@@ -177,6 +215,7 @@ function getFcmRetryDelayMs(response, attempt) {
   return Math.min(1000 * (2 ** attempt), 10000);
 }
 
+// Never log request or provider data. Keep diagnostics to fixed event codes.
 async function classifyFcmResponse(response) {
   let body = null;
 
@@ -187,27 +226,6 @@ async function classifyFcmResponse(response) {
   }
 
   const error = body?.error;
-  const details = Array.isArray(error?.details)
-    ? error.details.map((detail) => ({
-        type: detail?.["@type"],
-        errorCode: detail?.errorCode,
-        fieldViolations: Array.isArray(detail?.fieldViolations)
-          ? detail.fieldViolations.map((item) => ({
-              field: item?.field,
-              description: item?.description,
-            }))
-          : undefined,
-      }))
-    : [];
-
-  console.error("FCM_RESPONSE", JSON.stringify({
-    status: response.status,
-    statusText: response.statusText,
-    errorStatus: error?.status,
-    errorMessage: error?.message,
-    details,
-  }));
-
   const responseDetails = Array.isArray(error?.details)
     ? error.details
     : [];
@@ -314,23 +332,9 @@ async function sendFcmMessage({
           }),
         },
       );
-    } catch (error) {
-      console.error("FCM_FETCH_ERROR", JSON.stringify({
-        platform,
-        kind: eventKind,
-        wakeId: data?.wakeId || null,
-        attempt: attempt + 1,
-        error: String(error),
-      }));
-
+    } catch (_) {
       if (attempt === 2) {
-        console.error("FCM_SEND_FAILURE", JSON.stringify({
-          platform,
-          kind: eventKind,
-          wakeId: data?.wakeId || null,
-          reason: "network_error",
-          attempts: attempt + 1,
-        }));
+        console.error("FCM_FETCH_ERROR");
         return "other";
       }
 
@@ -341,13 +345,6 @@ async function sendFcmMessage({
     }
 
     if (response.ok) {
-      console.log("FCM_SEND_SUCCESS", JSON.stringify({
-        status: response.status,
-        platform,
-        kind: eventKind,
-        wakeId: data?.wakeId || null,
-        attempt: attempt + 1,
-      }));
       return "sent";
     }
 
@@ -361,36 +358,14 @@ async function sendFcmMessage({
     const responseKind = await classifyFcmResponse(response);
 
     if (responseKind === "invalid-token") {
-      console.error("FCM_SEND_FAILURE", JSON.stringify({
-        status: response.status,
-        platform,
-        kind: eventKind,
-        wakeId: data?.wakeId || null,
-        reason: "invalid_token",
-        attempt: attempt + 1,
-      }));
+      console.error("FCM_SEND_INVALID_TOKEN");
       return "invalid-token";
     }
 
     if (responseKind !== "transient" || attempt === 2) {
-      console.error("FCM_SEND_FAILURE", JSON.stringify({
-        status: response.status,
-        platform,
-        kind: eventKind,
-        wakeId: data?.wakeId || null,
-        reason: responseKind,
-        attempt: attempt + 1,
-      }));
+      console.error("FCM_SEND_FAILURE");
       return "other";
     }
-
-    console.warn("FCM_RETRY", JSON.stringify({
-      status: response.status,
-      platform,
-      kind: eventKind,
-      wakeId: data?.wakeId || null,
-      nextAttempt: attempt + 2,
-    }));
 
     await new Promise((resolve) =>
       setTimeout(resolve, getFcmRetryDelayMs(response, attempt)),
@@ -457,20 +432,8 @@ async function createFcmAccessToken(clientEmail, privateKey) {
   );
 
   if (!tokenResponse.ok) {
-    let oauthError = null;
-
-    try {
-      oauthError = await tokenResponse.json();
-    } catch (_) {
-      oauthError = null;
-    }
-
-    console.error("FCM_OAUTH_ERROR", JSON.stringify({
-      status: tokenResponse.status,
-      statusText: tokenResponse.statusText,
-      body: oauthError,
-    }));
-
+    await tokenResponse.body?.cancel().catch(() => {});
+    console.error("FCM_OAUTH_ERROR");
     throw new Error(`FCM OAuth token request failed (${tokenResponse.status})`);
   }
 
@@ -912,7 +875,6 @@ export class RelayRoom {
     }
     await this.checkLegacyStatus(recipient);
     if (this.closing) throw new Error("Account closing");
-    const started = Date.now();
     const result = receipt
       ? await this.queueEnvelopeWithReceipt(recipient, sender, bytes, receipt)
       : {deliveryId: await this.queueEnvelope(recipient, sender, bytes), duplicate: false};
@@ -949,8 +911,6 @@ export class RelayRoom {
         await this.sendPushWake(recipient, null, {wakeId, wakeKind: upload ? "receipt" : wakeKind});
       })().catch(() => console.error("INBOX_WAKE_FAILED")));
     }
-    console.log("INBOX_ACCEPT", JSON.stringify({online, signal, upload,
-      duplicate: result.duplicate, ms: Date.now() - started}));
     return {online, duplicate: result.duplicate};
   }
 
@@ -1445,8 +1405,7 @@ export class RelayRoom {
       ws.send(RELAY_SEND_OK_PREFIX + receiptId);
       return;
     }
-    const started = Date.now();
-    const result = await this.queueEnvelopeWithReceipt(
+    await this.queueEnvelopeWithReceipt(
       recipient,
       sender,
       bytes,
@@ -1456,7 +1415,6 @@ export class RelayRoom {
     // The envelope and idempotency record are durable before this ACK.
     ws.send(`${RELAY_SEND_OK_PREFIX}${receiptId}`);
 
-    const accepted = Date.now();
     // Online delivery still uses the existing queue/chunk/recipient-ACK
     // protocol. The queued row is NOT deleted by this sender receipt.
     let deliveredOnline = false;
@@ -1493,20 +1451,6 @@ export class RelayRoom {
         }),
       );
     }
-
-    console.log(
-      "RELAY_SEND_RECEIPT_ACCEPTED",
-      JSON.stringify({
-        sender,
-        recipient,
-        receiptId,
-        acceptMs: accepted - started,
-        routeMs: Date.now() - accepted,
-        deliveryId: result.deliveryId,
-        duplicate: result.duplicate,
-        deliveredOnline,
-      }),
-    );
   }
 
   sendUploadError(ws, uploadId, code) {
@@ -2101,14 +2045,7 @@ export class RelayRoom {
             );
 
           if (!valid) {
-            console.error(
-              "RELAY_QUEUE_CHUNK_INCOMPLETE",
-              JSON.stringify({
-                deliveryId: row.id,
-                expectedCount,
-                actualCount: chunks.length,
-              }),
-            );
+            console.error("RELAY_QUEUE_CHUNK_INCOMPLETE");
             continue;
           }
         }
@@ -2140,14 +2077,8 @@ export class RelayRoom {
           ws.send(new Uint8Array(row.envelope));
         }
         last = Number(row.id);
-      } catch (error) {
-        console.error(
-          "RELAY_QUEUE_FLUSH_FAILED",
-          JSON.stringify({
-            deliveryId: row.id,
-            error: String(error?.message || error),
-          }),
-        );
+      } catch (_) {
+        console.error("RELAY_QUEUE_FLUSH_FAILED");
         this.flushWindows.delete(ws);
         return false;
       }
@@ -2178,33 +2109,11 @@ export class RelayRoom {
     callMeta = null,
     { wakeKind = "message", wakeId: stableWakeId = null } = {},
   ) {
-    const started = Date.now();
     const directoryUrl = this.env.DIRECTORY_URL;
     const sharedSecret = this.env.RELAY_SHARED_SECRET;
     const projectId = this.env.FCM_PROJECT_ID;
-    const clientEmail = this.env.FCM_CLIENT_EMAIL;
-    const privateKey = this.env.FCM_PRIVATE_KEY;
-
-    if (
-      !directoryUrl ||
-      !sharedSecret ||
-      !projectId ||
-      !clientEmail ||
-      !privateKey ||
-      privateKey === "DEV_PLACEHOLDER" ||
-      clientEmail.startsWith("dev-placeholder@")
-    ) {
-      console.error("FCM_CONFIG_MISSING", JSON.stringify({
-        directoryUrl: Boolean(directoryUrl),
-        sharedSecret: Boolean(sharedSecret),
-        projectId: Boolean(projectId),
-        clientEmail: Boolean(clientEmail),
-        privateKey: Boolean(privateKey),
-        privateKeyIsPlaceholder: privateKey === "DEV_PLACEHOLDER",
-        clientEmailIsPlaceholder:
-          typeof clientEmail === "string" &&
-          clientEmail.startsWith("dev-placeholder@"),
-      }));
+    if (!Object.values(wakeConfiguration(this.env)).every(Boolean)) {
+      console.error("FCM_CONFIG_MISSING");
       return;
     }
 
@@ -2219,19 +2128,14 @@ export class RelayRoom {
           },
         },
       );
-    } catch (error) {
-      console.error("FCM_DIRECTORY_ERROR", JSON.stringify({
-        reason: "network_error",
-        error: String(error),
-      }));
+    } catch (_) {
+      console.error("FCM_DIRECTORY_FETCH_FAILED");
       return;
     }
 
     if (!response.ok) {
-      console.error("FCM_DIRECTORY_ERROR", JSON.stringify({
-        status: response.status,
-        statusText: response.statusText,
-      }));
+      await response.body?.cancel().catch(() => {});
+      console.error("FCM_DIRECTORY_ERROR");
       return;
     }
 
@@ -2239,21 +2143,10 @@ export class RelayRoom {
 
     try {
       body = await response.json();
-    } catch (error) {
-      console.error("FCM_DIRECTORY_ERROR", JSON.stringify({
-        reason: "invalid_json",
-        error: String(error),
-      }));
+    } catch (_) {
+      console.error("FCM_DIRECTORY_INVALID_RESPONSE");
       return;
     }
-
-    console.log("FCM_DIRECTORY_REGISTRATIONS", JSON.stringify({
-      count: Array.isArray(body.pushRegistrations)
-        ? body.pushRegistrations.length
-        : body.push
-          ? 1
-          : 0,
-    }));
 
     const registrations = Array.isArray(body.pushRegistrations)
       ? body.pushRegistrations
@@ -2275,8 +2168,6 @@ export class RelayRoom {
       return;
     }
 
-    console.log("FCM_VALID_REGISTRATIONS", validRegistrations.length);
-
     // A stable ciphertext digest is shared across device registrations
     // for this envelope. Other sync wakes receive an opaque random ID.
     const wakeId =
@@ -2285,17 +2176,15 @@ export class RelayRoom {
         ? stableWakeId
         : crypto.randomUUID();
 
-    const directoryDone = Date.now();
     let accessToken;
 
     try {
       accessToken = await this.fcmBearer();
-    } catch (error) {
-      console.error("FCM_ACCESS_TOKEN_ERROR", String(error));
+    } catch (_) {
+      console.error("FCM_ACCESS_TOKEN_ERROR");
       return;
     }
 
-    const authDone = Date.now();
     const sends = validRegistrations.map(async (registration) => {
       const result = await sendFcmMessage({
         projectId,
@@ -2305,7 +2194,8 @@ export class RelayRoom {
         data: {
           wake: "1",
           wakeId,
-          ...(callMeta?.signalingVersion === 2 ? { signalingVersion: "2" } : {}),
+          ...(callMeta?.signalingVersion === CALL_WAKE_SIGNALING_VERSION
+            ? { signalingVersion: String(CALL_WAKE_SIGNALING_VERSION) } : {}),
           ...(callMeta?.group === true
             ? { type: "group-call", roomId: callMeta.callId, sentAt: String(callMeta.sentAt) }
             : callMeta?.status === "ended"
@@ -2346,30 +2236,9 @@ export class RelayRoom {
           registration.token,
         );
       }
-
-      return {
-        result,
-        platform: registration.platform,
-      };
     });
 
-    const results = await Promise.all(sends);
-    const sent = results.filter((item) => item.result === "sent").length;
-    const invalidTokens = results.filter(
-      (item) => item.result === "invalid-token",
-    ).length;
-    const failed = results.filter((item) => item.result === "other").length;
-
-    console.log("FCM_SEND_SUMMARY", JSON.stringify({
-      kind: callMeta ? "call" : wakeKind,
-      directoryMs: directoryDone - started,
-      oauthMs: authDone - directoryDone,
-      pushMs: Date.now() - authDone,
-      total: results.length,
-      sent,
-      failed,
-      invalidTokens,
-    }));
+    await Promise.all(sends);
   }
 
   async fetch(request) {
@@ -2582,20 +2451,7 @@ export class RelayRoom {
         typeof response.signature !== "string" ||
         !response.signature
       ) {
-        console.warn("RELAY_AUTH_INVALID_RESPONSE_FIELDS", JSON.stringify({
-          challengeMatches: response.challenge === attachment.challenge,
-          deviceIdValid:
-            Number.isInteger(authDeviceId) &&
-            authDeviceId >= 1 &&
-            authDeviceId <= 0x7fffffff,
-          registrationIdValid:
-            Number.isInteger(authRegistrationId) &&
-            authRegistrationId >= 1 &&
-            authRegistrationId <= 0x7fffffff,
-          signaturePresent:
-            typeof response.signature === "string" &&
-            response.signature.length > 0,
-        }));
+        console.warn("RELAY_AUTH_INVALID_RESPONSE_FIELDS");
         try {
           ws.close(1008, "Invalid relay authentication");
         } catch (_) {}
@@ -2645,13 +2501,8 @@ export class RelayRoom {
         );
 
         if (!verificationResponse.ok) {
-          const errorBody = await verificationResponse.text();
-
-          console.error("RELAY_AUTH_DIRECTORY_REJECTED", JSON.stringify({
-            status: verificationResponse.status,
-            statusText: verificationResponse.statusText,
-            body: errorBody.slice(0, 500),
-          }));
+          await verificationResponse.body?.cancel().catch(() => {});
+          console.error("RELAY_AUTH_DIRECTORY_REJECTED");
 
           try {
             ws.close(1008, "Relay authentication failed");
@@ -2817,10 +2668,7 @@ export class RelayRoom {
       try {
         await this.handleSendWithReceipt(ws, receiptId, message, { wakeKind });
       } catch (error) {
-        console.error(
-          "RELAY_SEND_RECEIPT_FAILED",
-          String(error?.message || error),
-        );
+        console.error("RELAY_SEND_RECEIPT_FAILED");
 
         try {
           if (String(error?.message || error) === "RELAY_RECEIPT_ID_CONFLICT") {
@@ -2979,7 +2827,7 @@ export class RelayRoom {
         const event = String(payload.event || "incoming").trim().toLowerCase();
         // This marker only selects the native wake UI. The signed encrypted
         // invitation is still required before the recipient can join.
-        const v2 = payload.signalingVersion === 2;
+        const v2 = payload.signalingVersion === CALL_WAKE_SIGNALING_VERSION;
         const chatId = !v2 && payload.chatId
           ? String(payload.chatId).trim()
           : "";
@@ -3017,7 +2865,7 @@ export class RelayRoom {
 
         this.ctx.waitUntil(
           this.sendPushWake(recipient, {
-            ...(v2 ? { signalingVersion: 2 } : {}),
+            ...(v2 ? { signalingVersion: CALL_WAKE_SIGNALING_VERSION } : {}),
             ...(group ? { group: true, sentAt: Date.now() } : {}),
             ...(event === "ended" ? { status: "ended" } : {}),
             callId,
@@ -5636,25 +5484,14 @@ export default {
     const room = env.MODERATION.get(env.MODERATION.idFromName("global"));
     const response = await room.fetch("https://moderation.internal/daily-quote", { method: "POST" });
     if (!response.ok) throw new Error("Daily quote failed: " + response.status);
-    console.log("Daily quote:", (await response.json()).result);
+    await response.body?.cancel().catch(() => {});
   },
 
   async fetch(request, env) {
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
-      return Response.json({
-        ok: true,
-        service: "stellar-relay",
-        relayRevision: "inbox-v2-52",
-        callWakeSignalingVersion: 2,
-        runtime: {
-          DIRECTORY_URL: Boolean(env.DIRECTORY_URL),
-          RELAY_SHARED_SECRET: Boolean(env.RELAY_SHARED_SECRET),
-          FCM_CLIENT_EMAIL: Boolean(env.FCM_CLIENT_EMAIL),
-          FCM_PRIVATE_KEY: Boolean(env.FCM_PRIVATE_KEY),
-        },
-      });
+      return relayHealth(url, env);
     }
 
     if (url.pathname === "/v1/internal/account-delete") {
