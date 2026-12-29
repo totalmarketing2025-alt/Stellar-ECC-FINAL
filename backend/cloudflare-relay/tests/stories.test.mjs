@@ -20,6 +20,7 @@ function loadModerationRoom() {
 }
 
 function createHarness() {
+  const presence = new Set(["alice","bob"]);
   const stories = new Map();
   const audiences = new Map();
   const reactions = new Map();
@@ -81,6 +82,10 @@ function createHarness() {
       }
       if (sqlText.startsWith("DELETE FROM stellar_stories WHERE owner = ?")) {
         for (const [id, row] of stories) if (row.owner === params[0]) stories.delete(id);
+        return { one: () => null, toArray: () => [] };
+      }
+      if (sqlText.startsWith("DELETE FROM moderator_presence WHERE nickname = ?")) {
+        presence.delete(params[0]);
         return { one: () => null, toArray: () => [] };
       }
       if (sqlText.startsWith("DELETE FROM moderation_messages WHERE sender = ? OR recipient = ?")) {
@@ -225,7 +230,7 @@ function createHarness() {
       delete: async (key) => objects.delete(key),
     },
   });
-  return { room, stories, audiences, reactions, objects, moderationMessages, moderationReports };
+  return { room, stories, audiences, reactions, objects, moderationMessages, moderationReports, presence };
 }
 
 function request(path, { method = "GET", token, body, headers = {} } = {}) {
@@ -420,7 +425,7 @@ test("expired Stories and their media, audience keys and reactions are removed",
 });
 
 test("account deletion removes owned moderation data and media but retains reports naming the account", async () => {
-  const { room, stories, audiences, reactions, objects, moderationMessages, moderationReports } = createHarness();
+  const { room, stories, audiences, reactions, objects, moderationMessages, moderationReports, presence } = createHarness();
   await room.fetch(request("/v1/stories", {
     method: "POST", token: "alice-token", body: JSON.stringify(metadata()),
   }));
@@ -450,6 +455,7 @@ test("account deletion removes owned moderation data and media but retains repor
   assert.equal(objects.has(`stories/${storyId}/media`), false);
   assert.equal(objects.has("messages/message-owned/attachment"), false);
   assert.equal(objects.has("messages/message-received/attachment"), false);
+  assert.deepEqual([...presence], ["bob"]);
   assert.deepEqual([...moderationMessages.keys()], ["message-other"]);
   assert.deepEqual([...moderationReports.keys()], ["report-target"]);
 });

@@ -793,6 +793,7 @@ export class RelayRoom {
       }
       sql.exec("CREATE INDEX IF NOT EXISTS relay_route_expiry ON relay_routes(until_ms)");
       sql.exec("CREATE INDEX IF NOT EXISTS relay_receipt_age ON relay_send_receipts(created_at)");
+      sql.exec("CREATE TABLE IF NOT EXISTS relay_message_metrics(id INTEGER PRIMARY KEY, expiry INTEGER)");
       sql.exec("CREATE TABLE IF NOT EXISTS upload_sources(sender TEXT PRIMARY KEY, expiry INTEGER NOT NULL)");
       ctx.waitUntil(this.scheduleUploadCleanup());
       // A restart can interrupt a remote receipt response after commit.
@@ -823,6 +824,7 @@ export class RelayRoom {
     const sql = this.ctx.storage.sql;
     sql.exec("DELETE FROM relay_upload_chunks WHERE upload_id IN (SELECT upload_id FROM relay_upload_transfers WHERE expires_at<=?)",now);
     sql.exec("DELETE FROM relay_upload_transfers WHERE expires_at<=?",now);
+    if (this.env.MODERATION) sql.exec("DELETE FROM relay_message_metrics WHERE expiry<=? OR id NOT IN (SELECT id FROM relay_queue)",now);
     sql.exec("DELETE FROM upload_sources WHERE expiry<=?",now);
     sql.exec("DELETE FROM relay_routes WHERE until_ms<=?",now);
     sql.exec("DELETE FROM relay_send_receipts WHERE created_at<=? AND NOT EXISTS (SELECT 1 FROM relay_queue WHERE id=delivery_id AND expires_at>?)",now-RECEIPT_TTL,now);
@@ -879,6 +881,13 @@ export class RelayRoom {
       ? await this.queueEnvelopeWithReceipt(recipient, sender, bytes, receipt)
       : {deliveryId: await this.queueEnvelope(recipient, sender, bytes), duplicate: false};
     this.ctx.waitUntil(this.scheduleUploadCleanup());
+    if (!result.duplicate && wakeKind === "message" && !upload && this.env.MODERATION) {
+      try {
+        this.ctx.storage.sql.exec("INSERT OR IGNORE INTO relay_message_metrics VALUES (?,?)",
+          result.deliveryId, Date.now() + RECEIPT_TTL);
+        this.countRelayEvent("accepted");
+      } catch (_) { /* analytics never interrupt delivery */ }
+    }
     const signal = wakeKind === "receipt" && /^sig_[0-9a-f]{32}$/.test(receipt || "");
     if (signal && !result.duplicate) {
       const row = this.ctx.storage.sql.exec("SELECT expires_at FROM relay_queue WHERE id=?",result.deliveryId).toArray()[0];
@@ -1009,7 +1018,7 @@ export class RelayRoom {
   removeQueued(id, peer) {
     const sql = this.ctx.storage.sql;
     sql.exec("DELETE FROM relay_queue_chunks WHERE delivery_id IN (SELECT id FROM relay_queue WHERE id=? AND recipient=?)", id, peer);
-    sql.exec("DELETE FROM relay_queue WHERE id=? AND recipient=?", id, peer);
+    return sql.exec("DELETE FROM relay_queue WHERE id=? AND recipient=?", id, peer);
   }
 
   purgeLocal(peer) {
@@ -1037,6 +1046,17 @@ export class RelayRoom {
     const meta = JSON.parse(request.headers.get("X-Route") || "{}");
     const {peer,after,id} = meta;
     const sql = this.ctx.storage.sql;
+    if (action === "presence" && isOwner(this, peer)) {
+      const sessions = [];
+      for (const socket of this.ctx.getWebSockets(peer)) {
+        try {
+          const a = socket.deserializeAttachment();
+          if (a?.authenticated && a.authState === "authenticated" && a.peer === peer &&
+              a.presenceId && socket.readyState === 1) sessions.push(a.presenceId);
+        } catch (_) { return new Response(null, {status:503}); }
+      }
+      return Response.json(sessions);
+    }
     if (action === "deliver") {
       try {
         const bytes = new Uint8Array(await request.arrayBuffer());
@@ -2347,6 +2367,7 @@ export class RelayRoom {
     server.serializeAttachment({
       peer: normalizedPeer,
       authenticated: false,
+      platform: platformHint(request.headers.get("user-agent") || ""),
       authState: "challenge-sent",
       challenge,
       challengeExpiresAt: Date.now() + RELAY_AUTH_TTL_MS,
@@ -2369,6 +2390,36 @@ export class RelayRoom {
       status: 101,
       webSocket: client,
     });
+  }
+
+  countRelayEvent(kind) {
+    try {
+      if (!this.env.MODERATION) return;
+      const room = this.env.MODERATION.get(this.env.MODERATION.idFromName("global"));
+      this.ctx.waitUntil(room.fetch("https://moderation.internal/metric", {
+        method:"POST", body:kind,
+      }).then(r=>r.body?.cancel()).catch(()=>console.warn("RELAY_METRIC_FAILED")));
+    } catch (_) { /* Never fail delivery for an optional counter. */ }
+  }
+
+  // Presence is best-effort. Never block delivery or authentication on analytics.
+  recordPresence(ws, closed = false) {
+    try {
+      const a = ws.deserializeAttachment();
+      if (!this.env.MODERATION || !a?.authenticated || !a.presenceId) return;
+      const now = Date.now();
+      if (!closed && now - (a.lastPresenceAt || 0) < 45000) return;
+      if (!closed) ws.serializeAttachment({ ...a, lastPresenceAt: now });
+      const target = this.env.MODERATION.get(this.env.MODERATION.idFromName("global"));
+      const payload = {
+        nickname: a.peer, sid: a.presenceId, registration: a.registrationId,
+        device: a.deviceId, platform: a.platform, version: a.version,
+        started: a.authenticatedAt, at: now, closed,
+      };
+      this.ctx.waitUntil(target.fetch("https://moderation.internal/presence", {
+        method: "POST", body: JSON.stringify(payload),
+      }).then(r => r.body?.cancel()).catch(() => console.warn("PRESENCE_UPDATE_FAILED")));
+    } catch (_) { /* Disconnect cleanup can race hibernation. */ }
   }
 
   async webSocketMessage(ws, message) {
@@ -2556,6 +2607,9 @@ export class RelayRoom {
         }
         ws.serializeAttachment({
           deviceId:authDeviceId, registrationId:authRegistrationId,
+          presenceId: crypto.randomUUID(),
+          platform: attachment.platform || "unknown",
+          version: null,
           replaying: Boolean(this.sharded),
           peer: attachment.peer,
           authenticated: true,
@@ -2576,6 +2630,8 @@ export class RelayRoom {
           }
         }
         ws.send(RELAY_AUTH_OK);
+        this.recordPresence(ws);
+
 
         /*
          * Queue is flushed only after authentication succeeds.
@@ -2606,6 +2662,8 @@ export class RelayRoom {
       } catch (_) {}
       return;
     }
+
+    this.recordPresence(ws);
 
     /*
      * Sender-side receipt protocol:
@@ -2720,7 +2778,13 @@ export class RelayRoom {
           await (await relayRequest(this,null,"ack",{peer:recipient,id:deliveryId})).text();
         } else {
           const localId=deliveryId-WIRE_BASE;
-          this.removeQueued(localId,recipient);
+          const removed = this.removeQueued(localId,recipient);
+          if (removed?.rowsWritten && this.env.MODERATION) {
+            try {
+              if (this.ctx.storage.sql.exec("DELETE FROM relay_message_metrics WHERE id=?",localId).rowsWritten)
+                this.countRelayEvent("acknowledged");
+            } catch (_) { /* keep transport independent */ }
+          }
           const current=ws.deserializeAttachment();
           if (current.sentSignals?.includes(localId)) ws.serializeAttachment({...current,
             sentSignals:current.sentSignals.filter(id=>id!==localId)});
@@ -2863,6 +2927,7 @@ export class RelayRoom {
           return;
         }
 
+        this.countRelayEvent(event === "ended" ? "ended" : group ? "groupInvite" : kind);
         this.ctx.waitUntil(
           this.sendPushWake(recipient, {
             ...(v2 ? { signalingVersion: CALL_WAKE_SIGNALING_VERSION } : {}),
@@ -2969,12 +3034,14 @@ export class RelayRoom {
   }
 
   async webSocketClose(ws) {
+    this.recordPresence(ws, true);
     try {
       ws.close();
     } catch (_) {}
   }
 
   async webSocketError(ws) {
+    this.recordPresence(ws, true);
     try {
       ws.close();
     } catch (_) {}
@@ -3028,11 +3095,228 @@ async function quoteIndex(day) {
   return new DataView(hash).getUint32(0) % dailyQuotes.length;
 }
 
+// Session leases are independent so closing one device cannot log another out.
+const PRESENCE_TTL = 90000;
+function platformHint(agent) {
+  if (/\bAndroid\b/i.test(agent)) return "android";
+  if (/\bWindows NT\b/i.test(agent)) return "windows";
+  if (/\b(iPhone|iPad)\b/i.test(agent)) return "ios";
+  return "unknown";
+}
+
+// Check idle sockets through the inbox binding. Limit fan-out per admin refresh.
+// A failed check remains unknown. The next query retries it.
+async function reconcileSessions(room, now) {
+  if (!room.env.RELAY || !room.env.RELAY_SHARED_SECRET || room.probing) return;
+  room.probing = true;
+  try {
+    const sql = room.ctx.storage.sql;
+    const pending = sql.exec(`SELECT nickname FROM moderator_presence WHERE closed=0 AND seen < ?
+      GROUP BY nickname ORDER BY MIN(seen) LIMIT 24`, now-PRESENCE_TTL).toArray();
+    for (let i=0; i<pending.length; i+=4) {
+      await Promise.all(pending.slice(i,i+4).map(async ({nickname})=>{
+        try {
+          const sessions = await (await relayRequest(room, nickname, "presence", {peer:nickname})).json();
+          if (!Array.isArray(sessions)) return;
+          const stale = sql.exec("SELECT sid FROM moderator_presence WHERE nickname=? AND closed=0 AND seen < ?",
+            nickname, now-PRESENCE_TTL).toArray();
+          for (const {sid} of stale) {
+            if (sessions.includes(sid)) sql.exec("UPDATE moderator_presence SET seen=? WHERE sid=? AND closed=0", now, sid);
+            else sql.exec("UPDATE moderator_presence SET closed=1 WHERE sid=?",sid);
+          }
+        } catch (_) { /* last confirmed observation is preserved */ }
+      }));
+    }
+  } finally { room.probing=false; }
+}
+function presenceSnapshot(sql, users, accounts, now) {
+  const directory = new Map((accounts || []).map(a => [a.nickname, a]));
+  const profiles = new Map();
+  for (const nickname of new Set(users)) {
+    const a = directory.get(nickname);
+    profiles.set(nickname, {
+      nickname, registeredAt: a?.registeredAt ?? null, lastSeen: null,
+      status: "unknown", platforms: new Set(a?.platforms || []),
+      devices: new Set(), versions: new Set(),
+    });
+  }
+  for (const r of sql.exec("SELECT * FROM moderator_presence ORDER BY seen DESC").toArray()) {
+    const p = profiles.get(r.nickname);
+    const a = directory.get(r.nickname);
+    if (!p || (a?.registrationId != null && r.reg !== a.registrationId) ||
+        (p.registeredAt && r.started < p.registeredAt)) continue;
+    const first = p.lastSeen == null;
+    p.lastSeen = Math.max(p.lastSeen || 0, r.seen);
+    if (r.platform !== "unknown") p.platforms.add(r.platform);
+    if (r.version && !p.versions.size) p.versions.add(r.version);
+    if (!r.closed && now - r.seen <= PRESENCE_TTL) {
+      p.status = "online";
+      p.devices.add(r.device);
+    } else if (first) {
+      if (r.closed) p.status = "offline";
+    }
+  }
+  const rows = [...profiles.values()].map(p => ({
+    ...p, platforms: [...p.platforms], devices: p.devices.size, versions: [...p.versions],
+  }));
+  const count = fn => rows.filter(fn).length;
+  const day = 86400000;
+  const formatter = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Skopje" });
+  const date = t => formatter.format(t);
+  const today = date(now);
+  const totals = { total: rows.length, unknownPlatform: count(p => !p.platforms.length),
+    newToday: count(p => p.registeredAt && date(p.registeredAt) === today),
+    missingRegistration: count(p => !p.registeredAt),
+    growth: Array.from({length: 7}, (_, i) => count(p => p.registeredAt &&
+      Math.floor((now - p.registeredAt) / day) === 6 - i)),
+  };
+  for (const key of ["online", "offline", "unknown"]) totals[key] = count(p => p.status === key);
+  for (const key of ["android", "windows", "ios"]) totals[key] = count(p => p.platforms.includes(key));
+  for (const days of [1,7,30]) totals["active" + days] = count(p => p.lastSeen && now - p.lastSeen <= days * day);
+  return { asOf: now, totals, profiles: rows };
+}
+
+const ADMIN_OPS = new Map([
+  ["/v1/moderation/admin/security/connections", "GET"],
+  ["/v1/moderation/admin/activity", "GET"],
+  ["/v1/moderation/admin/resources", "GET"],
+  ["/v1/moderation/admin/ai/review", "POST"],
+]);
+function adminJson(body, status=200) {
+  return Response.json(body,{status,headers:{"Cache-Control":"private, no-store"}});
+}
+
+async function reviewReport(room, request) {
+  let data;
+  try { data=await request.json(); } catch (_) { return adminJson({error:"Invalid JSON"},400); }
+  if (typeof data?.reportId !== "string" || !/^[a-f0-9-]{36}$/i.test(data.reportId))
+    return adminJson({error:"Invalid report ID"},400);
+  const report=room.ctx.storage.sql.exec(
+    "SELECT description FROM moderation_reports WHERE report_id=?",data.reportId
+  ).toArray()[0];
+  if (!report) return adminJson({error:"Report not found"},404);
+  if (!report.description?.trim()) return adminJson({error:"No report description"},422);
+  if (!room.env.AI) return adminJson({error:"Workers AI is not configured"},503);
+  if (room.reviewBusy || Date.now() < (room.reviewAfter || 0)) return adminJson({error:"Try again shortly"},429);
+  room.reviewBusy=true;
+  room.reviewAfter=Date.now()+3000;
+  try {
+    const content=report.description.slice(0,2000)
+      .replace(/[^\s@]+@[^\s@]+/g,"[email]").replace(/\+?\d[\d ()-]{6,}\d/g,"[number]");
+    const result=await room.env.AI.run("@cf/meta/llama-guard-3-8b",{
+      messages:[{role:"user",content}],max_tokens:64,
+    });
+    const raw=result?.response ?? result;
+    let flagged, codes=[];
+    if (typeof raw === "string" && /^(unsafe|safe)\b/i.test(raw.trim())) {
+      flagged=/^unsafe\b/i.test(raw.trim());
+      codes=raw.match(/\bS(?:1[0-4]|[1-9])\b/g) || [];
+    } else if (typeof raw?.safe === "boolean") {
+      flagged=!raw.safe;
+      codes=JSON.stringify(raw.categories||[]).match(/\bS(?:1[0-4]|[1-9])\b/g)||[];
+    } else return adminJson({error:"No recognizable model verdict"},502);
+    return adminJson({flagged,codes:[...new Set(codes)],reviewRequired:true});
+  } catch (_) { return adminJson({error:"Workers AI unavailable"},503); }
+  finally { room.reviewBusy=false; }
+}
+
+async function resourceSnapshot(room) {
+  const env=room.env, now=Date.now();
+  if (room.resourceCache?.asOf > now-300000) return room.resourceCache;
+  const metrics={"Moderation SQLite (bytes)":room.ctx.storage.sql.databaseSize ?? null,
+    "Relay":"Online", "AI binding":env.AI ? "Configured" : "Unavailable"};
+  const errors=[];
+  const token=env.CF_METRICS_TOKEN, account=env.CF_METRICS_ACCOUNT;
+  const bucket="stellar-ecc-moderation-attachments";
+  const vars={tag:account,start:new Date(now-86400000).toISOString(),end:new Date(now).toISOString()};
+  async function read(label, fragment, extract) {
+    try {
+      const response=await fetch("https://api.cloudflare.com/client/v4/graphql",{
+        method:"POST",redirect:"error",signal:AbortSignal.timeout(7500),
+        headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
+        body:JSON.stringify({query:'query($tag:string!, $start:Time!, $end:Time!){viewer{accounts(filter:{accountTag:$tag}){rows:'+fragment+'}}}',variables:vars})
+      });
+      if (!response.ok) throw Error();
+      const json=await response.json(), item=json.data?.viewer?.accounts?.[0]?.rows?.[0];
+      if (json.errors?.length || !item) throw Error();
+      for (const [key,value] of Object.entries(extract(item)))
+        metrics[key]=Number.isFinite(value)?value:null;
+    } catch (_) { errors.push(label+" unavailable"); }
+  }
+  const tasks=[];
+  if (env.DIRECTORY_URL) tasks.push((async()=>{
+    try {
+      const r=await fetch(new URL("/health",env.DIRECTORY_URL),{signal:AbortSignal.timeout(4500)});
+      metrics.Directory=r.ok && (await r.json()).ok ? "Online":"Unavailable";
+    } catch (_) { metrics.Directory="Unavailable"; }
+  })());
+  if (token && account) {
+    const range="datetime_geq:$start,datetime_lt:$end";
+    for (const [label,script] of [["Relay","stellar-ecc-final"],["Directory","stellar-ecc-directory"]]) {
+      tasks.push(read(label+" Worker",`workersInvocationsAdaptive(limit:1,filter:{scriptName:"${script}",${range}}){sum{requests errors} quantiles{cpuTimeP50 cpuTimeP99}}`,
+        r=>({[label+" requests"]:r.sum.requests,[label+" errors"]:r.sum.errors,
+          [label+" CPU p50 (µs)"]:r.quantiles.cpuTimeP50,[label+" CPU p99 (µs)"]:r.quantiles.cpuTimeP99})));
+    }
+    const filter=`filter:{bucketName:"${bucket}",${range}}`;
+    tasks.push(read("R2 objects",`r2StorageAdaptiveGroups(limit:1,${filter},orderBy:[datetime_DESC]){max{objectCount payloadSize metadataSize} dimensions{datetime}}`,
+      r=>({"R2 objects":r.max.objectCount,"R2 data (bytes)":r.max.payloadSize,"R2 metadata (bytes)":r.max.metadataSize})));
+    tasks.push(read("R2 operations",`r2OperationsAdaptiveGroups(limit:1,${filter}){sum{requests}}`,r=>({"R2 operations":r.sum.requests})));
+    tasks.push(read("R2 traffic",`r2BandwidthUsageAdaptiveGroups(limit:1,${filter}){sum{bytesUpload bytesDownload}}`,
+      r=>({"R2 upload (bytes)":r.sum.bytesUpload,"R2 download (bytes)":r.sum.bytesDownload})));
+    for (const [key,label] of [["RELAY","Inbox"],["MODERATION","Moderator"],["DIRECTORY","Directory"]]) {
+      const id=env["CF_"+key+"_NAMESPACE"];
+      if (!/^[a-f0-9]{32}$/i.test(id||"")) {errors.push(label+" namespace not configured");continue;}
+      const f=`limit:1,filter:{namespaceId:"${id}",${range}}`;
+      tasks.push(read(label+" DO",`durableObjectsInvocationsAdaptiveGroups(${f}){sum{requests responseBodySize}}`,
+        r=>({[label+" DO requests"]:r.sum.requests,[label+" DO response bytes"]:r.sum.responseBodySize})));
+      tasks.push(read(label+" storage",`durableObjectsStorageGroups(${f}){max{storedBytes}}`,
+        r=>({[label+" DO peak storage (bytes)"]:r.max.storedBytes})));
+    }
+  } else errors.push("Cloudflare Analytics read access is not configured");
+  await Promise.all(tasks);
+  if (metrics["R2 objects"] == null && env.MODERATION_ATTACHMENTS?.list) {
+    try {
+      const page=await env.MODERATION_ATTACHMENTS.list({limit:1000});
+      const suffix=page.truncated?" (first 1000)":"";
+      metrics["R2 objects"+suffix]=page.objects.length;
+      metrics["R2 data bytes"+suffix]=page.objects.reduce((n,obj)=>n+obj.size,0);
+    } catch (_) {errors.push("R2 inventory unavailable");}
+  }
+  return room.resourceCache={asOf:now,metrics,errors};
+}
+
+async function adminOps(room,request,url) {
+  if (!(await room.authenticateModerationAdminSession(request))) return adminJson({error:"Unauthorized"},401);
+  if (request.method !== ADMIN_OPS.get(url.pathname)) return adminJson({error:"Invalid method"},405);
+  if (url.pathname.endsWith("/ai/review")) return reviewReport(room,request);
+  if (url.pathname.endsWith("/resources")) {
+    room.resourceRequest ??= resourceSnapshot(room).finally(()=>{room.resourceRequest=null;});
+    return adminJson(await room.resourceRequest);
+  }
+  const security=url.pathname.endsWith("/connections");
+  const before=Number(url.searchParams.get("before")||Number.MAX_SAFE_INTEGER);
+  if (!Number.isSafeInteger(before) || before<1) return adminJson({error:"Invalid cursor"},400);
+  const events=room.ctx.storage.sql.exec(`SELECT rowid AS id,at,actor,action,status FROM admin_events
+    WHERE rowid < ? AND at >= ? ${security?"AND security=1":""} ORDER BY rowid DESC LIMIT 101`,
+    before,Date.now()-30*86400000).toArray();
+  return adminJson({events:events.slice(0,100),next:events.length>100?events[99].id:null});
+}
+
 export class ModerationRoom {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
 
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS relay_counts (
+      minute INTEGER, kind TEXT, total INTEGER, PRIMARY KEY(minute,kind)
+    )`);
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS admin_events (
+      at INTEGER, action TEXT, actor TEXT, status INTEGER, security INTEGER
+    )`);
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS moderator_presence (
+      sid TEXT PRIMARY KEY, nickname TEXT NOT NULL, reg INTEGER, device INTEGER,
+      platform TEXT, version TEXT, started INTEGER, seen INTEGER, closed INTEGER
+    )`);
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS moderation_reports (
         report_id TEXT PRIMARY KEY,
@@ -4162,6 +4446,7 @@ export class ModerationRoom {
       return Response.json({ error: "Invalid account deletion" }, { status: 400 });
     }
 
+    this.ctx.storage.sql.exec("DELETE FROM moderator_presence WHERE nickname = ?", nickname);
     const ownedStories = this.ctx.storage.sql.exec(
       `SELECT story_id FROM stellar_stories WHERE owner = ?`, nickname,
     ).toArray();
@@ -4216,9 +4501,66 @@ export class ModerationRoom {
   async fetch(request) {
     const url = new URL(request.url);
 
+    const result = await this.routeRequest(request, url);
+    if (url.pathname.startsWith("/v1/moderation/admin/")) {
+      const path = url.pathname.slice("/v1/moderation/admin/".length);
+      const login = path === "login" || path === "verify";
+      const action = login ? (result.ok ? "Sign in" : result.status === 429 ? "Login throttled" : "Sign in rejected")
+        : path === "broadcasts" && request.method === "POST" ? "Publish broadcast"
+        : path.startsWith("reports/") && path.endsWith("/status") ? "Update report"
+        : path.startsWith("guard-cases/") && path.endsWith("/decision") ? "Guard decision"
+        : path === "ai/review" ? "AI report review"
+        : path.endsWith("/dossier") ? "View dossier" : null;
+      if (action && (result.ok || (login && [401,429].includes(result.status)))) {
+        try {
+          const sql = this.ctx.storage.sql;
+          const actor = result.ok ? (this.env.MODERATOR_USERNAME || "admin") : "Unverified";
+          if (result.ok || !sql.exec("SELECT 1 FROM admin_events WHERE action=? AND at>? LIMIT 1",
+              action,Date.now()-30000).toArray().length)
+            sql.exec("INSERT INTO admin_events VALUES (?,?,?,?,?)", Date.now(),action,actor,result.status,login?1:0);
+        } catch (_) { console.warn("ADMIN_ACTIVITY_UNAVAILABLE"); }
+      }
+    }
+    return result;
+  }
+
+  async routeRequest(request, url) {
+    if (ADMIN_OPS.has(url.pathname)) return adminOps(this, request, url);
+    if (url.href === "https://moderation.internal/metric" && request.method === "POST") {
+      const kind = await request.text();
+      if (!["accepted","acknowledged","voice","video","groupInvite","ended"].includes(kind))
+        return new Response(null,{status:400});
+      this.ctx.storage.sql.exec(`INSERT INTO relay_counts VALUES (?,?,1)
+        ON CONFLICT(minute,kind) DO UPDATE SET total=total+1`, Math.floor(Date.now()/60000),kind);
+      return new Response(null,{status:204});
+    }
+    // This address is only reachable via the internal Durable Object binding.
+    if (url.href === "https://moderation.internal/presence" && request.method === "POST") {
+      const e = await request.json();
+      if (!validRelayPeer(e.nickname) || !e.sid || !Number.isSafeInteger(e.at) ||
+          Math.abs(Date.now() - e.at) > PRESENCE_TTL) return new Response(null, {status:400});
+      const sql = this.ctx.storage.sql;
+      sql.exec(`INSERT INTO moderator_presence
+        (sid,nickname,reg,device,platform,version,started,seen,closed)
+        VALUES (?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(sid) DO UPDATE SET seen=excluded.seen,closed=excluded.closed
+        WHERE closed=0 AND (excluded.seen > seen OR (excluded.seen = seen AND excluded.closed = 1))`,
+        e.sid,e.nickname,e.registration,e.device,e.platform,e.version,e.started,e.at,e.closed ? 1 : 0);
+      return new Response(null, {status:204});
+    }
+
     // Only the scheduled handler calls this private Durable Object URL.
     if (url.href === "https://moderation.internal/daily-quote" && request.method === "POST") {
       const now = Date.now();
+      this.ctx.storage.sql.exec("DELETE FROM moderator_presence WHERE seen < ?", now - 30 * 86400000);
+      this.ctx.storage.sql.exec("DELETE FROM admin_events WHERE at < ?", now - 30 * 86400000);
+      // Compact old reconnects without discarding overlapping live sessions.
+      this.ctx.storage.sql.exec(`DELETE FROM moderator_presence WHERE seen < ?
+        AND rowid IN (SELECT rowid FROM (
+          SELECT rowid,ROW_NUMBER() OVER (PARTITION BY nickname,reg,device,platform ORDER BY seen DESC,rowid DESC) AS rn
+          FROM moderator_presence) WHERE rn > 1)`,
+        now - PRESENCE_TTL);
+      this.ctx.storage.sql.exec("DELETE FROM relay_counts WHERE minute < ?", Math.floor(now / 60000) - 1440);
       const slot = quoteSlot(now);
       if (!slot) return Response.json({ result: "before-schedule" });
       const index = await quoteIndex(slot.day);
@@ -4379,6 +4721,7 @@ export class ModerationRoom {
             { status: 502 });
         }
         const room = this.env.RELAY.get(this.env.RELAY.idFromName("global"));
+        this.ctx.storage.sql.exec("DELETE FROM moderator_presence WHERE nickname = ?", result.targetNickname);
         const cleanup = await room.fetch(new Request(
           "https://relay.internal/v1/internal/guard-revoke", {
             method: "POST",
@@ -4656,6 +4999,7 @@ export class ModerationRoom {
           nickname.length <= 128,
       );
 
+      await reconcileSessions(this, Date.now());
       const wantedModeUsers = this.ctx.storage.sql.exec(
         `SELECT nickname, updated_at
            FROM moderation_wanted_users
@@ -4666,7 +5010,8 @@ export class ModerationRoom {
       }));
 
       return Response.json(
-        { users, wantedModeUsers },
+        { users, wantedModeUsers,
+          presence: presenceSnapshot(this.ctx.storage.sql, users, data.accounts, Date.now()) },
         { headers: { "Cache-Control": "no-store" } },
       );
     }
@@ -4709,7 +5054,12 @@ export class ModerationRoom {
         )
         .one();
 
-      return Response.json({ stats });
+      const sql = this.ctx.storage.sql;
+      return Response.json({ stats: { ...stats, moderationBytes: sql.databaseSize ?? null,
+        usage: Object.fromEntries(sql.exec(`SELECT kind, SUM(total) AS total FROM relay_counts
+          WHERE minute > ? GROUP BY kind`, Math.floor(dayAgo/60000)).toArray().map(r=>[r.kind,r.total])),
+        recentActions: sql.exec("SELECT action, at, actor, status FROM admin_events ORDER BY at DESC LIMIT 10").toArray(),
+      } }, {headers: {"Cache-Control": "no-store"}});
     }
 
     if (
@@ -5599,6 +5949,10 @@ export default {
       return new Response(null, { status: request.method === "POST" ? 204 : 410 });
     }
 
+    if (ADMIN_OPS.has(url.pathname)) {
+      if (request.method !== ADMIN_OPS.get(url.pathname)) return adminJson({error:"Invalid method"},405);
+      return env.MODERATION.get(env.MODERATION.idFromName("global")).fetch(request);
+    }
     const isModerationAdminBroadcasts =
       url.pathname === "/v1/moderation/admin/broadcasts";
 
