@@ -2,7 +2,7 @@ name: Stellar Windows installer and desktop lifecycle
 on:
   push:
     branches: [fix/stellar-windows-60]
-    paths: ['pubspec.yaml', 'pubspec.lock', 'lib/**', '.github/workflows/windows-complete.yml', 'windows/**', 'qa/install_cycle.ps1', 'qa/repeat.ps1']
+    paths: ['pubspec.yaml', 'pubspec.lock', 'lib/**', '.github/workflows/windows-complete.yml', 'windows/**', 'qa/install_cycle.ps1', 'qa/repeat.ps1', 'qa/RETEST_CALLS']
   workflow_dispatch:
 permissions:
   contents: read
@@ -69,6 +69,17 @@ jobs:
           $pkg = Get-Item 'dist/StellarECCSetup-0.2.3-x64.exe'
           Write-Host "QA installer x64 $($pkg.Length) bytes SHA256 $((Get-FileHash $pkg.FullName).Hash)"
           "Tested commit $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+      - name: Inspect candidate signature without publishing
+        shell: pwsh
+        run: |
+          $installer = Get-Item 'dist/StellarECCSetup-0.2.3-x64.exe'
+          $app = Get-Item 'build/windows/x64/runner/Release/stellar_ecc.exe'
+          foreach ($file in @($app, $installer)) {
+            $sig = Get-AuthenticodeSignature -FilePath $file.FullName
+            Write-Host "$($file.Name): Authenticode $($sig.Status)"
+            "$($file.Name): Authenticode $($sig.Status)" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "QA only. Never publish from the Windows QA branch." >> $env:GITHUB_STEP_SUMMARY
       - name: Repeat desktop activation and exit
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ./qa/repeat.ps1

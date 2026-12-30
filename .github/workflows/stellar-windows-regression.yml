@@ -2,7 +2,7 @@ name: Stellar Windows offline feature checks
 on:
   push:
     branches: [fix/stellar-windows-60]
-    paths: ['.github/workflows/stellar-windows-regression.yml', 'lib/**', 'test/**', '.gitattributes']
+    paths: ['.github/workflows/stellar-windows-regression.yml', 'lib/**', 'test/**', '.gitattributes', 'qa/RETEST_CALLS']
   workflow_dispatch:
 permissions:
   actions: read
@@ -54,14 +54,6 @@ jobs:
           path: fixtures-message
           persist-credentials: false
           sparse-checkout: qa/probes
-      - uses: actions/download-artifact@v4
-        id: native
-        continue-on-error: true
-        with:
-          github-token: ${{ github.token }}
-          run-id: 52817217233
-          name: stellar-ecc-windows-x64-release
-          path: build/qa-release
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.27.4'
@@ -69,8 +61,7 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter gen-l10n
-      - name: Rebuild native dependencies if the baseline artifact has expired
-        if: steps.native.outcome != 'success'
+      - name: Build native dependencies from this exact candidate
         run: |
           flutter build windows --debug --no-pub
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

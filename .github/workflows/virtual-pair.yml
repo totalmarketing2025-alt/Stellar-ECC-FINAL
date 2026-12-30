@@ -21,6 +21,7 @@ jobs:
       PAIR_TYPE: ${{ matrix.case == 'win-win' && 'desktop' || 'mixed' }}
       STELLAR_API: ${{ endsWith(matrix.case, '13') && '33' || endsWith(matrix.case, '14') && '34' || '35' }}
       STELLAR_DRIVER: pa
+      STELLAR_ANDROID_SPEECH_PROBE: ${{ matrix.case == 'android-13' && '1' || '0' }}
       STELLAR_SPEECH_PROBE: ${{ startsWith(matrix.case, 'android-') && '1' || '0' }}
       STELLAR_TEST_RECORDER: ${{ startsWith(matrix.case, 'recorder-') && '1' || '0' }}
       STELLAR_AVD_PCM: ${{ startsWith(matrix.case, 'recorder-') && '1' || '0' }}
@@ -59,7 +60,13 @@ jobs:
           path: build/app/outputs/flutter-apk/
       - name: Voice, video, upgrade, mute and teardown in both directions
         run: xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp +extension GLX' bash qa/virtual-pair.sh "$PAIR_TYPE"
-      - run: python qa/verify_calls.py "$PAIR_TYPE"
+      - name: Independently verify media, and require the real TURN outage in mixed runs
+        run: |
+          if [[ "$PAIR_TYPE" == mixed ]]; then
+            python qa/verify_calls.py "$PAIR_TYPE" --require-outage
+          else
+            python qa/verify_calls.py "$PAIR_TYPE"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

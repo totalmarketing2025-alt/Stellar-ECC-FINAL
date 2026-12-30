@@ -23,7 +23,7 @@ cleanup() {
   fi
   if [[ -n $server ]]; then kill "$server" 2>/dev/null || true; fi
   if [[ -n $pcm ]]; then touch avd-pcm-stop; wait "$pcm" || rc=1; fi
-  if [[ -n $turn ]]; then kill "$turn" 2>/dev/null || true; fi
+  if [[ -n $turn ]]; then kill -CONT "$turn" 2>/dev/null || true; kill "$turn" 2>/dev/null || true; fi
   if [[ $mode == mixed ]]; then bash qa/avd-media.sh stop; fi
   bash qa/wine-media.sh stop || rc=1
   pulseaudio --kill || true
@@ -34,7 +34,7 @@ cleanup() {
 trap cleanup EXIT
 pulseaudio -n --start --exit-idle-time=-1 --load=module-native-protocol-unix
 pactl info | grep 'Server Name'
-args=(--timeout 400)
+args=(--timeout 540)
 if [[ $mode == mixed ]]; then
   bash qa/wine-media.sh init 1
   bash qa/avd-media.sh boot
@@ -55,6 +55,7 @@ if [[ $mode == mixed ]]; then
   done
   [[ -s ice.json ]]
   args+=(--ice ice.json)
+  export STELLAR_QA_TURN_PID="$turn"
 else
   bash qa/wine-media.sh init 2
 fi

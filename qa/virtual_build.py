@@ -64,4 +64,59 @@ code = replace(code, """    await lab.sync('${id}_hangup');""", """    Future<vo
     if (outgoing) muted.setMuted(false);
     await listen(false);
     await lab.sync('${id}_hangup');""")
+
+# For stopped cameras, separately prove that the remote UI state changes and
+# that the decoder/transport drains within a bounded period. Do not count
+# stale buffered frames as continuing video, or ignore frames in the actual
+# measurement window.
+code = replace(code, "      await Future<void>.delayed(const Duration(milliseconds: 2500));", """      await Future<void>.delayed(const Duration(milliseconds: 2500));
+      if (!incomingVideo) {
+        final deadline = Stopwatch()..start();
+        var last = await lab.stats(pc);
+        var quietWindows = 0;
+        while (deadline.elapsedMilliseconds < 6500 && quietWindows < 2) {
+          await Future<void>.delayed(const Duration(milliseconds:500));
+          final next = await lab.stats(pc);
+          final stopped = next['videoFrames'] == last['videoFrames'] &&
+              next['videoPackets'] == last['videoPackets'] &&
+              calls.activeSession?.remoteVideoEnabled == false;
+          quietWindows = stopped ? quietWindows + 1 : 0;
+          last = next;
+        }
+        lab.metric('${id}_${suffix}_drain',quietWindows >= 2,
+          {'quietWindows':quietWindows,'elapsedMs':deadline.elapsedMilliseconds});
+      }""")
+# Only the Linux loopback TURN test broker can request a real, bounded
+# outage. Native Windows and no-TURN desktop runs retain their original matrix.
+code = replace(code, '  bool _ended = false;', '  bool _ended = false;\n  bool networkOutage = false;')
+code = replace(code, "        ice = m['ice'] as Map<String, dynamic>;",
+                     "        ice = m['ice'] as Map<String, dynamic>;\n        networkOutage = m['networkOutage'] == true;")
+code = replace(code, "    await measure('initial',video,video);", """    await measure('initial',video,video);
+    if (lab.networkOutage && (id == 'voice' || id == 'video')) {
+      final originalCall = service.callId;
+      await lab.sync('${id}_network_down');
+      await Future<void>.delayed(const Duration(seconds:3));
+      final before = await lab.stats(pc);
+      var reconnecting = calls.activeSession?.state == CallState.reconnecting;
+      for (var i = 0; i < 7; i++) {
+        await Future<void>.delayed(const Duration(seconds:1));
+        reconnecting = reconnecting ||
+            calls.activeSession?.state == CallState.reconnecting;
+      }
+      final after = await lab.stats(pc);
+      final rx = after['audioPackets']! - before['audioPackets']!;
+      final vrx = after['videoPackets']! - before['videoPackets']!;
+      final sameCall = originalCall != null && service.callId == originalCall &&
+          calls.activeSession != null;
+      lab.metric('${id}_network_blocked',sameCall && rx == 0 && vrx == 0,
+        {'rxAudio':rx,'rxVideo':vrx,'sameCall':sameCall ? 1 : 0,
+         'reconnecting':reconnecting ? 1 : 0});
+      await lab.sync('${id}_network_up');
+      await lab.waitFor('${id}_network_connected',() =>
+          service.callId == originalCall &&
+          calls.activeSession?.state == CallState.connected);
+      lab.metric('${id}_network_resumed',service.callId == originalCall &&
+          calls.activeSession?.state == CallState.connected,{'sameCall':1});
+      await measure('recovered',video,video);
+    }""")
 p.write_text(code, encoding="utf8")

@@ -109,6 +109,38 @@ class CallAuditTests(unittest.TestCase):
                 row(data, peer, stage)["values"].update(changes)
                 verify(data, False)
 
+    def test_outage_requires_packet_loss_and_same_call_recovery(self):
+        import copy
+        data = fixture(True)
+        data.update(networkOutage=True, networkEvents=[
+            "voice_network_down", "voice_network_up", "video_network_down", "video_network_up"])
+        for peer in ("alice", "bob"):
+            for name in ("voice", "video"):
+                for suffix, values in (
+                    ("network_blocked", {"sameCall":1, "rxAudio":0, "rxVideo":0, "reconnecting":1}),
+                    ("network_resumed", {"sameCall":1}),
+                ):
+                    data["metrics"].append({"name":peer, "stage":name+"_"+suffix, "ok":True, "values":values})
+                for suffix in ("", "_pcm"):
+                    new = copy.deepcopy(row(data, peer, name+"_initial"+suffix))
+                    new["stage"] = name+"_recovered"+suffix
+                    data["metrics"].append(new)
+        self.assertEqual(len(verify(data, True, True)["alice"]), 15)
+        with self.assertRaises(ValueError):
+            verify(fixture(True), True, True)
+        for stage, changes in (("voice_network_blocked", {"rxAudio":1}),
+                               ("video_network_blocked", {"rxVideo":1}),
+                               ("voice_network_resumed", {"sameCall":0}),
+                               ("video_recovered_pcm", {"energyMicro":0})):
+            broken = copy.deepcopy(data)
+            row(broken, "alice", stage)["values"].update(changes)
+            with self.assertRaises(ValueError):
+                verify(broken, True, True)
+        broken = copy.deepcopy(data)
+        broken["networkEvents"].pop()
+        with self.assertRaises(ValueError):
+            verify(broken, True, True)
+
     def test_reject_missing_or_duplicate_windows(self):
         for stage in ("voice_initial_pcm", "video_muted", "reverse_video_restored"):
             for duplicate in (False, True):

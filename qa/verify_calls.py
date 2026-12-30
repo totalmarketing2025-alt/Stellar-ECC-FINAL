@@ -64,7 +64,7 @@ def check_video(values, stage, local, remote):
         require((counter(values, key, stage) > 0) == expected, f"{stage} unexpected {key}")
 
 
-def verify(data, mixed):
+def verify(data, mixed, require_outage=False):
     require(data.get("ok") is True and sorted(data.get("done", [])) == list(peers),
             "Incomplete server result")
     rows = {}
@@ -74,6 +74,14 @@ def verify(data, mixed):
                 "Unexpected peer, duplicate or failed metric")
         rows[key] = row["values"]
 
+    outage = data.get("networkOutage") is True
+    require(not require_outage or (mixed and outage), "Required real TURN outage absent")
+    phases = dict(video_senders)
+    if outage:
+        require(mixed and set(data.get("networkEvents", [])) == {
+            "voice_network_down", "voice_network_up", "video_network_down", "video_network_up"},
+            "Missing TURN interruption or restoration")
+        phases.update(voice_recovered=(), video_recovered=peers)
     results = {peer: [] for peer in peers}
     for mode in ("muted", "restored"):
         results[mode] = {peer: [] for peer in peers}
@@ -102,7 +110,19 @@ def verify(data, mixed):
                 audio = check_audio(v, label, silent)
                 results[mode][peer].append({"phase": phase, "silence": int(silent), **audio})
 
-        for phase, senders in video_senders.items():
+        if outage:
+            for name in ("voice", "video"):
+                stage = name + "_network_blocked"
+                blocked = check(stage)
+                require(counter(blocked, "sameCall", stage) == 1 and
+                        counter(blocked, "rxAudio", stage) == 0 and
+                        counter(blocked, "rxVideo", stage) == 0 and
+                        counter(blocked, "reconnecting", stage) in (0, 1),
+                        stage + " did not interrupt media while preserving the call")
+                stage = name + "_network_resumed"
+                require(counter(check(stage), "sameCall", stage) == 1,
+                        stage + " resumed a different call")
+        for phase, senders in phases.items():
             label = f"{peer} {phase}"
             p, s = check(phase), check(phase + "_pcm")
             check_video(p, label, peer in senders, other in senders)
@@ -120,7 +140,7 @@ def main(mode):
     require(mode in ("desktop", "mixed"), "Expected desktop or mixed")
     root = Path("qa-results")
     data = json.loads((root / "media.json").read_text())
-    result = verify(data, mode == "mixed")
+    result = verify(data, mode == "mixed", "--require-outage" in argv[2:])
     for peer in peers:
         platform = "android" if mode == "mixed" and peer == "bob" else "windows"
         print("CALL_VERIFIED", peer, platform,
