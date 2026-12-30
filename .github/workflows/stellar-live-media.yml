@@ -2,12 +2,16 @@ name: Stellar Windows live loopback media
 on:
   push:
     branches: [qa/stellar-windows-android-60]
-    paths: ['.github/workflows/stellar-live-media.yml', 'qa/media.ps1', 'qa/source.dart', 'qa/prepare_media.py', 'qa/media_server.py']
+    paths: ['.github/workflows/stellar-live-media.yml', 'qa/media.ps1', 'qa/source.dart', 'qa/prepare_media.py', 'qa/media_server.py', 'qa/receiver.py']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   windows-rtp:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, receiver]
     runs-on: windows-2022
     timeout-minutes: 26
     steps:
@@ -32,6 +36,11 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - name: Evaluate streamless receiver lookup in a private plugin copy
+        if: matrix.variant == 'receiver'
+        run: python qa/receiver.py
+      - if: matrix.variant == 'receiver'
+        run: flutter pub get --offline
       - run: flutter gen-l10n
       - run: dart analyze --no-fatal-warnings qa/pair.dart lib/core/calls/qa_source.dart
       - run: flutter build windows --debug --no-pub -t qa/pair.dart
@@ -41,7 +50,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-rtp
+          name: windows-rtp-${{ matrix.variant }}
           path: qa-results/media.json
           if-no-files-found: ignore
           retention-days: 5

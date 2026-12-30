@@ -62,3 +62,7 @@ patch(pair, "    if (!video) {\n      if (!outgoing)", """    if (id == 'reverse
 patch(pair, '    await lab.begin();', """    await lab.begin();
     lab.metric('platform',Platform.isWindows || Platform.isAndroid,
       {'windows':Platform.isWindows?1:0,'android':Platform.isAndroid?1:0});""")
+patch(pair, "'reason':e.runtimeType.toString()", """'reason':e.runtimeType.toString(),
+        'platformCode':e is PlatformException ? e.code : 'none',
+        'sites':RegExp(r'[a-zA-Z_]+[.]dart:[0-9]+').allMatches(trace.toString())
+          .map((m)=>m[0]).take(8).join(' ')""")

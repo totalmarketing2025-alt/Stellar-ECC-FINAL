@@ -133,6 +133,10 @@ async def exchange(ice, report, required, port=18782):
                 reason = packet.get("reason")
                 if not isinstance(reason, str) or not re.fullmatch(r"[A-Za-z_]{1,40}", reason):
                     reason = "client error"
+                for key in ("platformCode","sites"):
+                    val = packet.get(key)
+                    if isinstance(val, str) and re.fullmatch("[A-Za-z_0-9.: ]{1,250}", val):
+                        print("STELLAR_QA", key, val, flush=True)
                 raise TestFailure(f"{name} at {stage}: {reason}")
             elif op == "done":
                 if waiting or pending is not None:
