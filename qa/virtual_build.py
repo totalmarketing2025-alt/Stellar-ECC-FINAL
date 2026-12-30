@@ -32,4 +32,36 @@ code = replace(code, '    await _start.future.timeout(const Duration(seconds: 60
                      '    await _start.future.timeout(const Duration(seconds: 100));')
 code = replace(code, "      final a = await lab.stats(pc);", """      await lab.sync('${id}_${suffix}_sample');
       final a = await lab.stats(pc);""")
+# Measure the remote decoder, not only the local track.enabled bit. Keep
+# the reverse direction live so that disconnecting cannot pass as a mute.
+code = replace(code, """    await lab.sync('${id}_hangup');""", """    Future<void> listen(bool silenced) async {
+      final stage = silenced ? '${id}_muted' : '${id}_restored';
+      await lab.sync('${stage}_settle');
+      await Future<void>.delayed(const Duration(milliseconds:1500));
+      await lab.sync('${stage}_listen');
+      final first = await lab.stats(pc);
+      await Future<void>.delayed(const Duration(milliseconds:2100));
+      final last = await lab.stats(pc);
+      int delta(String key) => first[key]! < 0 || last[key]! < 0
+          ? -1 : last[key]! - first[key]!;
+      final energy = delta('energy');
+      final samples = delta('samples');
+      final concealed = delta('concealed');
+      final duration = delta('duration');
+      final silent = silenced && !outgoing;
+      final received = delta('audioPackets');
+      final good = service.qaMic == !(silenced && outgoing) &&
+          calls.activeSession?.state == CallState.connected &&
+          energy >= 0 && samples > 0 && duration > 0 &&
+          (silent ? energy <= 1 :
+              (energy > 0 && received > 0 && concealed >= 0 && samples > concealed));
+      lab.metric(stage, good, {'silence':silent ? 1:0, 'rxAudio':received,
+        'energyMicro':energy, 'rxSamples':samples, 'concealed':concealed,
+        'durationMs':duration});
+      await lab.sync('${stage}_checked');
+    }
+    await listen(true);
+    if (outgoing) muted.setMuted(false);
+    await listen(false);
+    await lab.sync('${id}_hangup');""")
 p.write_text(code, encoding="utf8")
