@@ -55,6 +55,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: qa/probes
       - uses: actions/download-artifact@v4
+        id: native
+        continue-on-error: true
         with:
           github-token: ${{ github.token }}
           run-id: 52817217233
@@ -67,6 +69,13 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter gen-l10n
+      - name: Rebuild native dependencies if the baseline artifact has expired
+        if: steps.native.outcome != 'success'
+        run: |
+          flutter build windows --debug --no-pub
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -Type Directory -Force build/qa-release | Out-Null
+          Copy-Item build/windows/x64/runner/Debug/*.dll build/qa-release/
       - name: Prepare offline test cases and packaged SQLite
         run: |
           New-Item -Type Directory -Force qa | Out-Null

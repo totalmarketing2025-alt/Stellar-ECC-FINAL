@@ -138,12 +138,13 @@ Future<void> firstLaunch() async {
         (await chat.searchChatMessages(chatId:'search',query:entry.value.toLowerCase())).length);
   }
   stage='ordering';
-  // A real burst of two, with IDs deliberately sorting opposite to arrival.
-  while (DateTime.now().millisecond > 650) {
-    await Future<void>.delayed(const Duration(milliseconds:20));
+  // Both messages share a second and their IDs sort opposite to arrival.
+  final stamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  for (final id in ['z_first', 'a_second']) {
+    await db.messageDao.insertHistoryMessage(
+      messageId:id, chatId:'order', senderId:'bob', plaintext:id,
+      sentAt:stamp, expiresAt:MessageDao.neverExpiresAt);
   }
-  await add('order','z_first');
-  await add('order','a_second');
   final recent = await chat.loadRecentMessages('order');
   check('same_second',true,recent.first.sentAt==recent.last.sentAt);
   check('newest_burst_at_end','a_second',recent.last.messageId);
@@ -317,7 +318,8 @@ Future<void> verifyHistory() async {
   check('search_after_restart',1,(await chat.searchChatMessages(chatId:'search',query:'скопје')).length);
   check('search_deleted_hidden',0,(await chat.searchChatMessages(chatId:'receipts',query:'deleted')).length);
   check('offline_queue_retained',true,db.transportOutboxDao.stillPending('queued',message:true));
-  check('expired_queue_discarded',false,db.transportOutboxDao.stillPending('outdated',message:true));
+  check('expired_queue_ineligible',false,db.transportOutboxDao.stillPending('outdated',message:true));
+  check('expired_queue_discarded',true,(await db.transportOutboxDao.forMessageId('outdated')).isEmpty);
 }
 
 Future<void> main() async {

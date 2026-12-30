@@ -9,6 +9,7 @@ import '../../../core/theme/stellar_theme.dart';
 import '../../../core/windows/windows_window_controller.dart';
 import '../../state/app_providers.dart';
 import '../../state/app_lock_controller.dart';
+import '../../state/security_providers.dart';
 import '../../../domain/models/call_session.dart';
 import '../../../app/router.dart';
 
@@ -49,11 +50,17 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
     final keyStore = ref.read(platformKeyStoreProvider);
     final hasPin = await keyStore.hasPin();
-    ref.read(pinSetupRequiredProvider.notifier).state = !hasPin;
-
+    if (!mounted) return;
     final lockController = ref.read(appLockControllerProvider);
     await lockController.loadEnabledState();
+    if (!mounted) return;
+    final biometricEnabled = ref.read(biometricLockEnabledProvider);
+    // Windows Hello can be the only configured credential. This is a
+    // returning account even when Stellar has no separate PIN on disk.
+    ref.read(pinSetupRequiredProvider.notifier).state =
+        !hasPin && !(lockController.usesWindowsHello && biometricEnabled);
     await lockController.loadPinRequirementState();
+    if (!mounted) return;
     final pinRequiredOnOpen = ref.read(pinRequiredOnOpenProvider);
 
     // A call-only route does not unlock private application content.
@@ -65,9 +72,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
       final kind = session.kind == CallKind.video ? 'video' : 'voice';
       if (currentUri.path == '/call/$kind/${Uri.encodeComponent(session.localChatId)}') return;
     }
-
-    final biometricEnabled =
-        await lockController.isBiometricLockEnabled();
 
     if (biometricEnabled) {
       if (Platform.isWindows && await WindowsWindowController.instance.isInTray()) {
@@ -107,19 +111,22 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
   Future<void> _authenticate(bool hasPin) async {
     if (!mounted) return;
-    if (Platform.isWindows &&
+    final lockController = ref.read(appLockControllerProvider);
+    if (lockController.usesWindowsHello &&
         ref.read(callCoordinatorProvider).incomingOffer != null) {
-      context.go(hasPin ? '/unlock' : '/onboarding/app-lock');
+      context.go('/unlock');
       return;
     }
-    final authenticated = await ref.read(appLockControllerProvider).authenticate();
+    final authenticated = await lockController.authenticate();
     if (!mounted) return;
     if (authenticated) {
       context.go('/chats');
       return;
     }
     // A cancelled or failed prompt must not unlock the account.
-    context.go(hasPin ? '/unlock' : '/onboarding/app-lock');
+    context.go(hasPin || lockController.usesWindowsHello
+        ? '/unlock'
+        : '/onboarding/app-lock');
   }
 
   @override

@@ -8,10 +8,12 @@ import 'app_providers.dart';
 import 'security_providers.dart';
 
 class AppLockController {
-  AppLockController(this.ref);
+  AppLockController(this.ref, {LocalAuthentication? localAuth})
+      : _localAuth = localAuth ?? LocalAuthentication();
 
   final Ref ref;
-  final LocalAuthentication _localAuth = LocalAuthentication();
+  final LocalAuthentication _localAuth;
+  bool get usesWindowsHello => Platform.isWindows;
 
   static const _storageKey = 'stellar.biometric_lock_enabled';
   static const _pinRequiredOnOpenStorageKey =
@@ -69,7 +71,7 @@ class AppLockController {
         options: AuthenticationOptions(
           // Windows Hello can require a PIN or password as a device
           // credential, so allow the platform's configured authentication.
-          biometricOnly: !Platform.isWindows,
+          biometricOnly: !usesWindowsHello,
           stickyAuth: true,
         ),
       );
@@ -98,6 +100,11 @@ class AppLockController {
       final enabled = await isBiometricLockEnabled();
 
       if (!enabled) {
+        // A stale Windows Hello retry must never count as authentication.
+        if (usesWindowsHello) {
+          lock();
+          return false;
+        }
         ref.read(isUnlockedProvider.notifier).state = true;
         return true;
       }
@@ -105,7 +112,7 @@ class AppLockController {
       final authenticated = await _localAuth.authenticate(
         localizedReason: 'Unlock Stellar ECC',
         options: AuthenticationOptions(
-          biometricOnly: !Platform.isWindows,
+          biometricOnly: !usesWindowsHello,
           stickyAuth: true,
         ),
       );

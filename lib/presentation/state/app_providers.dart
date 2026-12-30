@@ -471,7 +471,7 @@ class LocalNicknameController extends StateNotifier<String?> {
     }
   }
 
-  Future<void> setNickname(String nickname) async {
+  Future<void> setNickname(String nickname, {bool waitForRelay = true}) async {
     final value = nickname.trim();
     if (value.isEmpty) {
       throw ArgumentError('Nickname cannot be empty');
@@ -484,7 +484,15 @@ class LocalNicknameController extends StateNotifier<String?> {
 
     await BlockedUsers.syncCalls(await BlockedUsers(_keyStore, value).read());
     state = value;
-    await _relayClient.connect(peer: value);
+    final connecting = _relayClient.connect(peer: value);
+    if (waitForRelay) {
+      await connecting;
+    } else {
+      // The directory has accepted registration and the nickname is durable.
+      // A transient relay outage must not send the user back to registration.
+      // RelayClient owns authenticated reconnects with backoff, as on startup.
+      unawaited(connecting.catchError((_) {}));
+    }
   }
 
   Future<void> clear() async {

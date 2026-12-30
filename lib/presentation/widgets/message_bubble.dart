@@ -4,13 +4,13 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:audioplayers/audioplayers.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter_linkify/flutter_linkify.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/security/reputation_service.dart';
+import '../../core/storage/user_file_export.dart';
 import '../../core/theme/stellar_theme.dart';
 import '../../l10n/stellar_translations.dart';
 import '../../domain/models/message.dart';
@@ -515,7 +515,7 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
     final extension = _extensionForMime(widget.mimeType);
     final fileName = 'attachment_${widget.blobId}.$extension';
 
-    await FilePicker.platform.saveFile(
+    await saveUserFile(
       dialogTitle: stellarText(context, "Save attachment"),
       fileName: fileName,
       bytes: bytes,

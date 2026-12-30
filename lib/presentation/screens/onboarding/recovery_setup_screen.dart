@@ -1,11 +1,9 @@
-import 'dart:typed_data';
-
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/security/account_recovery.dart';
+import '../../../core/storage/user_file_export.dart';
 import '../../../core/theme/stellar_theme.dart';
 import '../../../l10n/stellar_translations.dart';
 import '../../state/app_providers.dart';
@@ -57,10 +55,11 @@ class _RecoverySetupScreenState extends ConsumerState<RecoverySetupScreen> {
         registrationId: await identityStore.getLocalRegistrationId(),
         passphrase: passphrase,
       );
-      final savedPath = await FilePicker.platform.saveFile(
+      if (!mounted) return;
+      final savedPath = await saveUserFile(
         dialogTitle: stellarText(context, 'Save recovery file'),
         fileName: 'stellar-account-recovery.stellar',
-        bytes: Uint8List.fromList(backup.fileBytes),
+        bytes: backup.fileBytes,
       );
       if (savedPath == null) return;
       await ref.read(platformKeyStoreProvider).writeSecret(

@@ -38,6 +38,7 @@ class _AppLockSetupScreenState extends ConsumerState<AppLockSetupScreen> {
   }
 
   Future<void> _savePin() async {
+    if (_saving) return;
     final pin = _pinController.text;
     final confirm = _confirmController.text;
 
@@ -62,7 +63,17 @@ class _AppLockSetupScreenState extends ConsumerState<AppLockSetupScreen> {
     });
 
     final keyStore = ref.read(platformKeyStoreProvider);
-    await keyStore.setPin(pin);
+    try {
+      await keyStore.setPin(pin);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = stellarFriendlyError(context);
+        });
+      }
+      return;
+    }
 
     if (!mounted) return;
 

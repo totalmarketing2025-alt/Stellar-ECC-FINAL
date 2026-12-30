@@ -89,7 +89,7 @@ class _ChooseNicknameScreenState
 
       await ref
           .read(localNicknameProvider.notifier)
-          .setNickname(nickname);
+          .setNickname(nickname, waitForRelay: false);
 
       if (!mounted) return;
 

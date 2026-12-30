@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/stellar_theme.dart';
 import '../../../l10n/stellar_translations.dart';
 import '../../../domain/models/call_session.dart';
+import '../../state/app_lock_controller.dart';
 import '../../state/app_providers.dart';
 import '../../state/security_providers.dart';
 import '../../widgets/stellar_onboarding_background.dart';
@@ -20,6 +21,27 @@ class _PinUnlockScreenState extends ConsumerState<PinUnlockScreen> {
   final _pinController = TextEditingController();
   String? _error;
   bool _checking = false;
+  Future<bool>? _windowsPin;
+
+  @override
+  void initState() {
+    super.initState();
+    if (ref.read(appLockControllerProvider).usesWindowsHello) {
+      _windowsPin = ref.read(platformKeyStoreProvider).hasPin();
+    }
+  }
+
+  Future<void> _retryHello() async {
+    if (_checking) return;
+    setState(() => _checking = true);
+    final verified = await ref.read(appLockControllerProvider).authenticate();
+    if (!mounted) return;
+    if (verified) {
+      context.go('/chats');
+    } else {
+      setState(() => _checking = false);
+    }
+  }
 
   Future<void> _unlock() async {
     final pin = _pinController.text;
@@ -101,6 +123,52 @@ class _PinUnlockScreenState extends ConsumerState<PinUnlockScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final pin = _windowsPin;
+    if (pin == null) return _buildPin(context);
+    return FutureBuilder<bool>(
+      future: pin,
+      builder: (context, state) {
+        if (state.data == true) return _buildPin(context);
+        // A Windows Hello-only user must never be asked to guess a missing
+        // PIN or incur a failed attempt for cancelling a system prompt.
+        final waiting = _checking || state.connectionState != ConnectionState.done;
+        return Scaffold(
+          body: StellarOnboardingBackground(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.lock_outline, size: 48),
+                    const SizedBox(height: 16),
+                    Text(stellarText(context, 'Unlock Stellar ECC')),
+                    const SizedBox(height: 16),
+                    if (waiting)
+                      const CircularProgressIndicator()
+                    else if (state.hasError)
+                      FilledButton(
+                        onPressed: () => setState(() {
+                          _windowsPin = ref.read(platformKeyStoreProvider).hasPin();
+                        }),
+                        child: Text(stellarText(context, 'Try again')),
+                      )
+                    else
+                      FilledButton(
+                        onPressed: _retryHello,
+                        child: Text("Windows Hello · ${stellarText(context, 'Try again')}"),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPin(BuildContext context) {
     return Scaffold(
       body: StellarOnboardingBackground(
         child: SafeArea(

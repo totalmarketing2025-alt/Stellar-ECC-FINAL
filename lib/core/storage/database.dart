@@ -176,6 +176,10 @@ class StellarDatabase {
       CREATE INDEX IF NOT EXISTS idx_transport_outbox_due
       ON transport_outbox(next_attempt_at);
     ''');
+    db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_transport_outbox_message
+      ON transport_outbox(message_id);
+    ''');
   }
 
   // Exercise the actual schema on SQLite fixtures without introducing a
@@ -1476,6 +1480,16 @@ class MessageDao {
     return _db.select('SELECT message_id FROM message WHERE expires_at <= ?', [now]);
   }
 
+  // The uploader skips deleted messages, but an offline client might not
+  // flush for a long time. Retire matching unsent payloads in the same
+  // transaction. Keep independent controls and committed relay receipts.
+  void _retirePendingPayloads(String messageId) {
+    _db.execute('''
+      DELETE FROM transport_outbox WHERE message_id = ? AND state = 'pending'
+        AND transport_type IN ('message', 'message_receipt')
+    ''', [messageId]);
+  }
+
   /// Secure erase: overwrite the plaintext column with random garbage before
   /// the row delete, so freed SQLite pages don't retain recoverable content
   /// (belt-and-suspenders alongside PRAGMA secure_delete).
@@ -1485,6 +1499,7 @@ class MessageDao {
     try {
       // Existing databases have a self-reference without ON DELETE SET NULL.
       // Keep each reply and its own expiry, even if its parent expires first.
+      _retirePendingPayloads(messageId);
       _db.execute(
         'UPDATE message SET reply_to_id = NULL WHERE reply_to_id = ?',
         [messageId],
@@ -1523,6 +1538,7 @@ class MessageDao {
     final garbage = _randomGarbage(128);
     _db.execute('BEGIN IMMEDIATE');
     try {
+      _retirePendingPayloads(messageId);
       _db.execute(
         'UPDATE message SET body_plaintext = ?, is_deleted = 1, pending_reply_to_id = NULL '
         'WHERE message_id = ?',
@@ -1953,19 +1969,28 @@ class MediaBlobDao {
     if (_db.updatedRows != 1) throw StateError('Attachment message unavailable');
   }
 
-  List<Map<String, Object?>> pendingCleanup({String? messageId}) =>
-      messageId == null
-          ? _db.select('SELECT * FROM media_cleanup')
-          : _db.select('SELECT * FROM media_cleanup WHERE message_id = ?', [messageId]);
+  // An earlier Windows build could have queued an alias before shutdown.
+  // Check again when draining those orphan jobs after an upgrade.
+  List<Map<String, Object?>> pendingCleanup({String? messageId}) {
+    final rows = messageId == null
+        ? _db.select('SELECT * FROM media_cleanup')
+        : _db.select('SELECT * FROM media_cleanup WHERE message_id = ?', [messageId]);
+    if (p.style != p.Style.windows) return rows;
+    return rows.where((row) =>
+        row['message_id'] != '' ||
+        _db.select('SELECT 1 FROM media_blob WHERE blob_id = ? OR $_windowsPath LIMIT 1',
+            [row['blob_id'], row['file_path']]).isEmpty).toList(growable: false);
+  }
+
+  static const _windowsPath = "replace(file_path, char(92), '/') = "
+      "replace(?, char(92), '/') COLLATE NOCASE";
 
   // Older app versions could cascade the metadata before removing the
   // file. Do not enqueue a path or ID still referenced by any message.
   void enqueueIfUnreferenced(String blobId, String filePath) {
     // A legacy path may use forward slashes. Folder enumeration uses
     // backslashes on Windows. Never queue a live attachment under its alias.
-    const windowsPath = "replace(file_path, char(92), '/') = "
-        "replace(?, char(92), '/') COLLATE NOCASE";
-    final samePath = p.style == p.Style.windows ? windowsPath : 'file_path = ?';
+    final samePath = p.style == p.Style.windows ? _windowsPath : 'file_path = ?';
     _db.execute('''
       INSERT OR IGNORE INTO media_cleanup (blob_id, message_id, file_path)
       SELECT ?, '', ? WHERE NOT EXISTS (

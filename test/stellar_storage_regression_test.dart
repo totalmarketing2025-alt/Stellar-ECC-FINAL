@@ -260,7 +260,44 @@ void main() {
     final dao = store.mediaBlobDao;
     dao.enqueueIfUnreferenced('alias', 'c:/stellar/MEDIA/active.enc');
     expect(dao.pendingCleanup(), isEmpty);
+    expect(db.select('SELECT * FROM media_cleanup'), isEmpty);
+    db.execute("INSERT INTO media_cleanup(blob_id,message_id,file_path) "
+        "VALUES('legacy-alias','','C:/Stellar/media/active.enc')");
+    expect(dao.pendingCleanup(), isEmpty);
     dao.enqueueIfUnreferenced('orphan', 'c:/stellar/media/orphan.enc');
     expect(dao.pendingCleanup().single['blob_id'], 'orphan');
   }, skip: !Platform.isWindows);
+
+  for (final purge in [false, true]) {
+    test('retire offline payloads while preserving independent control rows (purge=$purge)', () async {
+      await add('m');
+      await add('other');
+      final queue = TransportOutboxDao(db);
+      for (final kind in ['message', 'message_receipt', 'ack', 'control', 'other', 'sent']) {
+        await queue.enqueue(
+          messageId: kind == 'other' ? 'other' : 'm',
+          transportId: kind,
+          transportType: ['sent', 'other'].contains(kind) ? 'message' : kind,
+          deliveryToken: Uint8List(16),
+          recipientRoute: 'bob',
+          envelopeBytes: Uint8List(10),
+          createdAt: 1,
+        );
+      }
+      await queue.markRelaySent('sent');
+      if (purge) {
+        db.execute("CREATE TRIGGER fail_delete BEFORE DELETE ON message "
+            "BEGIN SELECT RAISE(ABORT,'simulated'); END");
+        await expectLater(messages.secureDelete('m'), throwsA(isA<SqliteException>()));
+        expect(await queue.forMessageId('m'), hasLength(5));
+        db.execute('DROP TRIGGER fail_delete');
+        await messages.secureDelete('m');
+      } else {
+        await messages.markDeletedForEveryone('m');
+      }
+      expect((await queue.forMessageId('m')).map((r) => r['transport_id']),
+          unorderedEquals(['ack', 'control', 'sent']));
+      expect(await queue.forMessageId('other'), hasLength(1));
+    });
+  }
 }
