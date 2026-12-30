@@ -1,0 +1,53 @@
+name: Stellar 60 Windows A + Windows B + Android 15
+on:
+  push:
+    branches: [fix/stellar-windows-60]
+    paths: ['qa/peer.dart', 'qa/bridge.py', 'qa/exchange.cjs', 'qa/run.cjs', 'qa/action.yml', 'qa/android.sh', 'qa/windows.ps1', '.github/workflows/stellar-peers.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+jobs:
+  peer:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - {role: wina, host: windows-2022}
+          - {role: winb, host: windows-2022}
+          - {role: android, host: ubuntu-24.04}
+    name: ${{ matrix.role }}
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 36
+    env:
+      PEER: ${{ matrix.role }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare workflow-scoped transport
+        run: npm install --prefix qa --ignore-scripts --no-audit --no-fund @actions/artifact@6.3.1
+      - uses: actions/setup-java@v4
+        if: matrix.role == 'android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter gen-l10n
+      - run: dart analyze --no-fatal-warnings qa/peer.dart
+      - name: Build native Windows QA client
+        if: matrix.role != 'android'
+        run: flutter build windows --debug --no-pub --dart-define=STELLAR_DISPOSABLE_QA=true -t qa/peer.dart
+      - name: Build native Android QA client
+        if: matrix.role == 'android'
+        run: flutter build apk --debug --no-pub --target-platform android-x64 --dart-define=STELLAR_DISPOSABLE_QA=true -t qa/peer.dart
+      - name: Exercise Signal, persistent sessions, attachments, encrypted control frames and native SDP
+        uses: ./qa

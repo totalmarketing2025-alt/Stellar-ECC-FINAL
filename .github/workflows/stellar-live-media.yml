@@ -1,0 +1,71 @@
+name: Stellar Windows live loopback media
+on:
+  push:
+    branches: [fix/stellar-windows-60]
+    paths: ['.github/workflows/stellar-live-media.yml', 'qa/media.ps1', 'qa/source.dart', 'qa/prepare_media.py', 'qa/media_server.py', 'qa/custom_audio.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-rtp:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [release-sdk, custom-pcm]
+    runs-on: windows-2022
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 57a09744cdb31abc0795ee64523efe2605b5fd83
+          path: source-lab
+          persist-credentials: false
+          sparse-checkout: qa
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: 'python -m pip install --only-binary=:all: aiortc==1.14.0'
+      - name: Attach test tracks and isolated desktop process IDs
+        run: python qa/prepare_media.py
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - if: matrix.variant == 'custom-pcm'
+        run: |
+          Set-Content -Path pubspec_overrides.yaml -Encoding ascii -Value "dependency_overrides:`n  flutter_webrtc: 1.8.0"
+      - run: flutter pub get
+      - name: Add generated test tone to disposable WebRTC copy
+        if: matrix.variant == 'custom-pcm'
+        run: python qa/custom_audio.py
+      - if: matrix.variant == 'custom-pcm'
+        run: flutter pub get --offline
+      - run: flutter gen-l10n
+      - run: dart analyze --no-fatal-warnings qa/pair.dart lib/core/calls/qa_source.dart
+      - run: flutter build windows --debug --no-pub -t qa/pair.dart
+      - name: Check for active Windows audio endpoints
+        run: |
+          foreach ($name in 'AudioEndpointBuilder','Audiosrv') {
+            $svc = Get-Service $name -ErrorAction SilentlyContinue
+            if ($svc -and $svc.Status -ne 'Running') {
+              Set-Service $name -StartupType Manual
+              Start-Service $name
+            }
+            Get-Service $name | Select-Object Name, Status
+          }
+          $endpoints = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue)
+          Write-Host "Windows audio endpoint count $($endpoints.Count)"
+      - name: Check signed calls, packet and frame counts, media controls and teardown
+        run: ./qa/media.ps1
+      - name: Keep only sanitized counters
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-rtp-${{ matrix.variant }}
+          path: qa-results/media.json
+          if-no-files-found: ignore
+          retention-days: 5
