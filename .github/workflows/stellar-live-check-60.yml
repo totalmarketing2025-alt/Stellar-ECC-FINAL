@@ -1,0 +1,89 @@
+name: Verify public Stellar Android download 60
+on:
+  push:
+    branches: [qa/stellar-live-check-60]
+    paths: ['.github/workflows/stellar-live-check-60.yml']
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - name: Match the public download with the verified package and check six locales
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -u - <<'PY'
+          import json, re, hashlib, time, urllib.request, urllib.error, urllib.parse, concurrent.futures
+          from html.parser import HTMLParser
+
+          root='https://www.stellarecc.com'
+          release='https://github.com/totalmarketing2025-alt/Stellar-ECC-FINAL/releases/download/v0.2.3%2B60/app-release.apk'
+          expected={"bytes":156804857,"certificateSha256":"0149d51958c64c81acd1cf35e4ef62f17fbf9bfabb98cf90d3dd45d369c1a665","minSdk":26,"package":"ecc.stellar.app","sha256":"6c4c43745d8c9a61574a8206e08bae90eb8f1a2e1719643c1c8ef5bb4b8079be","targetSdk":36,"version":"0.2.3+60"}
+          def req(url):
+              return urllib.request.Request(url,headers={'User-Agent':'Stellar-Release-Validation/60','Cache-Control':'no-cache'})
+          def fetch(url):
+              with urllib.request.urlopen(req(url),timeout=20) as r:
+                  assert r.getcode()==200 and r.url.startswith('https://')
+                  return r.read(450000).decode()
+          class Links(HTMLParser):
+              def __init__(self,html):
+                  super().__init__()
+                  self.hrefs=[]
+                  self.feed(html)
+              def handle_starttag(self,tag,attrs):
+                  if tag=='a': self.hrefs.append(dict(attrs).get('href') or '')
+          def check(path):
+              s=fetch(root+path)
+              v=expected['version']
+              assert v in s and '0.2.0+57' not in s,(path,'version')
+              links=Links(s).hrefs
+              apks=[u for u in links if u.endswith('.apk')]
+              exes=[u for u in links if u.endswith('.exe')]
+              if path.endswith('download'):
+                  assert apks==[release] and release+'.sha256' in links,(path,'apk links')
+                  assert expected['sha256'] in s and str(expected['bytes']) in s,(path,'verification')
+                  assert '0.1.16+56' in s and len(exes)==1,(path,'Windows')
+              else:
+                  assert not apks and not exes and path+'download' in links,(path,'navigation')
+              return path
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          def check_redirect():
+              try:
+                  urllib.request.build_opener(NoRedirect).open(req(root+'/android/stellar.apk'),timeout=20).close()
+              except urllib.error.HTTPError as err:
+                  assert err.code==302 and urllib.parse.unquote(err.headers.get('Location',''))==urllib.parse.unquote(release),('redirect',err.code)
+              else:
+                  raise AssertionError('missing APK redirect')
+          def public_file():
+              assert fetch(release+'.sha256').split()==[expected['sha256'],'app-release.apk']
+              assert json.loads(fetch(release.rsplit('/',1)[0]+'/android-release.json'))==expected
+              h=hashlib.sha256()
+              n=0
+              with urllib.request.urlopen(req(release),timeout=120) as r:
+                  assert r.status==200 and r.url.startswith('https://')
+                  while data:=r.read(1024*1024):
+                      h.update(data)
+                      n+=len(data)
+                      assert n<=expected['bytes']
+              assert h.hexdigest()==expected['sha256'] and n==expected['bytes']
+              print('STELLAR_PUBLIC verified APK, checksum and metadata',n,h.hexdigest())
+          public_file()
+          pages=[prefix+suffix for prefix in ['/','/mk/','/sq/','/ru/','/fr/','/it/'] for suffix in ['','download']]
+          for attempt in range(1,13):
+              try:
+                  real=json.loads(fetch(root+'/android-release.json'))
+                  assert real==expected,('site metadata version',real.get('version'))
+                  check_redirect()
+                  with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                      good=list(pool.map(check,pages))
+                  print('STELLAR_SITE',len(good),'verified',good)
+                  print('STELLAR_SITE verified version, metadata, redirect, Windows, APK links and navigation')
+                  break
+              except (AssertionError,ValueError,OSError) as e:
+                  print('STELLAR_SITE attempt',attempt,type(e).__name__,str(e)[:90])
+                  if attempt==12: raise
+                  time.sleep(20)
+          PY
