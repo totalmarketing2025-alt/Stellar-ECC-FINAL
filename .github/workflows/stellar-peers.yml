@@ -2,7 +2,7 @@ name: Stellar 60 Windows A + Windows B + Android 15
 on:
   push:
     branches: [fix/stellar-windows-60]
-    paths: ['qa/peer.dart', 'qa/bridge.py', 'qa/exchange.cjs', 'qa/run.cjs', 'qa/action.yml', 'qa/android.sh', 'qa/windows.ps1', '.github/workflows/stellar-peers.yml']
+    paths: ['pubspec.yaml', 'pubspec.lock', 'lib/core/storage/**', 'lib/core/calls/**', 'lib/core/crypto/**', 'qa/peer.dart', 'qa/bridge.py', 'qa/exchange.cjs', 'qa/run.cjs', 'qa/action.yml', 'qa/android.sh', 'qa/windows.ps1', '.github/workflows/stellar-peers.yml']
   workflow_dispatch:
 
 permissions:

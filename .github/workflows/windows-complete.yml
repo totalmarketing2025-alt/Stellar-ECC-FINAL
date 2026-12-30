@@ -2,7 +2,7 @@ name: Stellar Windows installer and desktop lifecycle
 on:
   push:
     branches: [fix/stellar-windows-60]
-    paths: ['.github/workflows/windows-complete.yml', 'windows/**', 'qa/install_cycle.ps1', 'qa/repeat.ps1']
+    paths: ['pubspec.yaml', 'pubspec.lock', 'lib/**', '.github/workflows/windows-complete.yml', 'windows/**', 'qa/install_cycle.ps1', 'qa/repeat.ps1']
   workflow_dispatch:
 permissions:
   contents: read
@@ -66,6 +66,9 @@ jobs:
           $old = Join-Path $env:RUNNER_TEMP 'StellarECCSetup-0.1.16-x64.exe'
           Invoke-WebRequest -Uri 'https://github.com/totalmarketing2025-alt/Stellar-ECC-FINAL/releases/download/windows-test-0.1.16-56/StellarECCSetup-0.1.16-x64.exe' -OutFile $old
           ./qa/install_cycle.ps1 -PreviousInstaller $old
+          $pkg = Get-Item 'dist/StellarECCSetup-0.2.3-x64.exe'
+          Write-Host "QA installer x64 $($pkg.Length) bytes SHA256 $((Get-FileHash $pkg.FullName).Hash)"
+          "Tested commit $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
       - name: Repeat desktop activation and exit
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ./qa/repeat.ps1
