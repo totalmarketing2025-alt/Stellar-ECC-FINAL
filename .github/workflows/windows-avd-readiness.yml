@@ -3,12 +3,16 @@ on:
   push:
     branches: [fix/stellar-windows-60]
     paths: ['.github/workflows/windows-avd-readiness.yml']
-permissions: {}
+permissions:
+  contents: read
 jobs:
   readiness:
     runs-on: windows-2025
-    timeout-minutes: 6
+    timeout-minutes: 12
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Check the optional hypervisor and Android Emulator
         shell: pwsh
         run: |
@@ -21,3 +25,5 @@ jobs:
           }
           & $exe -accel-check
           if ($LASTEXITCODE) { throw 'This Windows image cannot accelerate a second guest' }
+      - run: ./qa/boot-win-avd.ps1 -Prepare
+      - run: ./qa/boot-win-avd.ps1 -Probe
