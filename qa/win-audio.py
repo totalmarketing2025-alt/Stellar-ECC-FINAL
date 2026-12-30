@@ -272,6 +272,28 @@ def default_endpoint(stack, enum, flow, role):
     return dev
 
 
+def enumerator(stack):
+    hr(OLE.CoInitializeEx(None, 0), "CoInitializeEx")
+    stack.callback(OLE.CoUninitialize)
+    enum = P()
+    hr(create_com(guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), None, 23,
+                  guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), byref(enum)), "MMDeviceEnumerator")
+    stack.callback(com, enum, 2)
+    return enum
+
+
+def verify_inputs(enum, expected=1):
+    with ExitStack() as tmp:
+        inputs = acquire(tmp, enum, 3, D(1), D(1))  # eCapture, DEVICE_STATE_ACTIVE
+        n = D()
+        com(inputs, 3, byref(n))
+        if n.value != expected:
+            raise RuntimeError(f"Refusing unexpected active audio inputs: {n.value}, expected {expected}")
+        if expected:
+            for role in (0, 2):
+                default_endpoint(tmp, enum, 1, role)
+
+
 def open_stream(stack, dev, flow):
     client = acquire(stack, dev, 3, guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), D(23), None)
     fmt = P()
@@ -299,12 +321,7 @@ def open_stream(stack, dev, flow):
 
 def probe(router):
     with ExitStack() as stack:
-        hr(OLE.CoInitializeEx(None, 0), "CoInitializeEx")
-        stack.callback(OLE.CoUninitialize)
-        enum = P()
-        hr(create_com(guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), None, 23,
-                      guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), byref(enum)), "MMDeviceEnumerator")
-        stack.callback(com, enum, 2)
+        enum = enumerator(stack)
         deadline = time.monotonic() + 28
         while True:
             router.check()
@@ -319,6 +336,15 @@ def probe(router):
                     raise
                 time.sleep(.3)
         print("PASS Default console and communication devices are the QA endpoints")
+        verify_inputs(enum)
+        Path("win-audio-endpoints").touch(exist_ok=False)
+        deadline = time.monotonic() + 35
+        while not Path("win-audio-consent").exists():
+            router.check()
+            if time.monotonic() > deadline or Path("win-audio-stop").exists():
+                raise RuntimeError("No consent for virtual microphone preflight")
+            time.sleep(.1)
+        verify_inputs(enum)
         output, render, out_channels, capacity = open_stream(stack, devices[0], 0)
         _, capture, in_channels, _ = open_stream(stack, devices[1], 1)
         wave = tone(600, out_channels, "f") * (capacity // PERIOD + 1)
@@ -360,6 +386,12 @@ def probe(router):
 
 
 def main():
+    if sys.argv[1:] in (["--assert-input"], ["--assert-empty"]):
+        expected = int(sys.argv[1] == "--assert-input")
+        with ExitStack() as stack:
+            verify_inputs(enumerator(stack), expected)
+        print("PASS Only the QA microphone is active" if expected else "PASS No active recording devices")
+        return
     media = "--media" in sys.argv[1:]
     with ExitStack() as stack:
         audio = Router(stack)
@@ -368,12 +400,18 @@ def main():
         # Stellar. The media step requires fresh signal on the render endpoint.
         time.sleep(1)
         audio.check()
+        enum = enumerator(stack)
+        verify_inputs(enum)
+        recheck = time.monotonic() + 2
         Path("win-audio-ready").touch(exist_ok=False)
         deadline = time.monotonic() + 1080
         while not Path("win-audio-stop").exists():
             if time.monotonic() >= deadline:
                 raise TimeoutError("Windows audio fixture lifetime exceeded")
             audio.check()
+            if time.monotonic() >= recheck:
+                verify_inputs(enum)
+                recheck = time.monotonic() + 2
             if media and not audio.start_media.is_set() and Path("alice-ready").is_file():
                 audio.start_media.set()
             time.sleep(.1)

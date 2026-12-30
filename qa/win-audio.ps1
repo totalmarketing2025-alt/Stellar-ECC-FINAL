@@ -1,5 +1,6 @@
 # Disposable hosted runner only. Never alter driver-signing rules, certificate
-# stores, device defaults, or microphone privacy settings. No driver in Stellar.
+# stores, device defaults or managed policy. Standard mic consent exists only
+# for the test and only with the synthetic source as the sole active input.
 [CmdletBinding()]
 param([switch]$DriverOnly, [switch]$Media, [switch]$Android)
 
@@ -36,13 +37,97 @@ function Invoke-RouterMsi([string]$Operation) {
     } finally { $child.Dispose() }
 }
 
+function Assert-MicrophonePolicy {
+    foreach ($path in 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy',
+            'HKCU:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy',
+            'HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Privacy') {
+        if (!(Test-Path -LiteralPath $path)) { continue }
+        $registry = Get-Item -LiteralPath $path
+        foreach ($name in $registry.GetValueNames()) {
+            if ($name -notmatch 'Microphone') { continue }
+            $setting = $registry.GetValue($name)
+            if ($name -eq 'LetAppsAccessMicrophone' -and $setting -in 0, 1) { continue }
+            if ($name -match 'ForceDenyUnsigned$' -and $setting -eq 0) { continue }
+            throw 'Managed microphone setting detected. Test cannot change it.'
+        }
+    }
+    Write-Host 'PASS No restrictive microphone policy detected.'
+}
+
+function Enable-TestInput {
+    Assert-MicrophonePolicy
+    $base = 'SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
+    $paths = [ordered]@{
+        Device = "HKLM:\$base"
+        User = "HKCU:\$base"
+        Desktop = "HKCU:\$base\NonPackaged"
+    }
+    foreach ($scope in $paths.Keys) {
+        $path = $paths[$scope]
+        $exists = Test-Path -LiteralPath $path
+        $value = $null
+        if ($exists) {
+            $key = Get-Item -LiteralPath $path
+            $value = $key.GetValue('Value')
+            if ($null -ne $value -and ($key.GetValueKind('Value') -ne 'String' -or
+                    $value -notin 'Allow', 'Deny', 'Prompt')) { throw 'Unknown microphone setting.' }
+        }
+        $previous = if ($null -eq $value) { 'unspecified' } else { $value }
+        Write-Host "Virtual input consent $scope = $previous."
+        if ($value -eq 'Allow') { continue }
+        $saved.Add([pscustomobject]@{ Path=$path; Scope=$scope; Existed=$exists; Value=$value })
+        if (!$exists) { [void](New-Item -Path $path -Force) }
+        [void](New-ItemProperty -LiteralPath $path -Name Value -PropertyType String -Value Allow -Force)
+        if ((Get-ItemPropertyValue -LiteralPath $path -Name Value) -ne 'Allow') {
+            throw 'Virtual input consent was not applied.'
+        }
+        Write-Host "Temporary virtual microphone opt-in for $scope."
+    }
+}
+
+function Restore-TestInput {
+    $failed = $false
+    for ($index = $saved.Count - 1; $index -ge 0; $index--) {
+        $old = $saved[$index]
+        try {
+            if ($null -ne $old.Value) {
+                [void](New-ItemProperty -LiteralPath $old.Path -Name Value -PropertyType String -Value $old.Value -Force)
+            } elseif (Test-Path -LiteralPath $old.Path) {
+                $key = Get-Item -LiteralPath $old.Path
+                if ($key.GetValueNames() -contains 'Value') {
+                    Remove-ItemProperty -LiteralPath $old.Path -Name Value
+                }
+                # Preserve any usage metadata Windows created during the test.
+                if (!$old.Existed -and !$key.SubKeyCount -and !$key.ValueCount) {
+                    Remove-Item -LiteralPath $old.Path
+                }
+            }
+            if ((Test-Path -LiteralPath $old.Path) -and
+                    (Get-Item -LiteralPath $old.Path).GetValue('Value') -ne $old.Value) {
+                throw 'Consent state mismatch.'
+            }
+            Write-Host "Restored microphone setting for $($old.Scope)."
+        } catch {
+            $failed = $true
+            Write-Warning "Failed restoring $($old.Scope) microphone setting."
+        }
+    }
+    if ($failed) { throw 'Virtual microphone consent cleanup failed.' }
+}
+
 function Invoke-StellarAudioProbe {
+    $saved = [Collections.Generic.List[object]]::new()
+    $endpoints = Join-Path $root 'win-audio-endpoints'
+    $consent = Join-Path $root 'win-audio-consent'
     $ready = Join-Path $root 'win-audio-ready'
     $stop = Join-Path $root 'win-audio-stop'
-    if ((Test-Path -LiteralPath $ready) -or (Test-Path -LiteralPath $stop)) {
-        throw 'Stale Windows audio markers.'
+    foreach ($marker in $ready, $stop, $endpoints, $consent) {
+        if (Test-Path -LiteralPath $marker) { throw 'Stale Windows audio markers.' }
     }
     $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+    $probe = Join-Path $PSScriptRoot 'win-audio.py'
+    & $python $probe --assert-empty
+    if ($LASTEXITCODE) { throw 'Expected an isolated VM without microphones.' }
     $options = @('-u', 'qa/win-audio.py')
     if ($Media) { $options += '--media' }
     $child = Start-Process -FilePath $python -ArgumentList $options -WorkingDirectory $root -NoNewWindow -PassThru
@@ -50,10 +135,18 @@ function Invoke-StellarAudioProbe {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while (!(Test-Path -LiteralPath $ready -PathType Leaf)) {
             if ($child.WaitForExit(200)) { throw "Windows audio probe stopped (exit $($child.ExitCode))." }
+            if ((Test-Path -LiteralPath $endpoints) -and !(Test-Path -LiteralPath $consent)) {
+                & $python $probe --assert-input
+                if ($LASTEXITCODE -or $child.HasExited) { throw 'Unverified virtual input.' }
+                Enable-TestInput
+                [IO.File]::WriteAllText($consent, 'checked')
+            }
             if ($timer.Elapsed.TotalSeconds -gt 90) { throw 'Windows audio probe readiness timed out.' }
         }
         if ($Android) {
             & (Join-Path $PSScriptRoot 'boot-win-avd.ps1')
+            & $python $probe --assert-input
+            if ($LASTEXITCODE) { throw 'Unexpected input device after guest startup.' }
             if ($child.HasExited) { throw "Windows audio stopped during Android boot (exit $($child.ExitCode))." }
         }
         if ($Media) { & (Join-Path $PSScriptRoot 'media.ps1') -Android:$Android }
@@ -67,7 +160,8 @@ function Invoke-StellarAudioProbe {
             $status = $child.ExitCode
         } finally {
             $child.Dispose()
-            foreach ($path in $ready, $stop) {
+            Restore-TestInput
+            foreach ($path in $ready, $stop, $endpoints, $consent) {
                 if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -Force -LiteralPath $path }
             }
         }
