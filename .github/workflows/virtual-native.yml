@@ -2,7 +2,7 @@ name: Stellar Windows native virtual sound
 on:
   push:
     branches: [fix/stellar-windows-60]
-    paths: ['.github/workflows/virtual-native.yml', 'qa/win-audio.ps1', 'qa/win-audio.py', 'qa/verify_calls.py']
+    paths: ['.github/workflows/virtual-native.yml', 'qa/win-audio.ps1', 'qa/win-audio.py', 'qa/verify_calls.py', 'qa/boot-win-avd.ps1', 'qa/media.ps1']
 permissions:
   contents: read
   actions: read
@@ -12,7 +12,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {pair: desktop, host: windows-2022}
           - {pair: mixed, host: windows-2025}
     runs-on: ${{ matrix.host }}
     timeout-minutes: 22

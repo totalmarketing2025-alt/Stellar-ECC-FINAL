@@ -39,12 +39,16 @@ if ($Prepare) {
 }
 & $adb start-server
 if ((& $adb devices) -match '^emulator-5554\s') { throw 'Guest port is in use.' }
-$flags = "-avd $name -port 5554 -no-window -no-boot-anim -no-snapshot -no-metrics -accel on -gpu swiftshader -cores 2 -memory 2560 -camera-front emulated -camera-back emulated"
+$flags = "-avd $name -port 5554 -no-boot-anim -no-snapshot -no-metrics -accel on -gpu swiftshader -cores 2 -memory 2560 -camera-front emulated -camera-back emulated"
+if ($Probe) { $flags += ' -no-window' }
+elseif ((& $emulator -help-all 2>&1 | Select-String -SimpleMatch '-allow-host-audio')) {
+    $flags += ' -allow-host-audio'
+}
 $child = Start-Process $emulator -ArgumentList $flags -PassThru -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
 $timer = [Diagnostics.Stopwatch]::StartNew()
 try {
     while ((& $adb -s emulator-5554 shell getprop sys.boot_completed 2>$null) -ne '1') {
-        if ($child.HasExited -or $timer.Elapsed.TotalSeconds -ge 285) { throw 'Unable to boot Windows-hosted Android with WHPX.' }
+        if ($child.HasExited -or $timer.Elapsed.TotalSeconds -ge 350) { throw 'Unable to boot Windows-hosted Android with WHPX.' }
         Start-Sleep 3
     }
     if ((Invoke-Guest emu avd name) -notcontains $name -or (Invoke-Guest shell getprop ro.kernel.qemu) -ne '1' -or

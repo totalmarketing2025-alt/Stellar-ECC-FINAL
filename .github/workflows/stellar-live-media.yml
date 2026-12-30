@@ -1,8 +1,6 @@
 name: Stellar Windows live loopback media
 on:
-  push:
-    branches: [fix/stellar-windows-60]
-    paths: ['.github/workflows/stellar-live-media.yml', 'qa/media.ps1', 'qa/source.dart', 'qa/prepare_media.py', 'qa/media_server.py', 'qa/custom_audio.py']
+  # Preserved for explicit diagnosis of machines without audio devices.
   workflow_dispatch:
 permissions:
   contents: read

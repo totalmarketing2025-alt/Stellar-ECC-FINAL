@@ -105,9 +105,62 @@ try {
         [void](Invoke-MediaDevice @('reverse', '--no-rebind', 'tcp:18782', 'tcp:18782'))
         $reverse = $true
         $launched = $true
-        $launch = Invoke-MediaDevice @('shell', 'am', 'start', '-W', '-n', 'ecc.stellar.app/.MainActivity')
-        if ($launch -notmatch '(?m)^Status:\s+ok\s*$') { throw 'Android media client did not launch.' }
-        Write-Host 'Android media client started.'
+        # Android's am start -W may report a cold-start timeout while the
+        # debug Flutter engine is loading under WHPX. The call broker still
+        # requires the client's registration, platform and all measurements.
+        $launch = Invoke-MediaDevice @('shell', 'am', 'start', '-n', 'ecc.stellar.app/.MainActivity')
+        if ($launch -match '(?im)^Error|Exception') { throw 'Android rejected the activity.' }
+        $seen = $false
+        for ($i = 0; $i -lt 30; $i++) {
+            Assert-MediaClients
+            $running = Invoke-MediaDevice @('shell', 'ps', '-A', '-o', 'NAME')
+            if ($running -match '(?m)^\s*ecc\.stellar\.app\s*
+    } else {
+        Start-WindowsMediaClient
+    }
+    # A client may exit successfully just before the server finishes closing its tracks.
+    while (!$server.WaitForExit(250)) { Assert-MediaClients -Completing }
+    if ($server.ExitCode -ne 0) { throw "Media verification failed (exit $($server.ExitCode))." }
+    Assert-MediaClients -Completing
+    if (!(Test-Path -LiteralPath $report -PathType Leaf) -or (Get-Item -LiteralPath $report).Length -lt 2) {
+        throw 'Missing media test results.'
+    }
+    $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+    if ($result.ok -ne $true -or $result.done.Count -ne 2) { throw 'Incomplete media test results.' }
+    Write-Host 'Required media scenarios completed.'
+} finally {
+    $cleanupFailed = $false
+    if ($launched) {
+        try { [void](Invoke-MediaDevice @('shell', 'am', 'force-stop', 'ecc.stellar.app') -Cleanup) }
+        catch { $cleanupFailed = $true }
+    }
+    if ($reverse) {
+        try { [void](Invoke-MediaDevice @('reverse', '--remove', 'tcp:18782') -Cleanup) }
+        catch { $cleanupFailed = $true }
+    }
+    foreach ($child in ($clients.ToArray() + @($server))) {
+        if ($null -eq $child) { continue }
+        try {
+            if (!$child.HasExited) {
+                try { $child.Kill($true) } catch [InvalidOperationException] { if (!$child.HasExited) { throw } }
+                if (!$child.WaitForExit(5000)) { $cleanupFailed = $true }
+            }
+        } catch {
+            $cleanupFailed = $true
+        } finally {
+            $child.Dispose()
+        }
+    }
+    foreach ($marker in $ready, $joined) {
+        if (Test-Path -LiteralPath $marker -PathType Leaf) { Remove-Item -LiteralPath $marker -Force }
+    }
+    if ($cleanupFailed) { throw 'Media process cleanup failed.' }
+}
+) { $seen = $true; break }
+            Start-Sleep -Seconds 1
+        }
+        if (!$seen) { throw 'Application process not found.' }
+        Write-Host 'Android process started. Awaiting registration.'
     } else {
         Start-WindowsMediaClient
     }
