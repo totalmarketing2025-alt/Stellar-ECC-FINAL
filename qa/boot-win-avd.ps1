@@ -68,6 +68,11 @@ try {
         }
         Invoke-Guest logcat -c
     }
+    if (!$Probe) {
+        Invoke-Guest shell svc bluetooth disable
+        & $adb -s emulator-5554 shell cmd media_session volume --stream 0 --set 5 | Out-Null
+        & $adb -s emulator-5554 shell cmd media_session volume --stream 3 --set 12 | Out-Null
+    }
     $action = if ($env:STELLAR_AVD_PCM -eq '1') { 'hostmicoff' } else { 'hostmicon' }
     $status = Invoke-Guest emu avd $action
     if ($status -match 'KO|unknown|error|unsupported') { throw 'Emulator did not enable the virtual input.' }

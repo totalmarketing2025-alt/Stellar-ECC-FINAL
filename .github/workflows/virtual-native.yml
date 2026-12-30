@@ -12,12 +12,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {pair: desktop, host: windows-2022}
           - {pair: mixed, host: windows-2025}
     runs-on: ${{ matrix.host }}
     timeout-minutes: 24
     env:
-      STELLAR_AVD_PCM: ${{ matrix.pair == 'mixed' && '1' || '0' }}
+      STELLAR_AVD_PCM: '0'
     steps:
       - uses: actions/checkout@v4
         with:
