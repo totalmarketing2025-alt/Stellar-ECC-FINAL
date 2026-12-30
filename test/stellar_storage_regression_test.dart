@@ -246,4 +246,21 @@ void main() {
       expect(await file.exists(), isTrue);
     }
   });
+
+  test('orphan cleanup preserves a referenced Windows path alias', () async {
+    await add('keep');
+    const file = r'C:\Stellar\media\active.enc';
+    await store.mediaBlobDao.insert(
+      blobId: 'active',
+      messageId: 'keep',
+      mimeType: 'application/octet-stream',
+      filePath: file,
+      expiresAt: MessageDao.neverExpiresAt,
+    );
+    final dao = store.mediaBlobDao;
+    dao.enqueueIfUnreferenced('alias', 'c:/stellar/MEDIA/active.enc');
+    expect(dao.pendingCleanup(), isEmpty);
+    dao.enqueueIfUnreferenced('orphan', 'c:/stellar/media/orphan.enc');
+    expect(dao.pendingCleanup().single['blob_id'], 'orphan');
+  }, skip: !Platform.isWindows);
 }

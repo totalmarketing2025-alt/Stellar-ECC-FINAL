@@ -1961,10 +1961,15 @@ class MediaBlobDao {
   // Older app versions could cascade the metadata before removing the
   // file. Do not enqueue a path or ID still referenced by any message.
   void enqueueIfUnreferenced(String blobId, String filePath) {
+    // A legacy path may use forward slashes. Folder enumeration uses
+    // backslashes on Windows. Never queue a live attachment under its alias.
+    const windowsPath = "replace(file_path, char(92), '/') = "
+        "replace(?, char(92), '/') COLLATE NOCASE";
+    final samePath = p.style == p.Style.windows ? windowsPath : 'file_path = ?';
     _db.execute('''
       INSERT OR IGNORE INTO media_cleanup (blob_id, message_id, file_path)
       SELECT ?, '', ? WHERE NOT EXISTS (
-        SELECT 1 FROM media_blob WHERE blob_id = ? OR file_path = ?
+        SELECT 1 FROM media_blob WHERE blob_id = ? OR $samePath
       )
     ''', [blobId, filePath, blobId, filePath]);
   }

@@ -1,0 +1,4 @@
+# Several Flutter source contract tests intentionally compare multiline Dart.
+*.dart text eol=lf
+*.cmake text eol=lf
+*.sh text eol=lf

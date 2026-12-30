@@ -1,0 +1,83 @@
+name: Stellar Windows offline feature checks
+on:
+  push:
+    branches: [fix/stellar-windows-60]
+    paths: ['.github/workflows/stellar-windows-regression.yml', 'lib/**', 'test/**', '.gitattributes']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  desktop-tests:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Windows desktop services
+        shell: pwsh
+        run: |
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) {
+            Start-Process "$env:WINDIR\explorer.exe" -ErrorAction Continue
+            Start-Sleep -Seconds 8
+          }
+          Get-Process -Id $PID | Select-Object ProcessName,SessionId
+          Get-Service -Name Wpn* -ErrorAction SilentlyContinue | Select-Object Name,Status
+      - name: Check notification callbacks and reversible login preference
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cl /std:c++17 /EHsc /W4 /WX /wd4100 /utf-8 /DSTELLAR_TOAST_TESTING /DNOMINMAX /DUNICODE /D_UNICODE windows\runner\stellar_toast.cpp windows\runner\stellar_desktop.cpp windows\tests\toast_smoke.cpp /Fe:toast_smoke.exe /link windowsapp.lib advapi32.lib user32.lib winmm.lib shell32.lib ole32.lib propsys.lib uuid.lib
+          if errorlevel 1 exit /b 1
+          toast_smoke.exe
+
+  windows:
+    timeout-minutes: 18
+    runs-on: windows-2022
+    env:
+      STELLAR_LIVE_RELAY_TEST: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 57a09744cdb31abc0795ee64523efe2605b5fd83
+          path: fixtures-call
+          persist-credentials: false
+          sparse-checkout: qa
+      - uses: actions/checkout@v4
+        with:
+          ref: 3f5e3083de717ac56262a9a291a98cdc0ad0f4da
+          path: fixtures-message
+          persist-credentials: false
+          sparse-checkout: qa/probes
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52817217233
+          name: stellar-ecc-windows-x64-release
+          path: build/qa-release
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter gen-l10n
+      - name: Prepare offline test cases and packaged SQLite
+        run: |
+          New-Item -Type Directory -Force qa | Out-Null
+          Copy-Item fixtures-call/qa/*_test.dart qa/
+          Copy-Item fixtures-message/qa/probes qa/ -Recurse
+          (Resolve-Path build/qa-release).ProviderPath >> $env:GITHUB_PATH
+      - name: Call coordination and handoff with test media
+        run: flutter test --no-pub --reporter expanded qa/direct_flows_test.dart qa/handoff_test.dart
+      - name: Local message history, attachments, stories and onboarding
+        if: ${{ !cancelled() }}
+        run: flutter test --no-pub --reporter expanded --concurrency=2 qa/probes
+      - name: Full offline Flutter suite on Windows
+        if: ${{ !cancelled() }}
+        run: flutter test --no-pub --reporter expanded --concurrency=2 test

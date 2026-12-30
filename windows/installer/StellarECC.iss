@@ -63,11 +63,12 @@ var
 begin
   StellarDataDir := ExpandConstant('{userappdata}\I-WORKS\Stellar ECC');
   DeleteStellarUserData := False;
-  if DirExists(StellarDataDir) then
-    DeleteStellarUserData := MsgBox(
+  // Automated maintenance must retain every profile without a prompt.
+  if (not UninstallSilent) and DirExists(StellarDataDir) then
+    DeleteStellarUserData := SuppressibleMsgBox(
       'Do you also want to permanently erase Stellar local data, including encrypted messages, attachments, and device keys? This cannot be undone.',
       mbConfirmation,
-      MB_YESNO or MB_DEFBUTTON2) = IDYES;
+      MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
   Result := True;
 end;
 
