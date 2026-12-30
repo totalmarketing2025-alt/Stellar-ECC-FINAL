@@ -89,6 +89,7 @@ class StellarDatabase {
       'is_deleted': 'INTEGER NOT NULL DEFAULT 0',
       'is_mention': 'INTEGER NOT NULL DEFAULT 0',
       'is_reply_to_me': 'INTEGER NOT NULL DEFAULT 0',
+      'pending_reply_to_id': 'TEXT',
     }.entries) {
       if (!names.contains(entry.key)) {
         db.execute('ALTER TABLE message ADD COLUMN ${entry.key} ${entry.value};');
@@ -183,6 +184,14 @@ class StellarDatabase {
   static void migrateTestSchema(Database db) => _runMigrations(db);
 
   static void _runMigrations(Database db) {
+    // SQLite's built-in lower() folds ASCII only. Keep this connection-local:
+    // no duplicate plaintext column or persistent search index for expiring text.
+    db.createFunction(
+      functionName: 'stellar_lower',
+      argumentCount: const AllowedArgumentCount(1),
+      deterministic: true,
+      function: (args) => (args.single as String?)?.toLowerCase() ?? '',
+    );
     db.execute('''
       CREATE TABLE IF NOT EXISTS chat (
         chat_id         TEXT PRIMARY KEY,
@@ -228,6 +237,23 @@ class StellarDatabase {
     _ensureMessageDeliveryTokenColumn(db);
     _ensureMessageEnhancementColumns(db);
     _ensureMessageAttachmentViewColumns(db);
+    // The implicit rowid at the end of this index orders equal-second arrivals.
+    db.execute('CREATE INDEX IF NOT EXISTS idx_message_arrival '
+        'ON message(chat_id, sent_at)');
+    db.execute('CREATE INDEX IF NOT EXISTS idx_message_pending_reply '
+        'ON message(pending_reply_to_id) WHERE pending_reply_to_id IS NOT NULL');
+    // Page delivery is not ordered. Resolve a waiting child in the same
+    // transaction as its parent, even when a different isolate does the insert.
+    db.execute('''
+      CREATE TRIGGER IF NOT EXISTS resolve_pending_reply AFTER INSERT ON message
+      WHEN NEW.is_deleted = 0 AND NEW.expires_at > CAST(strftime('%s','now') AS INTEGER)
+      BEGIN
+        UPDATE message SET reply_to_id = NEW.message_id, pending_reply_to_id = NULL
+        WHERE pending_reply_to_id = NEW.message_id AND chat_id = NEW.chat_id
+          AND message_id != NEW.message_id AND reply_to_id IS NULL
+          AND is_deleted = 0 AND expires_at > CAST(strftime('%s','now') AS INTEGER);
+      END
+    ''');
 
     // Per-recipient delivery/read receipts for outgoing direct and group messages.
     // Existing message rows are preserved; tracking begins for newly sent messages.
@@ -285,6 +311,23 @@ class StellarDatabase {
         expires_at INTEGER NOT NULL
       );
     ''');
+
+    // A cascade must not discard the only path to a file. Keep the cleanup
+    // job in the same transaction, with no message content or foreign key.
+    db.execute('CREATE INDEX IF NOT EXISTS idx_media_message ON media_blob(message_id)');
+    db.execute("""
+      CREATE TABLE IF NOT EXISTS media_cleanup (
+        blob_id TEXT PRIMARY KEY, message_id TEXT NOT NULL, file_path TEXT NOT NULL
+      )
+    """);
+    db.execute("""
+      CREATE TRIGGER IF NOT EXISTS remember_message_media BEFORE DELETE ON message
+      BEGIN
+        INSERT OR IGNORE INTO media_cleanup (blob_id, message_id, file_path)
+          SELECT blob_id, message_id, file_path FROM media_blob
+          WHERE message_id = OLD.message_id;
+      END
+    """);
 
     // Signal protocol state — long-lived, no TTL, separate from the
     // ephemeral message tables above (Phase 2 §2A vs §2B distinction).
@@ -446,6 +489,7 @@ CREATE TABLE IF NOT EXISTS moderation_outbox (
         'message_recipient_status',
         'reaction',
         'media_blob',
+        'media_cleanup',
         'message',
         'group_membership_state',
         'group_member',
@@ -674,7 +718,7 @@ class ChatDao {
           FROM message m
           WHERE m.chat_id = c.chat_id
             AND m.expires_at > ?
-          ORDER BY m.sent_at DESC
+          ORDER BY m.sent_at DESC, m.rowid DESC
           LIMIT 1
         ) AS last_message_preview,
         (
@@ -682,7 +726,7 @@ class ChatDao {
           FROM message m
           WHERE m.chat_id = c.chat_id
             AND m.expires_at > ?
-          ORDER BY m.sent_at DESC
+          ORDER BY m.sent_at DESC, m.rowid DESC
           LIMIT 1
         ) AS last_message_at,
         (
@@ -1030,6 +1074,26 @@ class MessageDao {
   final Database _db;
   static const neverExpiresAt = 253402300799;
 
+  String? activeReplyId(String chatId, String? target) {
+    if (target == null || target.isEmpty) return null;
+    final rows = _db.select(
+      'SELECT 1 FROM message WHERE message_id = ? AND chat_id = ? '
+      'AND is_deleted = 0 AND expires_at > ?',
+      [target, chatId, DateTime.now().millisecondsSinceEpoch ~/ 1000],
+    );
+    return rows.isEmpty ? null : target;
+  }
+
+  // Both checks run inside the INSERT. An expiry sweep between creating a
+  // draft and writing it cannot leave a dangling foreign key. Only incoming
+  // group messages can defer an unknown reference for later reconciliation.
+  static const _replyValues = '''
+    (SELECT message_id FROM message WHERE message_id = ? AND chat_id = ?
+      AND is_deleted = 0 AND expires_at > ?),
+    CASE WHEN NOT EXISTS (SELECT 1 FROM message WHERE message_id = ?)
+      THEN ? END
+  ''';
+
   Future<void> insert({
     required String messageId,
     required String chatId,
@@ -1037,6 +1101,7 @@ class MessageDao {
     required String plaintext,
     required int ttlSeconds,
     String? replyToId,
+    bool deferMissingReply = false,
     Uint8List? deliveryToken,
     String attachmentViewMode = 'normal',
     int attachmentViewSeconds = 0,
@@ -1044,8 +1109,10 @@ class MessageDao {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     _db.execute(
       'INSERT INTO message '
-      '(message_id, chat_id, sender_id, body_plaintext, sent_at, expires_at, reply_to_id, status, delivery_token, attachment_view_mode, attachment_view_seconds) '
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      '(message_id, chat_id, sender_id, body_plaintext, sent_at, expires_at, '
+      'reply_to_id, pending_reply_to_id, status, delivery_token, '
+      'attachment_view_mode, attachment_view_seconds) '
+      'VALUES (?, ?, ?, ?, ?, ?, $_replyValues, ?, ?, ?, ?)',
       [
         messageId,
         chatId,
@@ -1053,7 +1120,8 @@ class MessageDao {
         plaintext,
         now,
         ttlSeconds <= 0 ? neverExpiresAt : now + ttlSeconds,
-        replyToId,
+        replyToId, chatId, now, replyToId,
+        deferMissingReply && replyToId != messageId ? replyToId : null,
         'sending',
         deliveryToken,
         attachmentViewMode,
@@ -1078,27 +1146,12 @@ class MessageDao {
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     if (expiresAt <= now) return false;
-    if (_db.select(
-      'SELECT 1 FROM message WHERE message_id = ? LIMIT 1',
-      [messageId],
-    ).isNotEmpty) {
-      return false;
-    }
-
-    final replyRows = replyToId == null
-        ? const <Map<String, Object?>>[]
-        : _db.select(
-            'SELECT 1 FROM message WHERE message_id = ? AND chat_id = ? LIMIT 1',
-            [replyToId, chatId],
-          );
-    final validReplyToId = replyRows.isEmpty ? null : replyToId;
-
     _db.execute(
       'INSERT OR IGNORE INTO message '
       '(message_id, chat_id, sender_id, body_plaintext, sent_at, expires_at, '
-      'reply_to_id, status, read_at, delivery_token, attachment_view_mode, '
-      'attachment_view_seconds, edited_at, edit_revision, is_deleted) '
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?, ?, ?)',
+      'reply_to_id, pending_reply_to_id, status, read_at, delivery_token, '
+      'attachment_view_mode, attachment_view_seconds, edited_at, edit_revision, is_deleted) '
+      'VALUES (?, ?, ?, ?, ?, ?, $_replyValues, ?, ?, NULL, ?, 0, ?, ?, ?)',
       [
         messageId,
         chatId,
@@ -1106,7 +1159,8 @@ class MessageDao {
         plaintext,
         sentAt,
         expiresAt,
-        validReplyToId,
+        replyToId, chatId, now, replyToId,
+        isDeleted || replyToId == messageId ? null : replyToId,
         'read',
         now,
         'normal',
@@ -1115,7 +1169,7 @@ class MessageDao {
         isDeleted ? 1 : 0,
       ],
     );
-    return true;
+    return _db.updatedRows == 1;
   }
 
   /// Atomically starts an attachment viewing session. A view-once item can
@@ -1218,11 +1272,40 @@ class MessageDao {
     return rows.isEmpty ? null : rows.first;
   }
 
+  // Revalidate a mounted page without reloading bodies or attachments.
+  Future<Map<String, int>> visibleRevisions(
+    String chatId, Iterable<String> ids,
+  ) async {
+    final keys = ids.toList(growable: false);
+    final revisions = <String, int>{};
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    for (var start = 0; start < keys.length; start += 400) {
+      final batch = keys.sublist(start, (start + 400).clamp(0, keys.length));
+      final placeholders = List.filled(batch.length, '?').join(',');
+      final rows = _db.select(
+        'SELECT message_id, edit_revision FROM message '
+        'WHERE chat_id = ? AND expires_at > ? AND is_deleted = 0 '
+        'AND message_id IN ($placeholders)',
+        [chatId, now, ...batch],
+      );
+      for (final row in rows) {
+        revisions[row['message_id'] as String] = row['edit_revision'] as int;
+      }
+    }
+    return revisions;
+  }
+
+  bool canSendReadReceipt(String messageId) => _db.select(
+    'SELECT 1 FROM message WHERE message_id = ? AND is_deleted = 0 '
+    'AND expires_at > ? AND read_at IS NOT NULL',
+    [messageId, DateTime.now().millisecondsSinceEpoch ~/ 1000],
+  ).isNotEmpty;
+
   Future<Map<String, Object?>?> displayRow(String chatId, String messageId) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final rows = _db.select(
       '''
-      SELECT m.*,
+      SELECT m.*, m.rowid AS local_sequence,
              (
                SELECT blob_id
                FROM media_blob mb
@@ -1252,7 +1335,7 @@ class MessageDao {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     return _db.select(
       '''
-      SELECT m.*,
+      SELECT m.*, m.rowid AS local_sequence,
              (
                SELECT blob_id
                FROM media_blob mb
@@ -1271,7 +1354,7 @@ class MessageDao {
              ) AS is_pinned
       FROM message m
       WHERE m.chat_id = ? AND m.expires_at > ?
-      ORDER BY m.sent_at ASC
+      ORDER BY m.sent_at ASC, m.rowid ASC
       ''',
       [chatId, now],
     );
@@ -1284,7 +1367,7 @@ class MessageDao {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final rows = _db.select(
       '''
-      SELECT m.*,
+      SELECT m.*, m.rowid AS local_sequence,
              (SELECT blob_id FROM media_blob mb
                WHERE mb.message_id = m.message_id LIMIT 1) AS media_blob_id,
              (SELECT mime_type FROM media_blob mb
@@ -1293,7 +1376,7 @@ class MessageDao {
                WHERE pm.chat_id = m.chat_id AND pm.message_id = m.message_id) AS is_pinned
       FROM message m
       WHERE m.chat_id = ? AND m.expires_at > ?
-      ORDER BY m.sent_at DESC, m.message_id DESC
+      ORDER BY m.sent_at DESC, m.rowid DESC
       LIMIT ?
       ''',
       [chatId, now, limit.clamp(1, 200)],
@@ -1305,12 +1388,13 @@ class MessageDao {
     String chatId, {
     required int beforeSentAt,
     required String beforeMessageId,
+    int? beforeLocalSequence,
     int limit = 60,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final rows = _db.select(
       '''
-      SELECT m.*,
+      SELECT m.*, m.rowid AS local_sequence,
              (SELECT blob_id FROM media_blob mb
                WHERE mb.message_id = m.message_id LIMIT 1) AS media_blob_id,
              (SELECT mime_type FROM media_blob mb
@@ -1319,16 +1403,18 @@ class MessageDao {
                WHERE pm.chat_id = m.chat_id AND pm.message_id = m.message_id) AS is_pinned
       FROM message m
       WHERE m.chat_id = ? AND m.expires_at > ?
-        AND (m.sent_at < ? OR (m.sent_at = ? AND m.message_id < ?))
-      ORDER BY m.sent_at DESC, m.message_id DESC
+        AND (m.sent_at, m.rowid) < (?, COALESCE(?,
+          (SELECT rowid FROM message WHERE message_id = ? AND chat_id = ?), 0))
+      ORDER BY m.sent_at DESC, m.rowid DESC
       LIMIT ?
       ''',
       [
         chatId,
         now,
         beforeSentAt,
-        beforeSentAt,
+        beforeLocalSequence,
         beforeMessageId,
+        chatId,
         limit.clamp(1, 200),
       ],
     );
@@ -1365,7 +1451,7 @@ class MessageDao {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final rows = _db.select(
       '''
-      SELECT m.*,
+      SELECT m.*, m.rowid AS local_sequence,
              (SELECT blob_id FROM media_blob mb
                WHERE mb.message_id = m.message_id LIMIT 1) AS media_blob_id,
              (SELECT mime_type FROM media_blob mb
@@ -1374,12 +1460,12 @@ class MessageDao {
                WHERE pm.chat_id = m.chat_id AND pm.message_id = m.message_id) AS is_pinned
       FROM message m
       WHERE m.chat_id = ? AND m.expires_at > ? AND m.is_deleted = 0
-        AND (? = '' OR instr(lower(coalesce(m.body_plaintext, '')), lower(?)) > 0)
+        AND (? = '' OR instr(stellar_lower(m.body_plaintext), ?) > 0)
         AND (? IS NULL OR lower(m.sender_id) = lower(?))
-      ORDER BY m.sent_at DESC, m.message_id DESC
+      ORDER BY m.sent_at DESC, m.rowid DESC
       LIMIT ?
       ''',
-      [chatId, now, query, query, senderNickname, senderNickname, limit.clamp(1, 500)],
+      [chatId, now, query, query.toLowerCase(), senderNickname, senderNickname, limit.clamp(1, 500)],
     );
     return rows.reversed.toList(growable: false);
   }
@@ -1437,7 +1523,7 @@ class MessageDao {
     _db.execute('BEGIN IMMEDIATE');
     try {
       _db.execute(
-        'UPDATE message SET body_plaintext = ?, is_deleted = 1 '
+        'UPDATE message SET body_plaintext = ?, is_deleted = 1, pending_reply_to_id = NULL '
         'WHERE message_id = ?',
         [garbage, messageId],
       );
@@ -1463,7 +1549,7 @@ class MessageDao {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     return _db.select(
       '''
-      SELECT m.*,
+      SELECT m.*, m.rowid AS local_sequence,
              (SELECT blob_id FROM media_blob mb
               WHERE mb.message_id = m.message_id LIMIT 1) AS media_blob_id,
              (SELECT mime_type FROM media_blob mb
@@ -1474,11 +1560,11 @@ class MessageDao {
       FROM message m
       WHERE m.chat_id = ? AND m.expires_at > ?
         AND m.is_deleted = 0
-        AND LOWER(COALESCE(m.body_plaintext, '')) LIKE LOWER(?)
-      ORDER BY m.sent_at DESC
+        AND instr(stellar_lower(m.body_plaintext), ?) > 0
+      ORDER BY m.sent_at DESC, m.rowid DESC
       LIMIT 100
       ''',
-      [chatId, now, '%$term%'],
+      [chatId, now, term.toLowerCase()],
     );
   }
 
@@ -1507,8 +1593,10 @@ class MessageDao {
           [chatId, messageId],
         );
         final count = _db.select(
-          'SELECT COUNT(*) AS n FROM pinned_message WHERE chat_id = ?',
-          [chatId],
+          'SELECT COUNT(*) AS n FROM pinned_message pm '
+          'JOIN message m ON m.message_id = pm.message_id AND m.chat_id = pm.chat_id '
+          'WHERE pm.chat_id = ? AND m.is_deleted = 0 AND m.expires_at > ?',
+          [chatId, DateTime.now().millisecondsSinceEpoch ~/ 1000],
         ).first['n'] as int;
         if (existing.isEmpty && count >= 5) {
           throw StateError('Maximum 5 pinned messages per chat');
@@ -1769,57 +1857,33 @@ class MessageDao {
   Future<Map<String, Object?>?> markMessageReadAndGetReceipt(
     String messageId,
   ) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final rows = _db.select(
-      'SELECT sender_id, delivery_token, read_at FROM message '
-      'WHERE message_id = ? LIMIT 1',
-      [messageId],
-    );
-    if (rows.isEmpty || rows.first['read_at'] != null) return null;
-
-    final row = Map<String, Object?>.from(rows.first);
-    _db.execute(
       "UPDATE message SET status = 'read', read_at = ? "
-      'WHERE message_id = ? AND read_at IS NULL',
-      [DateTime.now().millisecondsSinceEpoch ~/ 1000, messageId],
+      'WHERE message_id = ? AND read_at IS NULL AND is_deleted = 0 '
+      'AND expires_at > ? RETURNING message_id, sender_id, delivery_token',
+      [now, messageId, now],
     );
-    return row;
+    return rows.isEmpty ? null : rows.first;
   }
 
   Future<List<Map<String, Object?>>> markChatRead({
     required String chatId,
     required String localNickname,
   }) async {
-    // Capture unread incoming messages with delivery tokens before updating
-    // local read state. The repository sends encrypted receipts afterwards.
-    final rows = _db.select(
+    // Select exactly the rows we changed. A second reader cannot claim them
+    // between SELECT and UPDATE. Keep tokenless messages locally read.
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final changed = _db.select(
       '''
-      SELECT message_id, sender_id, delivery_token
-      FROM message
-      WHERE chat_id = ?
-        AND read_at IS NULL
-        AND LOWER(sender_id) != LOWER(?)
-        AND delivery_token IS NOT NULL
+      UPDATE message SET status = 'read', read_at = ?
+      WHERE chat_id = ? AND read_at IS NULL AND is_deleted = 0
+        AND expires_at > ? AND LOWER(sender_id) != LOWER(?)
+      RETURNING message_id, sender_id, delivery_token
       ''',
-      [chatId, localNickname],
+      [now, chatId, now, localNickname],
     );
-
-    _db.execute(
-      '''
-      UPDATE message
-      SET status = ?, read_at = ?
-      WHERE chat_id = ?
-        AND read_at IS NULL
-        AND LOWER(sender_id) != LOWER(?)
-      ''',
-      [
-        'read',
-        DateTime.now().millisecondsSinceEpoch ~/ 1000,
-        chatId,
-        localNickname,
-      ],
-    );
-
-    return rows;
+    return changed.where((row) => row['delivery_token'] != null).toList();
   }
 
   String _randomGarbage(int length) {
@@ -1881,9 +1945,20 @@ class MediaBlobDao {
   }) async {
     _db.execute(
       'INSERT INTO media_blob (blob_id, message_id, mime_type, file_path, expires_at) '
-      'VALUES (?, ?, ?, ?, ?)',
-      [blobId, messageId, mimeType, filePath, expiresAt],
+      'SELECT ?, message_id, ?, ?, MIN(?, expires_at) FROM message '
+      'WHERE message_id = ? AND is_deleted = 0',
+      [blobId, mimeType, filePath, expiresAt, messageId],
     );
+    if (_db.updatedRows != 1) throw StateError('Attachment message unavailable');
+  }
+
+  List<Map<String, Object?>> pendingCleanup({String? messageId}) =>
+      messageId == null
+          ? _db.select('SELECT * FROM media_cleanup')
+          : _db.select('SELECT * FROM media_cleanup WHERE message_id = ?', [messageId]);
+
+  void finishCleanup(String blobId) {
+    _db.execute('DELETE FROM media_cleanup WHERE blob_id = ?', [blobId]);
   }
 
   Future<Map<String, Object?>?> byId(String blobId) async {

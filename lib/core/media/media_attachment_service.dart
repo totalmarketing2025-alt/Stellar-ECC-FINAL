@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../storage/database.dart';
+import '../security/debug_event.dart';
 import '../security/platform_key_store.dart';
 import 'package:cryptography/cryptography.dart' as crypto;
 
@@ -149,6 +150,28 @@ class MediaAttachmentService {
 
       // Normalize file and AES-GCM failures to a safe UI-facing error.
       throw StateError('Attachment unavailable');
+    }
+  }
+
+  /// A deleted message has already committed its cleanup row. File and
+  /// key deletion are idempotent, so a process stop between them is safe.
+  static Future<void> drainCleanup(
+    StellarDatabase db,
+    MediaAttachmentService? service, {
+    String? messageId,
+  }) async {
+    for (final row in db.mediaBlobDao.pendingCleanup(messageId: messageId)) {
+      try {
+        final blobId = row['blob_id'] as String;
+        final file = File(row['file_path'] as String);
+        if (service != null) await service.wipeAttachmentKey(blobId);
+        if (await file.exists()) await file.delete();
+        // Production always has a service. Never forget a pending key wipe
+        // if a caller without access to secure storage removed just the file.
+        if (service != null) db.mediaBlobDao.finishCleanup(blobId);
+      } catch (_) {
+        debugEvent('MEDIA_CLEANUP_RETRY');
+      }
     }
   }
 

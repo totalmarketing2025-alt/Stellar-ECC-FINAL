@@ -79,7 +79,7 @@ class ChatScreen extends ConsumerStatefulWidget {
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends ConsumerState<ChatScreen> {
+class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObserver {
   final _composerController = TextEditingController();
   final _scrollController = ScrollController();
   final _searchController = TextEditingController();
@@ -98,7 +98,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   List<Message>? _searchResults;
   bool _hasMoreMessages = true;
   bool _loadingOlderMessages = false;
-  String _searchRequest = '';
+  int _searchRequest = 0;
+  int _historyRequest = 0;
+  int _cacheRevision = 0;
   String _searchSenderId = '';
   DateTime? _scheduledMessageExpiry;
   Message? _replyingTo;
@@ -107,6 +109,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
 
     _scrollController.addListener(_scheduleVisibleReadCheck);
     _scrollController.addListener(_maybeLoadOlderMessages);
@@ -130,13 +133,28 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.chatId == widget.chatId) return;
     _olderMessages = const [];
+    _lastLoadedMessages = const [];
+    _replyingTo = null;
+    _messageExpiryRefreshTimer?.cancel();
+    _scheduledMessageExpiry = null;
+    _searchMode = false;
+    _searchController.clear();
     _searchResults = null;
-    _searchRequest = '';
+    _searchRequest++;
+    _historyRequest++;
+    _cacheRevision++;
     _searchSenderId = '';
     _hasMoreMessages = true;
     _loadingOlderMessages = false;
     _messageSearchDebounce?.cancel();
     _messageKeys.clear();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _refreshAfterExpiry();
+    }
   }
 
   void _maybeLoadOlderMessages() {
@@ -163,23 +181,28 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return;
     }
 
+    final request = ++_historyRequest;
+    final revision = _cacheRevision;
     setState(() => _loadingOlderMessages = true);
     try {
       final older = await ref.read(chatRepositoryProvider).loadOlderMessages(
         chatId: widget.chatId,
         before: before,
       );
-      if (!mounted) return;
+      if (!mounted || request != _historyRequest) return;
       setState(() {
         _olderMessages = [...older, ..._olderMessages];
         if (older.length < ChatRepository.chatHistoryPageSize) {
           _hasMoreMessages = false;
         }
       });
+      if (revision != _cacheRevision) unawaited(_validateCachedMessages());
     } catch (_) {
       debugEvent('CHAT_LOAD_OLDER_MESSAGES_FAILED');
     } finally {
-      if (mounted) setState(() => _loadingOlderMessages = false);
+      if (mounted && request == _historyRequest) {
+        setState(() => _loadingOlderMessages = false);
+      }
     }
   }
 
@@ -189,20 +212,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return;
     }
     final query = value.trim();
-    final request = '$query|$_searchSenderId';
+    _searchRequest++;
     _messageSearchDebounce?.cancel();
-    _searchRequest = request;
     if (query.isEmpty && _searchSenderId.isEmpty) {
       setState(() => _searchResults = null);
       return;
     }
     setState(() => _searchResults = null);
     _messageSearchDebounce = Timer(const Duration(milliseconds: 250), () {
-      unawaited(_searchAllMessages(query, request));
+      unawaited(_searchAllMessages(query, ++_searchRequest));
     });
   }
 
-  Future<void> _searchAllMessages(String query, String request) async {
+  Future<void> _searchAllMessages(String query, int request) async {
     try {
       final results = await ref.read(chatRepositoryProvider).searchChatMessages(
         chatId: widget.chatId,
@@ -220,9 +242,99 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
-  void _scheduleMessageExpiryRefresh(List<Message> messages) {
-    if (!Platform.isAndroid) return;
+  // The latest page, Android search and previously paged rows are separate
+  // snapshots. Recheck the latter when the repository publishes a change.
+  void _refreshCachedMessages() {
+    if (Platform.isAndroid && _searchMode &&
+        !(_messageSearchDebounce?.isActive ?? false)) {
+      final query = _searchController.text.trim();
+      if (query.isNotEmpty || _searchSenderId.isNotEmpty) {
+        unawaited(_searchAllMessages(query, ++_searchRequest));
+      }
+    }
+    if (_olderMessages.isNotEmpty || _replyingTo != null) {
+      unawaited(_validateCachedMessages());
+    }
+  }
+
+  Future<void> _validateCachedMessages() async {
+    final revision = ++_cacheRevision;
+    final chatId = widget.chatId;
+    final dao = ref.read(chatRepositoryProvider).db.messageDao;
+    final reply = _replyingTo;
+    final snapshot = <String, Message>{
+      for (final m in _olderMessages) if (!m.isDeleted) m.messageId: m,
+      if (reply != null) reply.messageId: reply,
+    };
+    if (snapshot.isEmpty) return;
+    final changes = <String, Message?>{};
+    try {
+      // Only reload bodies for rows that changed, not the whole history.
+      final live = await dao.visibleRevisions(chatId, snapshot.keys);
+      for (final entry in snapshot.entries) {
+        if (!mounted || revision != _cacheRevision) return;
+        final edit = live[entry.key];
+        if (edit == null) {
+          changes[entry.key] = null;
+        } else if (edit != entry.value.editRevision) {
+          final row = await dao.displayRow(chatId, entry.key);
+          final updated = row == null ? null : Message.fromRow(row);
+          changes[entry.key] = updated == null || updated.isDeleted
+              ? null
+              : updated.copyWith(reactions: entry.value.reactions);
+        }
+      }
+    } catch (_) {
+      // Don't retain unverified copies after a failed database read.
+      debugEvent('CHAT_CACHE_REFRESH_FAILED');
+      changes.addAll({for (final id in snapshot.keys) id: null});
+    }
+    if (!mounted || revision != _cacheRevision || changes.isEmpty) return;
+    Message? refresh(Message m) =>
+        changes.containsKey(m.messageId) ? changes[m.messageId] : m;
+    setState(() {
+      _olderMessages = _olderMessages.map(refresh).whereType<Message>()
+          .toList(growable: false);
+      if (_replyingTo != null) _replyingTo = refresh(_replyingTo!);
+    });
+  }
+
+  void _afterMessageChange(Message message, {bool deleted = false}) {
+    if (!mounted || message.chatId != widget.chatId) return;
+    _cacheRevision++;
+    _searchRequest++;
+    if (deleted) {
+      bool keep(Message m) => m.messageId != message.messageId;
+      setState(() {
+        _olderMessages = _olderMessages.where(keep).toList(growable: false);
+        _searchResults = _searchResults?.where(keep).toList(growable: false);
+        if (_replyingTo?.messageId == message.messageId) _replyingTo = null;
+      });
+    }
+    ref.invalidate(chatMessagesProvider(widget.chatId));
+    ref.invalidate(chatListProvider);
+  }
+
+  Message? get _activeReply {
+    final target = _replyingTo;
+    if (target == null || target.chatId != widget.chatId || target.isDeleted ||
+        !target.expiresAt.isAfter(DateTime.now())) return null;
+    return target;
+  }
+
+  void _refreshAfterExpiry() {
     final now = DateTime.now();
+    bool live(Message m) => m.expiresAt.isAfter(now);
+    setState(() {
+      _olderMessages = _olderMessages.where(live).toList(growable: false);
+      _searchResults = _searchResults?.where(live).toList(growable: false);
+      _replyingTo = _activeReply;
+    });
+    ref.invalidate(chatMessagesProvider(widget.chatId));
+    ref.invalidate(chatListProvider);
+  }
+
+  void _scheduleMessageExpiryRefresh(Iterable<Message> messages, DateTime now) {
     DateTime? nextExpiry;
     for (final message in messages) {
       final expiry = message.expiresAt;
@@ -238,15 +350,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _scheduledMessageExpiry = nextExpiry;
     if (nextExpiry == null) return;
 
-    final delay = nextExpiry.difference(now);
+    final delay = nextExpiry.difference(DateTime.now());
     _messageExpiryRefreshTimer = Timer(
       delay.isNegative ? Duration.zero : delay,
       () {
         _messageExpiryRefreshTimer = null;
         _scheduledMessageExpiry = null;
-        if (!mounted) return;
-        ref.invalidate(chatMessagesProvider(widget.chatId));
-        ref.invalidate(chatListProvider);
+        if (mounted) _refreshAfterExpiry();
       },
     );
   }
@@ -292,12 +402,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   Future<void> _refreshLocalMessages() async {
     if (!mounted) return;
+    final chatId = widget.chatId;
     try {
-      final refreshedMessages =
-          await ref.refresh(chatMessagesProvider(widget.chatId).future);
-      if (mounted) _lastLoadedMessages = refreshedMessages;
+      await ref.refresh(chatMessagesProvider(chatId).future);
     } catch (_) {
-      ref.invalidate(chatMessagesProvider(widget.chatId));
+      if (mounted) ref.invalidate(chatMessagesProvider(chatId));
     }
     if (mounted) ref.invalidate(chatListProvider);
   }
@@ -311,7 +420,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     if (localNickname == null) return;
 
     for (final message in messages) {
-      if (message.readAt != null ||
+      if (message.readAt != null || message.isDeleted ||
+          !message.expiresAt.isAfter(DateTime.now()) ||
           message.senderId.toLowerCase() == localNickname ||
           _readMarkInFlight.contains(message.messageId)) {
         continue;
@@ -342,6 +452,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _scrollController.removeListener(_scheduleVisibleReadCheck);
     _scrollController.removeListener(_maybeLoadOlderMessages);
     _messageSearchDebounce?.cancel();
@@ -359,6 +470,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     final messagesAsync = ref.watch(chatMessagesProvider(widget.chatId));
+    ref.listen(chatMessagesProvider(widget.chatId), (_, next) {
+      if (!next.isLoading && next.hasValue) _refreshCachedMessages();
+    });
+    final now = DateTime.now();
+    final reply = _activeReply;
+    _scheduleMessageExpiryRefresh([
+      ...?messagesAsync.valueOrNull,
+      ..._olderMessages,
+      ...?_searchResults,
+      if (reply != null) reply,
+    ], now);
     final chatsAsync = ref.watch(chatListProvider);
     final uploadProgress = ref.watch(attachmentUploadProgressProvider);
     final chat = chatsAsync.maybeWhen(
@@ -465,7 +587,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               _searchController.clear();
               _searchSenderId = '';
               _searchResults = null;
-              _searchRequest = '';
+              _searchRequest++;
               _messageSearchDebounce?.cancel();
             }),
           ),
@@ -582,13 +704,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       if (messages.length < ChatRepository.chatHistoryPageSize) {
                         _hasMoreMessages = false;
                       }
+                      // A refreshed page can overlap the previous cursor after a
+                      // deletion. Prefer the newly loaded copy for each ID.
+                      final recentIds = messages.map((m) => m.messageId).toSet();
                       final allMessages = [
-                        ..._olderMessages,
+                        ..._olderMessages.where((m) => !recentIds.contains(m.messageId)),
                         ...messages,
-                      ].where((message) => !_isInternalChatControlMessage(message))
-                          .toList(growable: false);
+                      ].where((m) => m.expiresAt.isAfter(now) &&
+                          !_isInternalChatControlMessage(m)).toList(growable: false);
                       _lastLoadedMessages = allMessages;
-                      _scheduleMessageExpiryRefresh(allMessages);
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         if (!mounted) return;
                         if (_searchController.text.trim().isEmpty) {
@@ -608,7 +732,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           ? allMessages
                           : Platform.isAndroid
                               ? (_searchResults ?? const <Message>[])
-                                  .where((message) => !_isInternalChatControlMessage(message))
+                                  .where((m) => !m.isDeleted && m.expiresAt.isAfter(now) &&
+                                      !_isInternalChatControlMessage(m))
                                   .toList(growable: false)
                               : allMessages
                                   .where((message) =>
@@ -720,8 +845,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               }
                             },
                             isOutgoing: message.senderId == localNickname,
-                            onReply: () =>
-                                setState(() => _replyingTo = message),
+                            onReply: () {
+                              if (!message.isDeleted && message.expiresAt.isAfter(DateTime.now())) {
+                                setState(() => _replyingTo = message);
+                              }
+                            },
                             onReact: (emoji) {
                               ref
                                   .read(chatRepositoryProvider)
@@ -762,10 +890,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               await ref
                                   .read(chatRepositoryProvider)
                                   .deleteMessage(message.messageId);
-                              ref.invalidate(
-                                chatMessagesProvider(widget.chatId),
-                              );
-                              ref.invalidate(chatListProvider);
+                              _afterMessageChange(message, deleted: true);
                             },
                             onLoadAttachment: (blobId) => ref
                                 .read(chatRepositoryProvider)
@@ -805,8 +930,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 }
               },
             ),
-          if (_replyingTo != null) _ReplyPreview(
-            message: _replyingTo!,
+          if (reply != null) _ReplyPreview(
+            message: reply,
             onCancel: () => setState(() => _replyingTo = null),
           ),
           if (chat?.chatType == ChatType.group && !activeGroup)
@@ -1040,6 +1165,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     );
     final ttl = _perMessageTtlOverride >= 0 ? _perMessageTtlOverride : (chat?.defaultTtlSeconds ?? TtlPreset.oneHour);
 
+    final replyId = _activeReply?.messageId;
     try {
       await ref.read(chatRepositoryProvider).sendDirectMessage(
             chatId: widget.chatId,
@@ -1049,10 +1175,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             attachmentMimeType: mimeType,
             attachmentViewMode: viewPolicy.mode,
             attachmentViewSeconds: viewPolicy.seconds,
-            replyToId: _replyingTo?.messageId,
+            replyToId: replyId,
           );
 
-      if (mounted && _replyingTo != null) {
+      if (mounted && replyId != null && _replyingTo?.messageId == replyId) {
         setState(() => _replyingTo = null);
       }
     } catch (_) {
@@ -1198,17 +1324,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ? _perMessageTtlOverride
         : (chat?.defaultTtlSeconds ?? TtlPreset.oneHour);
 
+    final replyId = _activeReply?.messageId;
     await ref.read(chatRepositoryProvider).sendDirectMessage(
       chatId: widget.chatId,
       plaintext: '🎤 Voice message',
       ttlSeconds: ttl,
       attachmentBytes: bytes,
       attachmentMimeType: 'audio/mp4',
-      replyToId: _replyingTo?.messageId,
+      replyToId: replyId,
     );
 
     if (!mounted) return;
-    if (_replyingTo != null) {
+    if (replyId != null && _replyingTo?.messageId == replyId) {
       setState(() => _replyingTo = null);
     }
     ref.invalidate(chatMessagesProvider(widget.chatId));
@@ -1287,7 +1414,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     if (value == null || value.trim().isEmpty) return;
     try {
       await ref.read(chatRepositoryProvider).editMessage(message.messageId, value);
-      ref.invalidate(chatMessagesProvider(widget.chatId));
+      _afterMessageChange(message);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1307,8 +1434,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     if (confirmed != true) return;
     try {
       await ref.read(chatRepositoryProvider).deleteMessageForEveryone(message.messageId);
-      ref.invalidate(chatMessagesProvider(widget.chatId));
-      ref.invalidate(chatListProvider);
+      _afterMessageChange(message, deleted: true);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1332,7 +1458,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     // chatId convention from ChatListScreen._promptNewDirectChat is
 
-    final replyId = _replyingTo?.messageId;
+    final replyId = _activeReply?.messageId;
 
     try {
       await ref.read(chatRepositoryProvider).sendDirectMessage(
@@ -1356,7 +1482,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return;
     }
 
-    if (_composerController.text.trim() == text && mounted) {
+    if (mounted && _composerController.text.trim() == text) {
       _composerController.clear();
     }
     if (replyId != null && _replyingTo?.messageId == replyId && mounted) {

@@ -298,6 +298,7 @@ class ChatRepository {
       chatId,
       beforeSentAt: before.sentAt.millisecondsSinceEpoch ~/ 1000,
       beforeMessageId: before.messageId,
+      beforeLocalSequence: before.localSequence,
       limit: chatHistoryPageSize,
     );
     return _hydrateMessages(rows);
@@ -365,6 +366,7 @@ class ChatRepository {
 
       try {
         await _sendReadReceipt(
+          messageId: row['message_id'] as String,
           recipient: SignalProtocolAddress(sender, 1),
           recipientRoute: sender,
           deliveryToken: rawToken,
@@ -393,6 +395,7 @@ class ChatRepository {
 
     try {
       await _sendReadReceipt(
+        messageId: messageId,
         recipient: SignalProtocolAddress(sender, 1),
         recipientRoute: sender,
         deliveryToken: rawToken,
@@ -404,6 +407,9 @@ class ChatRepository {
 
   Future<void> deleteMessage(String messageId) async {
     await db.messageDao.secureDelete(messageId);
+    await MediaAttachmentService.drainCleanup(
+      db, mediaService, messageId: messageId,
+    );
   }
 
   Future<Uint8List> loadAttachment(String blobId) async {
@@ -605,6 +611,7 @@ class ChatRepository {
     }
 
     final messageId = _uuid.v4();
+    replyToId = db.messageDao.activeReplyId(chatId, replyToId);
     final plaintextBytes = _directPayload(
       messageId, plaintext, ttlSeconds, replyToId,
       attachmentBytes, attachmentMimeType, attachmentViewMode, attachmentViewSeconds,
@@ -940,6 +947,7 @@ class ChatRepository {
       throw StateError('Group has no remote members: $chatId');
     }
 
+    replyToId = db.messageDao.activeReplyId(chatId, replyToId);
     final rawPayloadBytes = attachmentBytes != null
         ? AttachmentPayload.encode(
             mimeType: attachmentMimeType!,
@@ -1295,11 +1303,13 @@ class ChatRepository {
   /// module, which demultiplexes incoming envelopes by sender before
   /// calling this).
   Future<void> _sendReadReceipt({
+    required String messageId,
     required SignalProtocolAddress recipient,
     required String recipientRoute,
     required Uint8List deliveryToken,
   }) async {
     if (await isBlocked?.call(recipientRoute) == true) return;
+    if (!db.messageDao.canSendReadReceipt(messageId)) return;
     final plaintext = Uint8List.fromList(
       utf8.encode('STELLAR_READ_V1:${base64Encode(deliveryToken)}'),
     );
@@ -1311,6 +1321,7 @@ class ChatRepository {
       plaintext,
     );
 
+    if (!db.messageDao.canSendReadReceipt(messageId)) return;
     // Store ciphertext, not plaintext, so retries never advance the
     // Signal ratchet a second time.
     final receiptId = _uuid.v4();
@@ -2203,13 +2214,9 @@ class ChatRepository {
       final receivedReplyToId = decoded['replyToId'] as String?;
       if (receivedReplyToId != null &&
           receivedReplyToId.trim().isNotEmpty) {
-        // The reply FK must reference a message already stored in this chat.
-        final replyTarget = await db.messageDao.byId(
-          receivedReplyToId.trim(),
-        );
-        if (replyTarget != null && replyTarget['chat_id'] == chatId) {
-          replyToId = receivedReplyToId.trim();
-        }
+        // Incoming group pages can arrive in either order. The DAO checks
+        // chat membership of the target before resolving a deferred link.
+        replyToId = receivedReplyToId.trim();
       }
 
       try {
@@ -2323,6 +2330,7 @@ class ChatRepository {
       plaintext: plaintext,
       ttlSeconds: ttl,
       replyToId: replyToId,
+      deferMissingReply: chatRow['chat_type'] == 'group',
       deliveryToken: envelope.deliveryToken,
       attachmentViewMode: attachment?.viewMode ?? 'normal',
       attachmentViewSeconds: attachment?.viewSeconds ?? 0,
@@ -2330,9 +2338,10 @@ class ChatRepository {
     if (chatRow['chat_type'] == 'group') {
       await db.chatDao.setHidden(chatId, false);
     }
-    final replyTarget = replyToId == null
+    final validReplyId = db.messageDao.activeReplyId(chatId, replyToId);
+    final replyTarget = validReplyId == null
         ? null
-        : await db.messageDao.byId(replyToId);
+        : await db.messageDao.byId(validReplyId);
     final isReplyToMe = replyTarget != null &&
         replyTarget['sender_id'].toString().toLowerCase() ==
             localNickname.toLowerCase();

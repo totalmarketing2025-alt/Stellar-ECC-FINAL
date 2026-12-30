@@ -438,11 +438,38 @@ class _AttachmentPreview extends StatefulWidget {
 
 class _AttachmentPreviewState extends State<_AttachmentPreview> {
   late Future<Uint8List> _attachmentFuture;
+  int _loadGeneration = 0;
+  bool _retryable = false;
+  bool _retriedOnRefresh = false;
 
   @override
   void initState() {
     super.initState();
-    _attachmentFuture = widget.onLoadAttachment(widget.blobId);
+    _attachmentFuture = _loadPreview();
+  }
+
+  Future<Uint8List> _loadPreview() async {
+    final generation = ++_loadGeneration;
+    _retryable = false;
+    try {
+      return await widget.onLoadAttachment(widget.blobId);
+    } on BlockedAttachment {
+      rethrow;
+    } catch (_) {
+      if (mounted && generation == _loadGeneration &&
+          widget.mimeType?.toLowerCase() == 'application/pdf') {
+        _retryable = true;
+      }
+      rethrow;
+    }
+  }
+
+  void _retryPreview() {
+    if (!_retryable) return;
+    setState(() {
+      _retriedOnRefresh = true;
+      _attachmentFuture = _loadPreview();
+    });
   }
 
   bool get _isImage =>
@@ -525,7 +552,12 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
 
     if (oldWidget.blobId != widget.blobId ||
         oldWidget.mimeType != widget.mimeType) {
-      _attachmentFuture = widget.onLoadAttachment(widget.blobId);
+      _retriedOnRefresh = false;
+      _attachmentFuture = _loadPreview();
+    } else if (_retryable && !_retriedOnRefresh) {
+      // Try once on a chat refresh. Further failures require an explicit tap.
+      _retriedOnRefresh = true;
+      _attachmentFuture = _loadPreview();
     }
   }
 
@@ -549,7 +581,19 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
         }
         final bytes = snapshot.data;
         if (bytes == null) {
-          return Text(stellarText(context, 'Attachment unavailable'));
+          final unavailable = Text(stellarText(context, 'Attachment unavailable'));
+          if (!_retryable) return unavailable;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              unavailable,
+              TextButton(
+                onPressed: _retryPreview,
+                child: Text(stellarText(context, 'Try again')),
+              ),
+            ],
+          );
         }
         return _buildPreview(context, bytes);
       },
@@ -617,7 +661,7 @@ class _AttachmentPreviewState extends State<_AttachmentPreview> {
           children: [
             Icon(icon, size: 28),
             const SizedBox(width: 10),
-            Text(label),
+            Flexible(child: Text(stellarText(context, label))),
             _saveButton(context),
           ],
         ),

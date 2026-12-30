@@ -10,6 +10,7 @@ class Message {
     required this.bodyPlaintext,
     required this.sentAt,
     required this.expiresAt,
+    this.localSequence,
     this.deliveredAt,
     this.readAt,
     this.replyToId,
@@ -32,6 +33,8 @@ class Message {
   final String bodyPlaintext;
   final DateTime sentAt;
   final DateTime expiresAt;
+  // Local pagination cursor only. It is never sent to another device.
+  final int? localSequence;
   final DateTime? deliveredAt;
   final DateTime? readAt;
   final String? replyToId;
@@ -69,6 +72,7 @@ class Message {
       bodyPlaintext: bodyPlaintext,
       sentAt: sentAt,
       expiresAt: expiresAt,
+      localSequence: localSequence,
       deliveredAt: deliveredAt ?? this.deliveredAt,
       readAt: readAt ?? this.readAt,
       replyToId: replyToId,
@@ -88,6 +92,7 @@ class Message {
 
   factory Message.fromRow(Map<String, Object?> row) {
     return Message(
+      localSequence: row['local_sequence'] as int?,
       messageId: row['message_id'] as String,
       chatId: row['chat_id'] as String,
       senderId: row['sender_id'] as String,

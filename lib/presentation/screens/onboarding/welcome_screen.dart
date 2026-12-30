@@ -16,6 +16,12 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
   int _page = 0;
 
   @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final cards = <_ValueProp>[
       _ValueProp(icon: Icons.shield_outlined, title: stellarText(context, "Private"), body: stellarText(context, "No phone number required. No permanent servers holding your messages.")),
@@ -99,23 +105,40 @@ class _ValueProp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(32),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 88,
-            height: 88,
-            decoration: const BoxDecoration(shape: BoxShape.circle, gradient: StellarColors.stellarGradient),
-            child: Icon(icon, color: Colors.white, size: 36),
+    return LayoutBuilder(builder: (context, constraints) {
+      final compact = constraints.maxHeight < 260;
+      final diameter = compact ? 52.0 : 88.0;
+      return SingleChildScrollView(
+        primary: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: constraints.maxHeight),
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: 32, vertical: compact ? 8 : 32),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: diameter,
+                  height: diameter,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: StellarColors.stellarGradient,
+                  ),
+                  child: Icon(icon, color: Colors.white, size: compact ? 26 : 36),
+                ),
+                SizedBox(height: compact ? 12 : 24),
+                Text(title,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 12),
+                Text(body,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: StellarColors.textSecondary)),
+              ],
+            ),
           ),
-          const SizedBox(height: 24),
-          Text(title, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 12),
-          Text(body, textAlign: TextAlign.center, style: const TextStyle(color: StellarColors.textSecondary)),
-        ],
-      ),
-    );
+        ),
+      );
+    });
   }
 }

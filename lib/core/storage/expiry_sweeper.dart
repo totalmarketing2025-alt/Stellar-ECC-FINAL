@@ -21,6 +21,7 @@ class ExpirySweeper {
   final Duration interval;
   final MediaAttachmentService? _mediaService;
   Timer? _timer;
+  Future<void>? _sweeping;
 
   void start() {
     _timer?.cancel();
@@ -39,20 +40,24 @@ class ExpirySweeper {
 
   void stop() => _timer?.cancel();
 
-  Future<void> sweepOnce() async {
+  Future<void> sweepOnce() => _sweeping ??= _sweep().whenComplete(() {
+    _sweeping = null;
+  });
+
+  Future<void> _sweep() async {
     _db.callInvites.sweep();
-    // Media must be cleaned before expired messages are deleted.
-    //
-    // message -> media_blob uses ON DELETE CASCADE, so deleting the
-    // message first would remove the media_blob row before we get a
-    // chance to shred the encrypted file and wipe its per-attachment key.
+    // Old media may have an earlier deadline than its message. A single
+    // storage failure must not block the rest of this batch.
     final expiredMedia = await _db.mediaBlobDao.expired();
     for (final row in expiredMedia) {
-      final path = row['file_path'] as String;
-      final blobId = row['blob_id'] as String;
-      await _shredFile(path);
-      await _mediaService?.wipeAttachmentKey(blobId);
-      await _db.mediaBlobDao.delete(blobId);
+      try {
+        final blobId = row['blob_id'] as String;
+        await _mediaService?.wipeAttachmentKey(blobId);
+        await _shredFile(row['file_path'] as String);
+        await _db.mediaBlobDao.delete(blobId);
+      } catch (_) {
+        debugEvent('EXPIRY_MEDIA_DELETE_RETRY');
+      }
     }
 
     final expiredMessages = await _db.messageDao.expired();
@@ -65,6 +70,9 @@ class ExpirySweeper {
         debugEvent('EXPIRY_MESSAGE_DELETE_RETRY');
       }
     }
+    // Also covers earlier crashes and pre-upgrade files whose metadata
+    // deadline was later than the parent message's deadline.
+    await MediaAttachmentService.drainCleanup(_db, _mediaService);
   }
 
   /// Overwrite-then-delete for media files, matching the secure-erase
