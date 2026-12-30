@@ -1,0 +1,103 @@
+"""Check only the two virtual speakers. Discard the audio as it arrives."""
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+import media_server as server
+
+
+def power(block, expect, local):
+    x = np.frombuffer(block, dtype='<i2').astype(float) / 32768.
+    x -= x.mean()
+    hz = np.fft.rfftfreq(len(x), 1/16000)
+    energy = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
+    total = max(energy.sum(), 1e-12)
+    wanted = energy[np.abs(hz-expect) <= 30].sum() / total
+    wrong = energy[np.abs(hz-local) <= 30].sum() / total
+    rms = np.sqrt(np.mean(x*x))
+    return bool(rms > 0.0001 and wanted > 0.18 and wanted > wrong * 2)
+
+
+class Monitor:
+    def __init__(self, sink, remote, own):
+        self.sink, self.remote, self.own = sink, remote, own
+        self.hits = self.blocks = 0
+        self.proc = subprocess.Popen(['parec', '--raw', '--rate=16000', '--channels=1',
+            '--format=s16le', '--latency-msec=30', '--device='+sink+'.monitor'],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.thread = threading.Thread(target=self.read, daemon=True)
+        self.thread.start()
+
+    def read(self):
+        while True:
+            block = self.proc.stdout.read(3200)
+            if len(block) < 3200:
+                return
+            self.hits += int(power(block, self.remote, self.own))
+            self.blocks += 1
+
+    def stop(self):
+        self.proc.terminate()
+        try:
+            self.proc.wait(2)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self.thread.join(2)
+
+
+async def main():
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted": return 2
+    mixed = '--ice' in sys.argv
+    monitors = [Monitor("stellar_alice_speaker", 700, 500),
+                Monitor("stellar_android_out" if mixed else "stellar_bob_speaker", 500, 700)]
+    original_send = server.send
+    recording, finished, measurements = {}, set(), []
+    async def observed(writer, packet):
+        if packet.get('op') == 'barrier':
+            stage = packet['stage']
+            if stage.endswith('_sample') and stage not in recording:
+                recording[stage] = [(m.blocks, m.hits) for m in monitors]
+            elif stage.endswith('_measured') and stage not in finished:
+                finished.add(stage)
+                name = stage.removesuffix('_measured')
+                for index, (blocks, hits) in enumerate(recording[name+'_sample']):
+                    m = monitors[index]
+                    count, detected = m.blocks - blocks, m.hits - hits
+                    passed = count >= 10 and detected >= 4 and detected >= count*0.25
+                    item = {'stage':name, 'speaker':server.PEERS[index], 'expectedHz':m.remote,
+                            'blocks':count, 'toneBlocks':detected, 'ok':passed}
+                    measurements.append(item)
+                    print('VIRTUAL_SPEAKER', json.dumps(item), flush=True)
+        await original_send(writer, packet)
+    server.send = observed
+    phases = ['voice_initial','video_initial','reverse_voice_initial','reverse_video_initial',
+              'voice_upgrade','voice_upgrade_late','voice_b_stopped','voice_caller_upgrade',
+              'voice_caller_upgrade_late','voice_off','video_off','reverse_voice_off','reverse_video_off']
+    for label in phases:
+        sys.argv.extend(['--require', label,'--require', label+'_pcm'])
+    for phase in ('voice','video','reverse_voice','reverse_video','decline','denied','old'):
+        sys.argv.extend(['--require', phase+'_cleanup'])
+    try:
+        rc = await server.main()
+    finally:
+        for m in monitors: m.stop()
+    data = json.loads(Path('qa-results/media.json').read_text())
+    roles = {x['name']:x['values']['android'] for x in data['metrics'] if x['stage']=='platform'}
+    expected = {(name,phase) for name in server.PEERS for phase in phases}
+    measured = {(item['speaker'],item['stage']) for item in measurements if item['ok']}
+    ok = (rc == 0 and roles == {'alice':0,'bob':int(mixed)}
+          and expected == measured and len(measurements)==len(expected))
+    summary = {'ok':ok, 'roles':roles, 'speakers':measurements,
+               'confirmed':len(measured), 'required':len(expected)}
+    print(f"STELLAR_OUTPUT confirmed {len(measured)}/{len(expected)} tone intervals, client result {rc}, pass={ok}")
+    Path('qa-results/speakers.json').write_text(json.dumps(summary,indent=2))
+    return 0 if ok else 1
+
+if __name__ == '__main__':
+    raise SystemExit(asyncio.run(main()))
