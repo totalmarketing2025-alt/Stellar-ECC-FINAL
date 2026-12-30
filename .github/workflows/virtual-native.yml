@@ -2,17 +2,90 @@ name: Stellar Windows native virtual sound
 on:
   push:
     branches: [fix/stellar-windows-60]
-    paths: ['.github/workflows/virtual-native.yml', 'qa/win-audio.ps1', 'qa/win-audio.py']
+    paths: ['.github/workflows/virtual-native.yml', 'qa/win-audio.ps1', 'qa/win-audio.py', 'qa/verify_calls.py']
 permissions:
   contents: read
   actions: read
 jobs:
   audio:
-    runs-on: windows-2022
-    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {pair: desktop, host: windows-2022}
+          - {pair: mixed, host: windows-2025}
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify signed virtual sound driver in a disposable Windows machine
-        run: ./qa/win-audio.ps1 -DriverOnly
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: 'python -m pip install --only-binary=:all: aiortc==1.14.0'
+      - name: Prepare a disposable Android guest and a loopback relay
+        if: matrix.pair == 'mixed'
+        run: |
+          ./qa/boot-win-avd.ps1 -Prepare
+          Push-Location qa
+          go mod init test.invalid/stellar
+          go get github.com/pion/turn/v4@v4.1.3
+          go build -o "$env:RUNNER_TEMP/turn.exe" turn.go
+          if ($LASTEXITCODE) { throw 'Could not compile local TURN' }
+          Pop-Location
+      - name: Wait for gated native test builds
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const repo = context.repo
+            for(let i=0;i<65;i++) {
+              const r = await github.rest.actions.getWorkflowRun({...repo,run_id:52831361252})
+              if (r.data.head_sha !== '0cd9828b211ea399bec86a2cf0de6aa86abb1ec1' || r.data.head_branch !== 'fix/stellar-windows-60') throw new Error("Unexpected test revision")
+              const items = (await github.rest.actions.listWorkflowRunArtifacts({...repo,run_id:52831361252})).data.artifacts
+              if (items.some(x=>x.name==='qa-only-win64' && !x.expired)) return
+              if(r.data.status==='completed') throw new Error("Build missing or expired. Rebuild both test clients first")
+              await new Promise(resolve=>setTimeout(resolve,12000))
+            }
+            throw new Error("Build timeout")
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52831361252
+          name: qa-only-win64
+          path: build/windows/x64/runner/Debug
+
+      - uses: actions/download-artifact@v4
+        if: matrix.pair == 'mixed'
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52831361252
+          name: qa-only-avd
+          path: build/app/outputs/flutter-apk/
+      - name: Use the signed Windows driver for both directions of voice and video
+        if: matrix.pair == 'desktop'
+        run: ./qa/win-audio.ps1 -Media
+      - name: Connect the Android 15 emulator and a native Windows process
+        if: matrix.pair == 'mixed'
+        run: |
+          $turn = Start-Process "$env:RUNNER_TEMP/turn.exe" -WorkingDirectory $PWD -PassThru
+          try {
+            for ($i = 0; $i -lt 80 -and !(Test-Path 'ice.json'); $i++) {
+              if ($turn.HasExited) { throw 'TURN did not start' }
+              Start-Sleep -Milliseconds 125
+            }
+            ./qa/win-audio.ps1 -Media -Android
+          } finally {
+            if (!$turn.HasExited) { $turn.Kill() }
+            if (Test-Path ice.json) { Remove-Item ice.json }
+            ./qa/boot-win-avd.ps1 -Stop
+          }
+      - name: Verify platform, microphone, speaker, picture and teardown counters
+        run: python qa/verify_calls.py ${{ matrix.pair }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-virtual-sound-${{ matrix.pair }}
+          path: qa-results/*.json
+          retention-days: 5
+          if-no-files-found: ignore

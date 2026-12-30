@@ -6,8 +6,8 @@ param([switch]$DriverOnly, [switch]$Media, [switch]$Android)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or ![Environment]::Is64BitProcess -or $env:GITHUB_ACTIONS -ne 'true' -or
-    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or [Environment]::OSVersion.Version.Build -ne 20348) {
-    throw 'Only for disposable Windows Server 2022 x64 GitHub-hosted runners.'
+    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or [Environment]::OSVersion.Version.Build -notin 20348, 26100) {
+    throw 'Only for disposable Windows Server 2022/2025 x64 GitHub-hosted runners.'
 }
 if (($DriverOnly -and $Media) -or ($Android -and !$Media)) { throw 'Invalid test options.' }
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -34,6 +34,45 @@ function Invoke-RouterMsi([string]$Operation) {
         }
         if ($child.ExitCode -ne 0) { throw "Audio MSI $Operation failed with code $($child.ExitCode)." }
     } finally { $child.Dispose() }
+}
+
+function Invoke-StellarAudioProbe {
+    $ready = Join-Path $root 'win-audio-ready'
+    $stop = Join-Path $root 'win-audio-stop'
+    if ((Test-Path -LiteralPath $ready) -or (Test-Path -LiteralPath $stop)) {
+        throw 'Stale Windows audio markers.'
+    }
+    $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+    $options = @('-u', 'qa/win-audio.py')
+    if ($Media) { $options += '--media' }
+    $child = Start-Process -FilePath $python -ArgumentList $options -WorkingDirectory $root -NoNewWindow -PassThru
+    try {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (!(Test-Path -LiteralPath $ready -PathType Leaf)) {
+            if ($child.WaitForExit(200)) { throw "Windows audio probe stopped (exit $($child.ExitCode))." }
+            if ($timer.Elapsed.TotalSeconds -gt 90) { throw 'Windows audio probe readiness timed out.' }
+        }
+        if ($Android) {
+            & (Join-Path $PSScriptRoot 'boot-win-avd.ps1')
+            if ($child.HasExited) { throw "Windows audio stopped during Android boot (exit $($child.ExitCode))." }
+        }
+        if ($Media) { & (Join-Path $PSScriptRoot 'media.ps1') -Android:$Android }
+    } finally {
+        try {
+            if (!$child.HasExited) { [IO.File]::WriteAllText($stop, 'stop') }
+            if (!$child.WaitForExit(12000)) {
+                if (!$child.HasExited) { $child.Kill($true) }
+                throw 'Windows audio probe shutdown timed out.'
+            }
+            $status = $child.ExitCode
+        } finally {
+            $child.Dispose()
+            foreach ($path in $ready, $stop) {
+                if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -Force -LiteralPath $path }
+            }
+        }
+    }
+    if ($status -ne 0) { throw "Windows audio verification failed (exit $status)." }
 }
 
 $installed = $false
