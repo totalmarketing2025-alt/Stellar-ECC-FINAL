@@ -1,0 +1,18 @@
+name: Stellar Windows native virtual sound
+on:
+  push:
+    branches: [fix/stellar-windows-60]
+    paths: ['.github/workflows/virtual-native.yml', 'qa/win-audio.ps1', 'qa/win-audio.py']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audio:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify signed virtual sound driver in a disposable Windows machine
+        run: ./qa/win-audio.ps1 -DriverOnly
