@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:stellar_ecc/core/calls/call_coordinator.dart';
 import 'package:stellar_ecc/core/calls/call_compatibility.dart';
 import 'package:stellar_ecc/core/calls/call_platform_bridge.dart';
+import 'package:stellar_ecc/core/calls/call_media_state.dart';
 import 'package:stellar_ecc/core/calls/call_service.dart';
 import 'package:stellar_ecc/core/calls/call_signal_router.dart';
 import 'package:stellar_ecc/domain/models/call_session.dart';
@@ -32,7 +33,20 @@ class _Bridge extends Fake implements CallPlatformBridge {
   Future<void> stopCallRingtone(String callId) async {}
 }
 
+class _AudioTrack extends Fake implements MediaStreamTrack {
+  @override
+  bool enabled = true;
+}
+
+class _Capture extends Fake implements MediaStream {
+  final audio = _AudioTrack();
+
+  @override
+  List<MediaStreamTrack> getAudioTracks() => [audio];
+}
+
 class _Service extends Fake implements CallService {
+  CallMicrophone? input;
   int starts = 0;
   int restarts = 0;
   int ends = 0;
@@ -61,10 +75,12 @@ class _Service extends Fake implements CallService {
   Future<void> start({
     required String remoteNickname,
     required CallDirection direction,
+    required CallMicrophone microphone,
     required bool video,
     String? callId,
     String? chatId,
   }) async {
+    input = microphone;
     starts++;
   }
 
@@ -216,6 +232,58 @@ void main() {
       expect(service.starts, 0);
     });
   }
+
+  for (final kind in CallKind.values) {
+    test('early mute survives setup and screen restoration for ${kind.name}', () async {
+      final wait = Completer<void>();
+      checkPeers = (_) => wait.future;
+      final mic = calls.microphoneFor('direct_caller', kind);
+      final start = calls.startOutgoing(
+        remoteNickname: 'caller',
+        chatId: 'direct_caller',
+        video: kind == CallKind.video,
+        microphone: mic,
+      );
+
+      // The UI can be tapped even while peer checks are pending.
+      mic.setMuted(true);
+      wait.complete();
+      await start;
+      final capture = _Capture();
+      service.input!.attach(capture);
+      expect(capture.audio.enabled, isFalse);
+
+      final restored = calls.microphoneFor('direct_caller', kind);
+      expect(restored.muted, isTrue);
+      restored.setMuted(false);
+      expect(capture.audio.enabled, isTrue);
+      restored.setMuted(true);
+      expect(capture.audio.enabled, isFalse);
+      service.input!.detach();
+      await calls.endActiveCall();
+      final next = calls.microphoneFor('direct_caller', kind);
+      expect(next.muted, isFalse);
+      // The detached controller cannot re-enable a transferred audio track.
+      restored.setMuted(false);
+      expect(capture.audio.enabled, isFalse);
+    });
+  }
+
+  test('incoming mute uses the latest choice while capture is delayed', () async {
+    await deliver(incoming, 'offer');
+    bridge.accepted.complete(true);
+    await calls.answerIncomingCall();
+    final mic = calls.microphoneFor('saved_caller', CallKind.voice);
+    mic.setMuted(true);
+    mic.setMuted(false);
+    final capture = _Capture();
+    service.input!.attach(capture);
+    expect(capture.audio.enabled, isTrue);
+    mic.setMuted(true);
+    expect(capture.audio.enabled, isFalse);
+    calls.microphoneFor('unrelated', CallKind.voice).setMuted(false);
+    expect(capture.audio.enabled, isFalse);
+  });
 
   test('dismissal while checking a contact cannot start a late call', () async {
     final wait = Completer<void>();

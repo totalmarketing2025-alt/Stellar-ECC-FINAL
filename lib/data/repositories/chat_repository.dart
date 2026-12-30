@@ -2288,9 +2288,16 @@ class ChatRepository {
     }
 
     final localTtl = chatRow['default_ttl_sec'] as int;
-    var ttl = chatRow['chat_type'] == 'group'
-        ? (authenticatedTtlSeconds ?? localTtl)
-        : localTtl;
+    var ttl = localTtl;
+    if (chatRow['chat_type'] == 'group') {
+      ttl = authenticatedTtlSeconds ?? localTtl;
+    } else if (authenticatedTtlSeconds != null &&
+        authenticatedTtlSeconds > TtlPreset.off &&
+        (localTtl <= TtlPreset.off || authenticatedTtlSeconds < localTtl)) {
+      // In direct chats either peer can shorten retention. Off or a legacy
+      // payload without a timer must never cancel the other peer's limit.
+      ttl = authenticatedTtlSeconds;
+    }
     if (retryExpiresAt != null && chatRow['chat_type'] == 'direct') {
       // An earlier attempt may have been delivered despite a lost receipt.
       // Keep the original row and never restart its expiry or view-once state.

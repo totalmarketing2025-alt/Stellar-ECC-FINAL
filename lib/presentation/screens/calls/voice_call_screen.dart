@@ -12,6 +12,7 @@ import '../../../core/theme/stellar_theme.dart';
 import '../../../l10n/stellar_translations.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../core/calls/call_coordinator.dart';
+import '../../../core/calls/call_media_state.dart';
 import '../../../domain/models/call_session.dart';
 import '../../../core/calls/minimized_call.dart';
 import '../../../core/calls/call_system_ui.dart';
@@ -39,7 +40,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
   final _localRenderer = RTCVideoRenderer(); // unused visually for voice, but CallService's
   final _remoteRenderer = RTCVideoRenderer(); // API is shared between voice/video calls.
   CallCoordinator? _callCoordinator;
-  bool _muted = false;
+  late CallMicrophone _microphone;
   bool _speakerOn = false;
   bool _cameraSwitching = false;
   bool _frontCamera = true;
@@ -58,6 +59,8 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
     CallSystemUi.enter();
     _speakerOn = ref.read(restoredCallSpeakerOnProvider) ?? false;
     ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
+    _microphone = ref.read(callCoordinatorProvider)
+        .microphoneFor(widget.chatId, CallKind.voice);
     _initCall();
   }
 
@@ -121,6 +124,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
         active.localChatId == widget.chatId && active.kind == CallKind.voice &&
         active.state != CallState.ended && active.state != CallState.failed;
     if (hasExistingSession) {
+      _microphone = coordinator.microphoneFor(widget.chatId, CallKind.voice);
       handleSession(active);
     }
 
@@ -150,6 +154,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
     try {
       await coordinator.startOutgoing(
         stillRequested: () => mounted && !_closingCallScreen,
+        microphone: _microphone,
         remoteNickname: remoteNickname,
         chatId: widget.chatId,
         video: false,
@@ -392,7 +397,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
               _buildIncomingControls()
             else
               CallControlDock(
-              muted: _muted,
+              muted: _microphone.muted,
               speakerOn: _speakerOn,
               cameraOff: session?.localVideoEnabled != true,
               cameraBusy: _cameraSwitching || session?.state != CallState.connected,
@@ -411,8 +416,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen> {
                 }
               },
               onToggleMute: () {
-                setState(() => _muted = !_muted);
-                _callCoordinator?.toggleMute(_muted);
+                setState(() => _microphone.setMuted(!_microphone.muted));
               },
               onToggleSpeaker: () async {
                 final next = !_speakerOn;

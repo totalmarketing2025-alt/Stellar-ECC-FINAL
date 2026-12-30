@@ -19,6 +19,35 @@ class CallMediaState {
   }
 }
 
+/// Belongs to one call, including the time before permissions and capture.
+/// A restored screen uses the same control as the currently sending tracks.
+class CallMicrophone {
+  bool _muted = false;
+  List<MediaStreamTrack> _tracks = const [];
+
+  bool get muted => _tracks.isEmpty
+      ? _muted
+      : _tracks.every((track) => !track.enabled);
+
+  void setMuted(bool muted) {
+    _muted = muted;
+    for (final track in _tracks) {
+      track.enabled = !muted;
+    }
+  }
+
+  void attach(MediaStream stream) {
+    _tracks = stream.getAudioTracks();
+    // Apply even an early tap before the stream can be added to a peer.
+    if (_muted) setMuted(true);
+  }
+
+  void detach() {
+    // The group mesh may still own these tracks after a direct upgrade.
+    _tracks = const [];
+  }
+}
+
 /// Existing 1:1 capture borrowed by the group mesh during an in-call upgrade.
 /// The original CallService owns these streams until the upgrade completes.
 class CallGroupMedia {

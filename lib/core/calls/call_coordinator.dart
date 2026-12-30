@@ -69,6 +69,19 @@ class CallCoordinator {
   String? _connectionTimeoutCallId;
 
   CallSession? _activeSession;
+  CallMicrophone _microphone = CallMicrophone();
+
+  // A tap can precede renderer initialization and the outgoing peer checks.
+  // Unrelated or stale screens must never control a replacement call.
+  CallMicrophone microphoneFor(String chatId, CallKind kind) {
+    final session = _activeSession;
+    if (session != null && !session.isTerminal &&
+        session.localChatId == chatId && session.kind == kind) {
+      return _microphone;
+    }
+    return CallMicrophone();
+  }
+
   bool _activeCallIsOutgoing = false;
   CallSignal? _lastSignal;
   // Keep the authenticated incoming offer separate from subsequent signals.
@@ -421,6 +434,7 @@ class CallCoordinator {
   }
 
   Future<void> startOutgoing({
+    CallMicrophone? microphone,
     bool Function()? stillRequested,
     required String remoteNickname,
     required String chatId,
@@ -458,6 +472,7 @@ class CallCoordinator {
 
     final callId = _generateCallId();
 
+    _microphone = microphone ?? CallMicrophone();
     _activeSession = CallSession(
       callId: callId,
       chatId: chatId,
@@ -486,6 +501,7 @@ class CallCoordinator {
       await _callService.start(
         remoteNickname: remoteNickname,
         direction: CallDirection.outgoing,
+        microphone: _microphone,
         video: video,
         callId: callId,
         chatId: chatId,
@@ -905,10 +921,6 @@ class CallCoordinator {
     return true;
   }
 
-  Future<void> toggleMute(bool muted) {
-    return _callService.toggleMute(muted);
-  }
-
   Future<void> toggleCamera(bool cameraOff) => setVideoEnabled(!cameraOff);
 
   Future<void> setVideoEnabled(bool enabled) async {
@@ -1047,6 +1059,7 @@ class CallCoordinator {
         ..addAll(preOfferIceSignals);
 
       _activeCallIsOutgoing = false;
+      _microphone = CallMicrophone();
       _activeSession = session.copyWith(
         localChatId: localChatId,
         state: CallState.ringing,
@@ -1594,6 +1607,7 @@ class CallCoordinator {
           await _callService.start(
             remoteNickname: remoteNickname,
             direction: CallDirection.incoming,
+            microphone: _microphone,
             video: action.kind == 'video',
             callId: session.callId,
             chatId: chatId,

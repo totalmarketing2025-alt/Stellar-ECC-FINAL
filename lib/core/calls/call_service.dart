@@ -40,6 +40,7 @@ class CallService {
 
   RTCPeerConnection? _peerConnection;
   MediaStream? _localStream;
+  CallMicrophone? _microphone;
   MediaStream? _remoteStream;
   MediaStream? _syntheticRemoteStream;
   MediaStream? _cameraCaptureStream;
@@ -237,6 +238,7 @@ class CallService {
   Future<void> start({
     required String remoteNickname,
     required CallDirection direction,
+    required CallMicrophone microphone,
     required bool video,
     String? callId,
     String? chatId,
@@ -297,6 +299,8 @@ class CallService {
       }
 
       _localStream = acquiredStream;
+      _microphone = microphone;
+      microphone.attach(acquiredStream);
 
       debugEvent('CALL_START_MEDIA_OK');
 
@@ -534,6 +538,8 @@ class CallService {
     _resetOutboundIce();
     _resetIceRestartState();
     _cancelPendingMediaNegotiation();
+    _microphone?.detach();
+    _microphone = null;
     _localStream = null;
     _remoteStream = null;
     _syntheticRemoteStream = null;
@@ -1409,6 +1415,8 @@ class CallService {
     final peerConnection = _peerConnection;
 
     // Reset Dart state even if a native or WebRTC cleanup operation fails.
+    _microphone?.detach();
+    _microphone = null;
     _localStream = null;
     _remoteStream = null;
     _syntheticRemoteStream = null;
@@ -1462,13 +1470,6 @@ class CallService {
       } catch (_) {
         debugEvent('CALL_FOREGROUND_RELEASE_FAILED');
       }
-    }
-  }
-
-  Future<void> toggleMute(bool muted) async {
-    for (final track
-        in _localStream?.getAudioTracks() ?? <MediaStreamTrack>[]) {
-      track.enabled = !muted;
     }
   }
 

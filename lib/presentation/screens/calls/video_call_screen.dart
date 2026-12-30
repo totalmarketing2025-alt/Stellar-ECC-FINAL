@@ -11,6 +11,7 @@ import '../../../core/theme/stellar_theme.dart';
 import '../../../l10n/stellar_translations.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../core/calls/call_coordinator.dart';
+import '../../../core/calls/call_media_state.dart';
 import '../../../domain/models/call_session.dart';
 import '../../../core/calls/minimized_call.dart';
 import '../../../core/calls/call_system_ui.dart';
@@ -38,7 +39,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
   final _localRenderer = RTCVideoRenderer();
   final _remoteRenderer = RTCVideoRenderer();
   CallCoordinator? _callCoordinator;
-  bool _muted = false;
+  late CallMicrophone _microphone;
   bool _speakerOn = true;
   bool _cameraSwitching = false;
   bool _frontCamera = true;
@@ -58,6 +59,8 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     CallSystemUi.enter();
     _speakerOn = ref.read(restoredCallSpeakerOnProvider) ?? true;
     ref.read(restoredCallSpeakerOnProvider.notifier).state = null;
+    _microphone = ref.read(callCoordinatorProvider)
+        .microphoneFor(widget.chatId, CallKind.video);
     _initCall();
   }
 
@@ -87,7 +90,10 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
         active.kind == CallKind.video &&
         active.state != CallState.ended && active.state != CallState.failed;
     if (hasExistingSession) {
-      _session = active;
+      setState(() {
+        _microphone = coordinator.microphoneFor(widget.chatId, CallKind.video);
+        _session = active;
+      });
     }
 
     _sessionSubscription = coordinator.sessionStream.listen((session) {
@@ -145,6 +151,7 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
     try {
       await coordinator.startOutgoing(
         stillRequested: () => mounted && !_closingCallScreen,
+        microphone: _microphone,
         remoteNickname: remoteNickname,
         chatId: widget.chatId,
         video: true,
@@ -467,15 +474,14 @@ class _VideoCallScreenState extends ConsumerState<VideoCallScreen> {
                     _buildIncomingControls()
                   else
                     CallControlDock(
-                    muted: _muted,
+                    muted: _microphone.muted,
                     speakerOn: _speakerOn,
                     cameraOff: _session?.localVideoEnabled != true,
                     showCameraControls: true,
                     cameraBusy: _cameraSwitching ||
                          _session?.state != CallState.connected,
                     onToggleMute: () {
-                      setState(() => _muted = !_muted);
-                      _callCoordinator?.toggleMute(_muted);
+                      setState(() => _microphone.setMuted(!_microphone.muted));
                     },
                     onToggleSpeaker: () async {
                       final next = !_speakerOn;
