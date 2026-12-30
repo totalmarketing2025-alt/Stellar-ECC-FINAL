@@ -74,7 +74,10 @@ class Router:
         self.events = {}
         self.pending = None
         self.mic = {ch: tone(900, ch, "i") for ch in (1, 2)}
-        self.reset()
+        self.stats = self.counters()
+        self.start_media = threading.Event()
+        self.media_started_at = None
+        self.windows = {}
         interface = guid("C16E8D6C-C4CC-4C76-B11C-79B8414EA968")
         chars = D()
         if interface_size(byref(chars), interface, None, 0) or chars.value < 2:
@@ -172,24 +175,43 @@ class Router:
         reg[1] = next_pos
         if notify:
             check(signal(handle))
-        if index:
-            self.stats["mic_ms"] += 10
-        else:
-            self.stats["speaker_ms"] += 10
-            self.stats["speaker_peak"] = max(self.stats["speaker_peak"], round(peak, 6))
-            if peak > 0.0003:
-                self.stats["speaker_signal_ms"] += 10
+        return True if index else round(peak, 6)
 
-    def reset(self):
-        self.stats = dict(mic_ms=0, speaker_ms=0, speaker_signal_ms=0, speaker_peak=0)
+    @staticmethod
+    def counters():
+        return dict(mic_ms=0, speaker_ms=0, speaker_signal_ms=0, speaker_peak=0,
+                    duplex_signal_ms=0)
+
+    @staticmethod
+    def record(stats, mic, peak):
+        if mic:
+            stats["mic_ms"] += 10
+        if peak is not None:
+            stats["speaker_ms"] += 10
+            stats["speaker_peak"] = max(stats["speaker_peak"], peak)
+            if peak > 0.0003:
+                stats["speaker_signal_ms"] += 10
+                if mic:
+                    stats["duplex_signal_ms"] += 10
 
     def run(self):
         deadline = time.monotonic()
         try:
             while not self.shutdown.is_set():
                 self.notifications()
-                self.tick(0)
-                self.tick(1)
+                if self.media_started_at is None and self.start_media.is_set():
+                    # Reset on the clock thread after registration. Excludes
+                    # the WASAPI check, Android boot and client startup audio.
+                    self.stats = self.counters()
+                    self.media_started_at = time.monotonic()
+                peak = self.tick(0)
+                mic = self.tick(1)
+                self.record(self.stats, mic, peak)
+                if self.media_started_at is not None:
+                    start = int((time.monotonic() - self.media_started_at) // 2) * 2
+                    if start not in self.windows:
+                        self.windows[start] = dict(start_seconds=start, **self.counters())
+                    self.record(self.windows[start], mic, peak)
                 deadline += PERIOD / RATE
                 now = time.monotonic()
                 if deadline < now - .02:
@@ -236,7 +258,7 @@ def acquire(stack, obj, slot, *args):
 def default_endpoint(stack, enum, flow, role):
     dev = acquire(stack, enum, 4, D(flow), D(role))
     with ExitStack() as tmp:
-        props = acquire(tmp, dev, 5, D(0))
+        props = acquire(tmp, dev, 4, D(0))  # IMMDevice::OpenPropertyStore
         key = c.create_string_buffer(uuid.UUID("a45c254e-df1c-4efd-8020-67d146a850e0").bytes_le
                                      + struct.pack("<I", 14))  # PKEY_Device_FriendlyName
         value = c.create_string_buffer(24)
@@ -346,26 +368,28 @@ def main():
         # Stellar. The media step requires fresh signal on the render endpoint.
         time.sleep(1)
         audio.check()
-        audio.reset()
         Path("win-audio-ready").touch(exist_ok=False)
         deadline = time.monotonic() + 1080
         while not Path("win-audio-stop").exists():
             if time.monotonic() >= deadline:
                 raise TimeoutError("Windows audio fixture lifetime exceeded")
             audio.check()
+            if media and not audio.start_media.is_set() and Path("alice-ready").is_file():
+                audio.start_media.set()
             time.sleep(.1)
     report = {"preflight": preflight}
     ok = True
     if media:
-        report["media"] = audio.stats
-        print("Windows media endpoint counters", json.dumps(audio.stats))
-        ok = audio.stats["mic_ms"] >= 500 and audio.stats["speaker_signal_ms"] >= 500
+        report["media"] = audio.stats if audio.windows else audio.counters()
+        report["media_intervals"] = list(audio.windows.values())
+        print("Windows media endpoint counters", json.dumps(report["media"]))
+        ok = report["media"]["duplex_signal_ms"] >= 500
     report["ok"] = ok
     folder = Path("qa-results")
     folder.mkdir(exist_ok=True)
     (folder / "windows-audio.json").write_text(json.dumps(report), encoding="utf-8")
     if not ok:
-        raise RuntimeError("Insufficient microphone or audible render activity during media test")
+        raise RuntimeError("Insufficient simultaneous microphone and speaker signal after registration")
     print("PASS Windows native audio fixture")
 
 
