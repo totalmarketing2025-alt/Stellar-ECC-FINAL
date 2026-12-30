@@ -1,0 +1,36 @@
+name: Stellar 60 release lifecycle and Windows tests
+on:
+  push:
+    branches: [qa/stellar-windows-android-60]
+    paths: ['.github/workflows/stellar-lifecycle.yml', 'qa/repeat.ps1']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52817217233
+          name: stellar-ecc-windows-x64-release
+          path: build/windows/x64/runner/Release
+      - name: Repeat five cold starts, second launches, wakes and exits on original main binary
+        run: ./qa/repeat.ps1
+      - uses: subosito/flutter-action@v2
+        if: ${{ !cancelled() }}
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - if: ${{ !cancelled() }}
+        run: flutter pub get
+      - name: Windows security suite and native SQLCipher, key store and private calling
+        if: ${{ !cancelled() }}
+        run: ./windows/tests/private_call_smoke.ps1

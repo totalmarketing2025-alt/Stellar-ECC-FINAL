@@ -1,0 +1,47 @@
+name: Stellar Windows live loopback media
+on:
+  push:
+    branches: [qa/stellar-windows-android-60]
+    paths: ['.github/workflows/stellar-live-media.yml', 'qa/media.ps1', 'qa/source.dart', 'qa/prepare_media.py', 'qa/media_server.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-rtp:
+    runs-on: windows-2022
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 57a09744cdb31abc0795ee64523efe2605b5fd83
+          path: source-lab
+          persist-credentials: false
+          sparse-checkout: qa
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --only-binary=:all: aiortc==1.14.0
+      - name: Attach test tracks and isolated desktop process IDs
+        run: python qa/prepare_media.py
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter gen-l10n
+      - run: dart analyze --no-fatal-warnings qa/pair.dart lib/core/calls/qa_source.dart
+      - run: flutter build windows --debug --no-pub -t qa/pair.dart
+      - name: Check signed calls, packet and frame counts, media controls and teardown
+        run: ./qa/media.ps1
+      - name: Keep only sanitized counters
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-rtp
+          path: qa-results/media.json
+          if-no-files-found: ignore
+          retention-days: 5
