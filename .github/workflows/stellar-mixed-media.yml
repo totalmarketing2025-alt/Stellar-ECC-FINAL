@@ -1,0 +1,66 @@
+name: Stellar Windows + Android local call media
+on:
+  push:
+    branches: [qa/stellar-windows-android-60]
+    paths: ['.github/workflows/stellar-mixed-media.yml', 'qa/guest.ps1', 'qa/turn.go']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mixed-call:
+    timeout-minutes: 35
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 57a09744cdb31abc0795ee64523efe2605b5fd83
+          path: source-lab
+          persist-credentials: false
+          sparse-checkout: qa
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Boot disposable Android guest beside the Windows runner
+        run: ./qa/guest.ps1 -Boot
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare local synthetic media source and restricted test TURN
+        run: |
+          python -m pip install --only-binary=:all: aiortc==1.14.0
+          if ($LASTEXITCODE) { throw 'Missing media source' }
+          python qa/prepare_media.py
+          if ($LASTEXITCODE) { throw 'QA instrumentation changed' }
+          Push-Location qa
+          go mod init test.invalid/stellar
+          go get github.com/pion/turn/v4@v4.1.3
+          go build -o "$env:RUNNER_TEMP\turn.exe" turn.go
+          if ($LASTEXITCODE) { throw 'Could not compile TURN' }
+          Pop-Location
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter gen-l10n
+      - name: Build Android client with original platform plugins
+        run: flutter build apk --debug --target-platform android-x64 --no-pub -t qa/pair.dart
+      - name: Include Windows receiver lookup variant in the disposable desktop build
+        run: python qa/receiver.py
+      - run: flutter pub get --offline
+      - run: flutter build windows --debug --no-pub -t qa/pair.dart
+      - name: Connect Windows and Android foreground peers
+        run: ./qa/guest.ps1
+      - name: Keep only sanitized counters
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mixed-rtp
+          path: qa-results/media.json
+          if-no-files-found: ignore
+          retention-days: 5
