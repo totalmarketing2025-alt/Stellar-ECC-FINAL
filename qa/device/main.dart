@@ -17,6 +17,13 @@ import 'package:stellar_ecc/core/storage/database.dart';
 import 'package:stellar_ecc/core/storage/expiry_sweeper.dart';
 import 'package:stellar_ecc/data/repositories/chat_repository.dart';
 import '../probes/messages_lifecycle.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:stellar_ecc/presentation/state/app_providers.dart';
+import 'package:stellar_ecc/presentation/screens/chat/chat_screen.dart';
+import 'package:stellar_ecc/presentation/widgets/message_bubble.dart';
+import 'package:stellar_ecc/core/theme/stellar_theme.dart';
+import 'package:stellar_ecc/l10n/app_localizations.dart';
+part 'search.dart';
 
 abstract class _Fixture {
   @override
@@ -27,7 +34,12 @@ abstract class _Fixture {
 }
 class _Sessions extends _Fixture implements SessionManager {}
 class _Group extends _Fixture implements GroupCrypto {}
-class _Relay extends _Fixture implements RelayClient {}
+class _Relay extends _Fixture implements RelayClient {
+  @override
+  bool get isConnected => false;
+  @override
+  Stream<bool> get connectionStateChanges => const Stream<bool>.empty();
+}
 class _Directory extends _Fixture implements DirectoryClient {}
 class _Moderation extends _Fixture implements ModerationClient {}
 
@@ -186,6 +198,8 @@ Future<void> afterForceStop() async {
   for(final item in await runMessageProbes()) {
     debugPrintSynchronously('STELLAR_LOCAL ${jsonEncode(item)}');
   }
+  stage='chat_ui';
+  await probeChatUi();
   await chat.dispose();
   db.close();
   debugPrintSynchronously('STELLAR_DEVICE FINISHED');

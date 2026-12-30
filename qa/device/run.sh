@@ -46,7 +46,7 @@ launch() {
   local label=$1
   device logcat -c
   device shell am start -W -n "$pkg/.MainActivity" | grep -F 'Status: ok'
-  for n in {1..72}; do
+  for n in {1..100}; do
     device logcat -d -v raw -s flutter:I > "$tmp/raw"
     # Do not export unrelated logs, file paths, keys or user data.
     grep -Eo 'STELLAR_(DEVICE (ERROR [[:alnum:]_ .:]+|SEEDED|FINISHED)|LOCAL \{.+\})' "$tmp/raw" > "$out/$label.log" || :
