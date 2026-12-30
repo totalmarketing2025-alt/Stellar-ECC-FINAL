@@ -57,11 +57,7 @@ audio_diagnostics() {
       line ~ /qt.*(error|failed|plugin.*load)|unknown option/ {frontend++}
       END {printf "AVD audio backend events pulse=%d alsa=%d errors=%d disabled=%d frontendErrors=%d\n",pa,alsa,errors,none,frontend}' "$state/emulator.log"
   fi
-  if [[ -s $state/qt-deps ]]; then grep 'not found' "$state/qt-deps" | cut -d' ' -f1 | head -12; fi
   if [[ -s $state/routes ]]; then sort "$state/routes" | uniq -c | head -40; fi
-  if [[ -s $state/emulator.log ]]; then
-    grep -Ei '(^| )((warning|error).*([ap]udio|pulse|alsa)|ALSA |audio:|pa_context)' "$state/emulator.log" | grep -Eiv 'jwt|token|secret|key|https?://' | head -5 | cut -c1-140
-  fi
   if [[ -s $state/streams ]]; then
     awk '{mic+=$1;out+=$2} END{printf "AVD Pulse one-second polls=%d captureActive=%d playbackActive=%d\n",NR,mic,out}' "$state/streams"
   fi
@@ -188,7 +184,6 @@ PY
 }
 prepare_backend() {
   stage=audio_backend
-  local emu="$ANDROID_HOME/emulator" qt="$ANDROID_HOME/emulator/lib64/qt"
   # No ALSA hardware devices are exposed in this configuration. The start
   # script owns a private Pulse server containing only virtual test devices.
   [[ -S ${XDG_RUNTIME_DIR:?}/pulse/native ]]
@@ -205,26 +200,12 @@ pcm.!default {
 }
 ctl.!default { type pulse }
 EOF
-  # Probe the actual desktop frontend before choosing it over the headless
-  # build. The CI display is virtual and has no physical audio devices.
-  local gui=no
-  window_args=(-no-window)
-  if [[ -n ${DISPLAY:-} && -f $qt/plugins/platforms/libqxcb.so ]] &&
-     LD_LIBRARY_PATH="$qt/lib:$emu/lib64" ldd "$qt/plugins/platforms/libqxcb.so" > "$state/qt-deps" 2>&1 &&
-     ! grep -q 'not found' "$state/qt-deps"; then
-    gui=yes
-    window_args=()
-  fi
-  timeout 15 "$emu/emulator" "${window_args[@]}" -qemu -audio-help > "$state/drivers" 2>&1 || :
-  local pa=no alsa=no
-  if grep -Eiq 'pulse.?audio|QEMU_PA_|^[[:space:]]*pa[ :]' "$state/drivers"; then pa=yes; fi
-  if grep -Eiq 'alsa' "$state/drivers"; then alsa=yes; fi
-  backend=alsa
-  if [[ $alsa == no && $pa == yes ]]; then backend=pa; fi
+  [[ -n ${DISPLAY:-} ]]
+  backend=${STELLAR_DRIVER:-pa}
+  [[ $backend == pa || $backend == alsa ]]
   export QEMU_AUDIO_DRV="$backend" QEMU_AUDIO_IN_DRV="$backend" QEMU_AUDIO_OUT_DRV="$backend"
   export QEMU_PA_SERVER="$PULSE_SERVER" QEMU_PA_SINK="$out" QEMU_PA_SOURCE=stellar_android_input
   export QEMU_ALSA_DAC_DEV=default QEMU_ALSA_ADC_DEV=default
-  echo "AVD audio frontendXvfb=$gui driverHelpPulse=$pa driverHelpAlsa=$alsa selected=$backend"
 }
 boot() {
   local apk=${1:-build/app/outputs/flutter-apk/app-debug.apk}
@@ -254,10 +235,6 @@ boot() {
     prepare_backend
     window_args=()
     export QT_QPA_PLATFORM=xcb
-    if [[ ${STELLAR_DRIVER:-} == pa ]]; then
-      backend=pa
-      export QEMU_AUDIO_DRV=pa QEMU_AUDIO_IN_DRV=pa QEMU_AUDIO_OUT_DRV=pa
-    fi
     echo "Using the desktop emulator on the private display with $backend."
     audio_args=(-audio "$backend")
     "$ANDROID_HOME/emulator/emulator" -help-all > "$state/options" 2>&1 || :

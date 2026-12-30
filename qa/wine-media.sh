@@ -117,7 +117,11 @@ init_peer() {
         master="${base}_tone.monitor" rate=48000 channels=1
     python3 qa/virtual_tone.py "$hz" | pacat --raw --rate=48000 --channels=1 --format=s16le --latency-msec=60 --device="${base}_tone" >"$dir/tone.log" 2>&1 &
     echo "$!" > "$dir/tone-pid"
-    pulse set-source-volume "${base}_mic" 60%
+    # Pulse volumes are cubic. Use normal recording level for the synthetic
+    # speech input instead of feeding an already attenuated microphone.
+    local level=60%
+    if [[ $peer == alice && ${STELLAR_SPEECH_PROBE:-0} == 1 ]]; then level=95%; fi
+    pulse set-source-volume "${base}_mic" "$level"
     verify_mic "${base}_mic" "$hz" || fail "$peer virtual microphone check failed"
     printf 'STELLAR_QA %s virtual microphone verified at %s Hz\n' "$peer" "$hz"
     # Warm each independent Wine prefix before the client's 60s pairing timer.

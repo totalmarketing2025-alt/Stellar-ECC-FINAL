@@ -1,6 +1,9 @@
 name: Stellar virtual microphones and speakers
 on:
-  workflow_call:
+  push:
+    branches: [fix/stellar-windows-60]
+    paths: ['qa/virtual-pair.sh', '.github/workflows/virtual-pair.yml', 'qa/virtual_server.py', 'qa/virtual_tone.py', 'qa/avd-media.sh', 'qa/wine-media.sh', 'qa/turn.go']
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
@@ -27,7 +30,7 @@ jobs:
           python-version: '3.12'
       - name: Prepare audio, virtual screen and Windows runtime
         run: |
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 update -qq
+          timeout 90 sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update -qq || echo "Using available package metadata"
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends espeak-ng wine64 libwine libpulse0 pulseaudio pulseaudio-utils libgl1-mesa-dri xvfb xauth libasound2-plugins fonts-liberation libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libnss3 libgl1 libegl1 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libx11-xcb1 libxrender1 libxkbcommon0 libxcb-util1 libopengl0
           python -m pip install --only-binary=:all: aiortc==1.14.0 numpy==2.3.5
       - name: Build the temporary local TURN for the two guests
@@ -37,13 +40,31 @@ jobs:
           go mod init test.invalid/stellar
           go get github.com/pion/turn/v4@v4.1.3
           go build -o "$RUNNER_TEMP/local-turn" turn.go
+      - name: Wait for gated native test builds
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const repo = context.repo
+            for(let i=0;i<65;i++) {
+              const r = await github.rest.actions.getWorkflowRun({...repo,run_id:52834263645})
+              if (r.data.head_sha !== 'e9a0d5577af5b9162628ba970fa22f82c8145f60' || r.data.head_branch !== 'fix/stellar-windows-60') throw new Error("Unexpected test revision")
+              const items = (await github.rest.actions.listWorkflowRunArtifacts({...repo,run_id:52834263645})).data.artifacts
+              if (items.some(x=>x.name==='qa-only-win64' && !x.expired) && (context.job==='audio' || process.env.PAIR_TYPE!=='mixed' || items.some(x=>x.name==='qa-only-avd' && !x.expired))) return
+              if(r.data.status==='completed') throw new Error("Build missing or expired. Rebuild both test clients first")
+              await new Promise(resolve=>setTimeout(resolve,12000))
+            }
+            throw new Error("Build timeout")
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 52834263645
           name: qa-only-win64
           path: qa-clients/win64
       - uses: actions/download-artifact@v4
         if: matrix.pair != 'desktop'
         with:
+          github-token: ${{ github.token }}
+          run-id: 52834263645
           name: qa-only-avd
           path: build/app/outputs/flutter-apk/
       - name: Voice, video, upgrade, mute and teardown in both directions
