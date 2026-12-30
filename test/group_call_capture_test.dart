@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:stellar_ecc/core/calls/call_compatibility.dart';
 import 'package:stellar_ecc/core/calls/call_media_state.dart';
 import 'package:stellar_ecc/core/calls/call_signal_router.dart';
 import 'package:stellar_ecc/core/calls/group_call_coordinator.dart';
@@ -66,18 +67,23 @@ class _Sessions extends Fake implements SessionManager {
 }
 
 class _Fixture {
-  _Fixture({this.upgrade = false}) {
+  _Fixture({this.upgrade = false, this.holdTransfer = false}) {
     addTearDown(router.dispose);
     addTearDown(coordinator.dispose);
     coordinator.start();
   }
 
   final bool upgrade;
+  final bool holdTransfer;
   final router = CallSignalRouter();
   final permissions = <bool>[];
   final captureStarted = Completer<Map<String, dynamic>>();
   final capture = Completer<MediaStream>();
   final borrowed = _Stream();
+  late final direct = CallMicrophone()..attach(borrowed);
+  late DirectCallMicrophone current = (callId: 'direct-1', microphone: direct);
+  final transferStarted = Completer<void>();
+  final resumeTransfer = Completer<void>();
   bool? borrowedVideo;
 
   late final coordinator = GroupCallCoordinator(
@@ -91,8 +97,11 @@ class _Fixture {
     localNickname: 'bob',
     hasDirectCall: () => upgrade,
     activeDirectPeer: () => upgrade ? 'alice' : null,
+    activeDirectMicrophone: () => upgrade ? current : null,
     prepareDirectMedia: ({required video}) async {
       borrowedVideo = video;
+      transferStarted.complete();
+      if (holdTransfer) await resumeTransfer.future;
       return CallGroupMedia(audioStream: borrowed);
     },
     onDirectUpgradeComplete: (_) async => false,
@@ -195,5 +204,73 @@ void main() {
     expect(f.captureStarted.isCompleted, isFalse);
     expect(f.borrowed.audio.enabled, isFalse);
     expect(f.borrowed.disposed, isFalse);
+  });
+
+  for (final incoming in [true, false]) {
+    test('mute reaches the live direct call during handoff (incoming=$incoming)',
+        () async {
+      final f = _Fixture(upgrade: true, holdTransfer: true);
+      f.direct.setMuted(true);
+      if (incoming) await f.invite();
+      final done = expectLater(
+        incoming
+            ? f.coordinator.acceptInvitation()
+            : f.coordinator.startOutgoing(chatId: 'group', video: false),
+        throwsA(isA<_AfterCapture>()),
+      );
+      await f.transferStarted.future.timeout(const Duration(seconds: 2));
+      expect(f.coordinator.muted, isTrue);
+      await f.coordinator.toggleMute(false);
+      expect(f.borrowed.audio.enabled, isTrue);
+      await f.coordinator.toggleMute(true);
+      expect(f.coordinator.muted, isTrue);
+      expect(f.borrowed.audio.enabled, isFalse);
+      f.resumeTransfer.complete();
+      await done;
+      expect(f.borrowed.audio.enabled, isFalse);
+      expect(f.borrowed.disposed, isFalse);
+      // A failed upgrade must not detach the direct call's controller.
+      f.direct.setMuted(false);
+      expect(f.borrowed.audio.enabled, isTrue);
+    });
+  }
+
+  test('a changed call to the same peer cannot inherit pending mute taps',
+      () async {
+    final f = _Fixture(upgrade: true, holdTransfer: true);
+    await f.invite();
+    final done = expectLater(f.coordinator.acceptInvitation(),
+        throwsA(CallSetupIssue.retry));
+    await f.transferStarted.future.timeout(const Duration(seconds: 2));
+    final replacement = _Stream();
+    f.current = (
+      callId: 'direct-2',
+      microphone: CallMicrophone()..attach(replacement),
+    );
+    await f.coordinator.toggleMute(true);
+    f.resumeTransfer.complete();
+    await done;
+    expect(f.borrowed.audio.enabled, isTrue);
+    expect(replacement.audio.enabled, isTrue);
+    expect(f.coordinator.activeRoom, isNull);
+    expect(f.captureStarted.isCompleted, isFalse);
+  });
+
+  test('cancelling a pending handoff leaves the original microphone muted',
+      () async {
+    final f = _Fixture(upgrade: true, holdTransfer: true);
+    await f.invite();
+    final done = f.coordinator.acceptInvitation();
+    await f.transferStarted.future.timeout(const Duration(seconds: 2));
+    await f.coordinator.toggleMute(true);
+    await f.coordinator.leaveRoom();
+    f.resumeTransfer.complete();
+    await done;
+    expect(f.coordinator.activeRoom, isNull);
+    expect(f.coordinator.isDirectUpgradeInProgress, isFalse);
+    expect(f.borrowed.disposed, isFalse);
+    expect(f.borrowed.audio.enabled, isFalse);
+    f.direct.setMuted(false);
+    expect(f.borrowed.audio.enabled, isTrue);
   });
 }
