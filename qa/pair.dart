@@ -1,0 +1,259 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:stellar_ecc/core/calls/call_coordinator.dart';
+import 'package:stellar_ecc/core/calls/call_media_state.dart';
+import 'package:stellar_ecc/core/calls/call_platform_bridge.dart';
+import 'package:stellar_ecc/core/calls/call_privacy.dart';
+import 'package:stellar_ecc/core/calls/call_service.dart';
+import 'package:stellar_ecc/domain/models/call_session.dart';
+import 'group.dart' show QaTransport, runGroup;
+
+final display = ValueNotifier<String>('Stellar • QA');
+final remote = RTCVideoRenderer();
+final mountedVideo = ValueNotifier<bool>(false);
+
+class Lab {
+  late final String name, peer;
+  late final Map<String, dynamic> ice;
+  late final Socket socket;
+  String stage = 'startup';
+  Future<void> Function(Map<String, dynamic>)? rx;
+  final _start = Completer<void>();
+  final _barriers = <String, Completer<void>>{};
+  bool _ended = false;
+
+  void show(String label) {
+    stage = label;
+    display.value = '$name  /  $label';
+    debugPrint('STELLAR_QA $name $label');
+  }
+
+  Future<void> begin() async {
+    socket = await Socket.connect('127.0.0.1', 18782, timeout: const Duration(seconds: 8));
+    socket.setOption(SocketOption.tcpNoDelay, true);
+    socket.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter())
+        .asyncMap(_onMessage).listen((_) {}, onError: fail);
+    await _start.future.timeout(const Duration(seconds: 60));
+  }
+
+  Future<void> _onMessage(String line) async {
+    final m = jsonDecode(line) as Map<String, dynamic>;
+    switch (m['op']) {
+      case 'start':
+        name = m['name'] as String;
+        peer = m['peer'] as String;
+        ice = m['ice'] as Map<String, dynamic>;
+        _start.complete();
+        break;
+      case 'signal':
+        final cb = rx;
+        if (cb == null) throw StateError('Signal outside session');
+        await cb(m['payload'] as Map<String, dynamic>);
+        break;
+      case 'barrier':
+        _barriers.remove(m['stage'])!.complete();
+        break;
+      default:
+        throw FormatException('Unknown QA operation');
+    }
+  }
+
+  void _tx(Map<String, dynamic> m) => socket.writeln(jsonEncode(m));
+  Future<void> sendSignal(Map<String, dynamic> payload) async {
+    _tx({'op':'signal', 'payload':payload});
+  }
+
+  Future<void> sync(String label) async {
+    show(label);
+    final c = Completer<void>();
+    _barriers[label] = c;
+    _tx({'op':'barrier','stage':label});
+    await c.future.timeout(const Duration(seconds: 40));
+  }
+
+  Future<void> waitFor(String label, bool Function() test) async {
+    show(label);
+    final watch = Stopwatch()..start();
+    while (!test()) {
+      if (watch.elapsed.inSeconds >= 20) throw TimeoutException(label);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    }
+  }
+
+  void metric(String label, bool ok, [Map<String, num> values = const {}]) {
+    show(label);
+    _tx({'op':'metric','stage':label,'ok':ok,'values':values});
+    debugPrint('STELLAR_QA $name $label ok=$ok $values');
+  }
+
+  Future<Map<String, int>> stats(RTCPeerConnection pc) async {
+    int audio = 0, video = 0, decoded = 0, sent = 0;
+    for (final r in await pc.getStats()) {
+      final v = r.values;
+      int count(String key) => num.tryParse('${v[key]}')?.toInt() ?? 0;
+      final kind = v['kind'] ?? v['mediaType'];
+      if (r.type == 'inbound-rtp') {
+        if (kind == 'audio') audio += count('packetsReceived');
+        if (kind == 'video') {
+          video += count('packetsReceived');
+          decoded += count('framesDecoded');
+        }
+      }
+      if (r.type == 'outbound-rtp' && kind == 'video') sent += count('framesEncoded');
+    }
+    return {'audioPackets':audio,'videoPackets':video,'videoFrames':decoded,'videoSent':sent};
+  }
+
+  Future<void> fail(Object e, [StackTrace? trace]) async {
+    if (_ended) return;
+    _ended = true;
+    final site = trace?.toString().split('\n').firstWhere(
+        (s) => s.contains('.dart:'), orElse: () => '') ?? '';
+    final loc = RegExp(r'[a-zA-Z_]+\.dart:\d+').firstMatch(site)?.group(0) ?? '';
+    debugPrint('STELLAR_QA FAIL $stage ${e.runtimeType} $loc');
+    try {
+      _tx({'op':'error','stage':stage,'reason':e.runtimeType.toString()});
+      await socket.flush();
+    } catch (_) {}
+  }
+  Future<void> done() async {
+    await sync('final_check');
+    _tx({'op':'done'});
+    await socket.flush();
+    _ended = true;
+    show('done');
+  }
+}
+
+// The test accepts an offer programmatically in the foreground. Avoid a
+// competing lock-screen activity. All other platform calls use Android.
+class _Foreground extends CallPlatformBridge {
+  @override
+  Future<int?> presentVerifiedCall({required String callId,
+    required String remoteNickname, required String kind,
+    required String chatId, required int sentAt}) async => null;
+}
+
+Future<void> direct(Lab lab) async {
+  final wire = QaTransport(lab);
+  await wire.start('direct');
+  final bridge = _Foreground();
+  final service = CallService(relayClient:wire.relay,sessionManager:wire.sessions,
+    platformBridge:bridge,directoryClient:wire.directory,
+    localNickname:lab.name,remoteRenderer:remote);
+  final calls = CallCoordinator(checkCallPeers: (_) async {},
+    signalRouter:wire.router,callService:service,platformBridge:bridge,
+    resolveDirectChat:(other) async => 'direct_$other')..start();
+
+  Future<void> idle(String id) async {
+    await lab.waitFor('${id}_idle', () => calls.activeSession == null && service.qaPc == null);
+    lab.metric('${id}_cleanup', service.qaMic == null && !service.qaCamera && service.callId == null);
+    await lab.sync('${id}_ended');
+    await Future<void>.delayed(const Duration(milliseconds: 650));
+  }
+
+  Future<void> cycle(String id, String initiator, {bool video = false, bool decline = false}) async {
+    final outgoing = lab.name == initiator;
+    final muted = CallMicrophone();
+    await lab.sync('${id}_start');
+    final watch = Stopwatch()..start();
+    if (outgoing) {
+      final dialing = calls.startOutgoing(remoteNickname:lab.peer,
+        chatId:'direct_${lab.peer}', video:video,microphone:muted);
+      muted.setMuted(true); // tap before permissions finish and capture attaches
+      await dialing;
+    }
+    await lab.waitFor('${id}_ring', () => calls.activeSession?.state == CallState.ringing);
+    lab.metric('${id}_offer', outgoing ? (service.qaMic == false && service.qaCamera == video)
+      : (service.qaMic == null && !service.qaCamera), {'elapsedMs': watch.elapsedMilliseconds});
+    await lab.sync('${id}_ringing');
+    if (decline) {
+      if (!outgoing) await calls.rejectIncomingCall();
+      return idle(id);
+    }
+    if (!outgoing) await calls.answerIncomingCall();
+    await lab.waitFor('${id}_connect', () => calls.activeSession?.state == CallState.connected);
+    final pc = service.qaPc!;
+    lab.metric('${id}_connected', service.qaMic == !outgoing && service.qaCamera == video,
+      {'elapsedMs': watch.elapsedMilliseconds});
+    await lab.sync('${id}_both');
+    if (outgoing) muted.setMuted(false);
+    await lab.sync('${id}_audio');
+    Future<void> measure(String suffix, bool incomingVideo, bool localVideo) async {
+      await Future<void>.delayed(const Duration(milliseconds: 1600));
+      final a = await lab.stats(pc);
+      await Future<void>.delayed(const Duration(milliseconds: 2400));
+      final b = await lab.stats(pc);
+      final frames = b['videoFrames']! - a['videoFrames']!;
+      final sent = b['videoSent']! - a['videoSent']!;
+      final audio = b['audioPackets']! - a['audioPackets']!;
+      final session = calls.activeSession;
+      final correct = session?.localVideoEnabled == localVideo &&
+        session?.remoteVideoEnabled == incomingVideo &&
+        service.qaCamera == localVideo && service.qaMic == true;
+      lab.metric('${id}_${suffix}', correct && audio > 0 &&
+        (incomingVideo ? frames > 0 : frames == 0) && (localVideo ? sent > 0 : sent == 0),
+        {'rxAudio':audio,'rxFrames':frames,'txFrames':sent,
+          'rxVideo':b['videoPackets']! - a['videoPackets']!,
+          'uiLocal':session?.localVideoEnabled == true ? 1 : 0,
+          'uiRemote':session?.remoteVideoEnabled == true ? 1 : 0,
+          'capture':service.qaCamera ? 1 : 0});
+      await lab.sync('${id}_${suffix}_measured');
+    }
+    await measure('initial',video,video);
+    if (!video) {
+      if (!outgoing) await calls.setVideoEnabled(true);
+      await lab.sync('voice_receive_upgrade');
+      await measure('upgrade',outgoing,!outgoing);
+      if (!outgoing) await calls.setVideoEnabled(false);
+    } else {
+      if (outgoing) await calls.setVideoEnabled(false);
+    }
+    await lab.sync('${id}_camera_off');
+    await measure('off',video && outgoing,video && !outgoing);
+    if (outgoing) {
+      muted.setMuted(true);
+      lab.metric('${id}_mute_again', service.qaMic == false);
+    }
+    await lab.sync('${id}_hangup');
+    if (!outgoing) await calls.endActiveCall();
+    await idle(id);
+  }
+
+  await cycle('voice','alice');
+  await cycle('video','bob',video:true);
+  await cycle('decline','alice',decline:true);
+  await calls.dispose();
+  await wire.dispose();
+  await bridge.dispose();
+}
+
+Future<void> main() async {
+  final lab = Lab();
+  runZonedGuarded(() async {
+    WidgetsFlutterBinding.ensureInitialized();
+    runApp(MaterialApp(debugShowCheckedModeBanner:false,
+      home:Scaffold(backgroundColor:const Color(0xff191433),
+        body:SafeArea(child:Column(children:[
+          const SizedBox(height:36),
+          const Text('STELLAR   /   CALL LAB 58',style:TextStyle(color:Color(0xffb8a1ff))),
+          Padding(padding:const EdgeInsets.all(16),child:ValueListenableBuilder<String>(
+            valueListenable:display,builder:(_,value,__)=>Text(value,
+            style:const TextStyle(color:Colors.white,fontSize:19)))),
+          Expanded(child:ValueListenableBuilder<bool>(valueListenable:mountedVideo,
+            builder:(_,ready,__) => ready ? RTCVideoView(remote) : const SizedBox.shrink())),
+        ])))));
+    await lab.begin();
+    lab.show('setup');
+    await remote.initialize();
+    mountedVideo.value = true;
+    await CallPrivacy().setEnabled(true);
+    await direct(lab);
+    await runGroup(lab);
+    await lab.done();
+  },lab.fail);
+}

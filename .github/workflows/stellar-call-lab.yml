@@ -23,3 +23,37 @@ jobs:
       - name: Permission denial and stale callback probes
         if: ${{ !cancelled() }}
         run: flutter test --reporter expanded --tags diagnostic qa/direct_flows_test.dart
+  android-pair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 42
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get && flutter gen-l10n
+      - name: Attach read-only observability in this workspace
+        run: |
+          python3 qa/prepare.py
+          python3 qa/group_prepare.py
+          dart analyze --no-fatal-warnings qa
+      - name: Compile disposable Android client for x86-64
+        run: flutter build apk --debug --target-platform android-x64 -t qa/pair.dart
+      - name: Run two Android 15 emulators and collect media measurements
+        run: bash qa/run_pair.sh
+      - name: Keep synthetic observations only
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: stellar-qa-58-pair
+          path: qa-results/
+          if-no-files-found: ignore
+          retention-days: 7
