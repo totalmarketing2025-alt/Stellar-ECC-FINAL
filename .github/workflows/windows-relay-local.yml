@@ -1,0 +1,31 @@
+name: Stellar Windows local registration and relay
+on:
+  push:
+    branches: [fix/stellar-windows-60]
+    paths: ['qa/loopback.mjs', '.github/workflows/windows-relay-local.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install locked worker runtime
+        working-directory: backend/cloudflare-relay
+        run: npm ci --no-fund --no-audit
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter gen-l10n
+      - name: Register and exchange test messages using local Workers
+        run: node qa/loopback.mjs
