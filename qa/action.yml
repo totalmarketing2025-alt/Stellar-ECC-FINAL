@@ -1,0 +1,5 @@
+name: Stellar disposable native peers
+description: Exchange the test clients' public bundles and encrypted frames in this workflow only
+runs:
+  using: node24
+  main: run.cjs
