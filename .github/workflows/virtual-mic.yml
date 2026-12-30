@@ -1,0 +1,60 @@
+name: Stellar Android recorder diagnostic
+on:
+  push:
+    branches: [fix/stellar-windows-60]
+    paths: ['qa/TestMicrophone.java', 'qa/test_mic.gradle', '.github/workflows/virtual-mic.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prepare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: avd, runner: ubuntu-24.04}
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 57a09744cdb31abc0795ee64523efe2605b5fd83
+          path: source-lab
+          persist-credentials: false
+          sparse-checkout: qa
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'avd'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: python qa/virtual_build.py
+      - name: Install the debug-only recorder input
+        run: |
+          mkdir -p android/app/src/debug/java/ecc/stellar/qa
+          cp qa/TestMicrophone.java android/app/src/debug/java/ecc/stellar/qa/
+          printf '\n' >> android/app/build.gradle
+          cat qa/test_mic.gradle >> android/app/build.gradle
+      - run: flutter pub get
+      - run: flutter gen-l10n
+      - run: dart analyze --no-fatal-warnings qa/pair.dart lib/core/calls/qa_source.dart
+      - name: Compile Windows PE with the pinned native dependencies
+        if: matrix.platform == 'win64'
+        run: flutter build windows --release --no-pub -t qa/pair.dart --dart-define=STELLAR_DISPOSABLE_QA=true
+      - name: Compile Android x64 guest only
+        if: matrix.platform == 'avd'
+        run: flutter build apk --debug --target-platform android-x64 --no-pub -t qa/pair.dart --dart-define=STELLAR_DISPOSABLE_QA=true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qa-only-${{ matrix.platform }}
+          retention-days: 1
+          if-no-files-found: error
+          path: ${{ matrix.platform == 'win64' && 'build/windows/x64/runner/Release/' || 'build/app/outputs/flutter-apk/app-debug.apk' }}
