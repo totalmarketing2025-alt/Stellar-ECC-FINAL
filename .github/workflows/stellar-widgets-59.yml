@@ -1,0 +1,37 @@
+name: Stellar 59 app behavior checks
+on:
+  push:
+    branches: [qa/stellar-functional-59]
+    paths: ['.github/workflows/stellar-widgets-59.yml', 'qa/probes/**']
+permissions:
+  contents: read
+jobs:
+  cases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get && flutter gen-l10n
+      - name: Probe edge conditions in isolated fixtures
+        run: |
+          mkdir -p results
+          status=0
+          for path in qa/probes/*_test.dart; do
+            title=$(basename "$path" .dart)
+            flutter test --reporter expanded --file-reporter json:results/$title.json "$path" > results/$title.log 2>&1 || status=1
+            grep -E 'STELLAR_MESSAGES|Error:|All tests passed|Some tests failed|\[E\]|^Expected:|^  Actual:|overflowed by' results/$title.log | head -100 || true
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: test-reports
+          path: results/
+          retention-days: 7
