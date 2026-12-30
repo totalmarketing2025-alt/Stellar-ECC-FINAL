@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:stellar_ecc/core/calls/call_coordinator.dart';
 import 'package:stellar_ecc/core/calls/call_media_state.dart';
@@ -91,7 +92,7 @@ class Lab {
   }
 
   Future<Map<String, int>> stats(RTCPeerConnection pc) async {
-    int audio = 0, video = 0, decoded = 0, sent = 0;
+    int audio = 0, video = 0, decoded = 0, sent = 0, source = 0, tx = 0;
     for (final r in await pc.getStats()) {
       final v = r.values;
       int count(String key) => num.tryParse('${v[key]}')?.toInt() ?? 0;
@@ -103,13 +104,38 @@ class Lab {
           decoded += count('framesDecoded');
         }
       }
-      if (r.type == 'outbound-rtp' && kind == 'video') sent += count('framesEncoded');
+      if (r.type == 'media-source' && kind == 'video') source += count('frames');
+      if (r.type == 'outbound-rtp' && kind == 'video') {
+        sent += count('framesEncoded');
+        tx += count('packetsSent');
+      }
     }
-    return {'audioPackets':audio,'videoPackets':video,'videoFrames':decoded,'videoSent':sent};
+    return {'audioPackets':audio,'videoPackets':video,'videoFrames':decoded,'videoSent':sent,'source':source,'tx':tx};
+  }
+
+  void recordError(String label, Object error, StackTrace trace) {
+    final code = error is PlatformException &&
+      RegExp(r'^[a-zA-Z_]{1,44}$').hasMatch(error.code) ? error.code : 'unclassified';
+    final sites = RegExp(r'[a-zA-Z_]+[.]dart:[0-9]+')
+        .allMatches(trace.toString()).map((s)=>s.group(0)).take(8).join(' ');
+    debugPrint('STELLAR_QA $label ${error.runtimeType} $code $sites');
+  }
+
+  Future<void> checkTransition(String label, Future<void> Function() change) async {
+    show(label);
+    try {
+      await change();
+      metric(label,true);
+    } catch (e, trace) {
+      recordError(label,e,trace);
+      // Keep the failure and measure what the peer actually sees afterwards.
+      metric(label,false);
+    }
   }
 
   Future<void> fail(Object e, [StackTrace? trace]) async {
     if (_ended) return;
+    if (trace != null) recordError(stage,e,trace);
     _ended = true;
     final site = trace?.toString().split('\n').firstWhere(
         (s) => s.contains('.dart:'), orElse: () => '') ?? '';
@@ -197,7 +223,9 @@ Future<void> direct(Lab lab) async {
         service.qaCamera == localVideo && service.qaMic == true;
       lab.metric('${id}_${suffix}', correct && audio > 0 &&
         (incomingVideo ? frames > 0 : frames == 0) && (localVideo ? sent > 0 : sent == 0),
-        {'rxAudio':audio,'rxFrames':frames,'txFrames':sent,
+        {'rxAudio':audio,'rxFrames':frames,
+          'rxTotal':b['videoFrames']!,'txTotal':b['videoSent']!,
+          'source':b['source']!,'txPackets':b['tx']! - a['tx']!,'txFrames':sent,
           'rxVideo':b['videoPackets']! - a['videoPackets']!,
           'uiLocal':session?.localVideoEnabled == true ? 1 : 0,
           'uiRemote':session?.remoteVideoEnabled == true ? 1 : 0,
@@ -206,12 +234,20 @@ Future<void> direct(Lab lab) async {
     }
     await measure('initial',video,video);
     if (!video) {
-      if (!outgoing) await calls.setVideoEnabled(true);
+      if (!outgoing) await lab.checkTransition('voice_b_on',()=>calls.setVideoEnabled(true));
       await lab.sync('voice_receive_upgrade');
       await measure('upgrade',outgoing,!outgoing);
-      if (!outgoing) await calls.setVideoEnabled(false);
+      await measure('upgrade_late',outgoing,!outgoing);
+      if (!outgoing) await lab.checkTransition('voice_b_off',()=>calls.setVideoEnabled(false));
+      await lab.sync('voice_b_stopped');
+      await measure('b_stopped',false,false);
+      if (outgoing) await lab.checkTransition('voice_a_on',()=>calls.setVideoEnabled(true));
+      await lab.sync('voice_sender_upgrade');
+      await measure('caller_upgrade',!outgoing,outgoing);
+      await measure('caller_upgrade_late',!outgoing,outgoing);
+      if (outgoing) await lab.checkTransition('voice_a_off',()=>calls.setVideoEnabled(false));
     } else {
-      if (outgoing) await calls.setVideoEnabled(false);
+      if (outgoing) await lab.checkTransition('video_b_off',()=>calls.setVideoEnabled(false));
     }
     await lab.sync('${id}_camera_off');
     await measure('off',video && outgoing,video && !outgoing);
@@ -224,9 +260,9 @@ Future<void> direct(Lab lab) async {
     await idle(id);
   }
 
+  await cycle('decline','alice',decline:true);
   await cycle('voice','alice');
   await cycle('video','bob',video:true);
-  await cycle('decline','alice',decline:true);
   await calls.dispose();
   await wire.dispose();
   await bridge.dispose();

@@ -300,9 +300,10 @@ Future<void> runGroup(Lab lab) async {
     await room.toggleMute(false);
     await observe('group_initial', false);
 
-    if (!alice) await room.setVideoEnabled(true);
+    if (!alice) await lab.checkTransition('group_b_on',()=>room.setVideoEnabled(true));
     await observe('group_camera_on', true);
-    if (!alice) await room.setVideoEnabled(false);
+    await observe('group_camera_late', true);
+    if (!alice) await lab.checkTransition('group_b_off',()=>room.setVideoEnabled(false));
     await observe('group_camera_off', false);
 
     // B leaves first. The last connected inviter must also release the room.
