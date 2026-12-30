@@ -18,7 +18,9 @@ const fixture = source
   .replace("STELLAR_LIVE_RELAY_TEST", "STELLAR_LOCAL_RELAY_TEST");
 assert.equal((fixture.match(/127\.0\.0\.1:18789/g) ?? []).length, 2);
 assert(!/workers\.dev|https:|wss:|STELLAR_LIVE_RELAY_TEST/.test(fixture));
-const config = { modules: true, compatibilityDate: "2026-09-06" };
+// Match the pinned local runtime used by backend/cloudflare-relay/tests/inbox.workerd.mjs.
+// This has no effect on either worker's production compatibility date.
+const config = { modules: true, compatibilityDate: "2026-07-30" };
 const secret = randomBytes(32).toString("hex");
 const block = () => new Response("No external requests", { status: 403 });
 const server = new Miniflare({
