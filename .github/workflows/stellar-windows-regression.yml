@@ -2,7 +2,7 @@ name: Stellar Windows offline feature checks
 on:
   push:
     branches: [qa/stellar-windows-android-60]
-    paths: ['.github/workflows/stellar-windows-regression.yml']
+    paths: ['.github/workflows/stellar-windows-regression.yml', 'qa/linked-media.patch']
   workflow_dispatch:
 permissions:
   actions: read
@@ -40,6 +40,12 @@ jobs:
           flutter-version: '3.27.4'
           channel: stable
           cache: true
+      - name: Read Dart source with the repository line endings and apply the orphan recovery candidate
+        run: |
+          python -c "from pathlib import Path; [p.write_bytes(p.read_bytes().replace(b'\r\n', b'\n')) for p in [*Path('lib').rglob('*.dart'), Path('qa/linked-media.patch')]]"
+          if ($LASTEXITCODE) { throw 'Cannot normalize the checkout' }
+          git -c core.autocrlf=false apply --ignore-space-change qa/linked-media.patch
+          if ($LASTEXITCODE) { throw 'Candidate does not match this build' }
       - run: flutter pub get
       - run: flutter gen-l10n
       - name: Prepare offline test cases and packaged SQLite

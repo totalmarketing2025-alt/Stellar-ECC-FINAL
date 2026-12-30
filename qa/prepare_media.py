@@ -66,3 +66,8 @@ patch(pair, "'reason':e.runtimeType.toString()", """'reason':e.runtimeType.toStr
         'platformCode':e is PlatformException ? e.code : 'none',
         'sites':RegExp(r'[a-zA-Z_]+[.]dart:[0-9]+').allMatches(trace.toString())
           .map((m)=>m[0]).take(8).join(' ')""")
+
+patch(pair, 'int audio = 0, video = 0,', 'int audioTx = 0, audio = 0, video = 0,')
+patch(pair, "if (r.type == 'media-source'", "if (r.type == 'outbound-rtp' && kind == 'audio') audioTx += count('packetsSent');\n      if (r.type == 'media-source'")
+patch(pair, "return {'audioPackets':audio,", "return {'txAudio':audioTx,'audioPackets':audio,")
+patch(pair, "'rxAudio':audio,'rxFrames':frames,", "'rxAudio':audio,'rxFrames':frames,'txAudio':b['txAudio']!-a['txAudio']!,")

@@ -49,6 +49,17 @@ async def offer_source(packet, sources):
     from aiortc import AudioStreamTrack, RTCConfiguration, RTCPeerConnection, VideoStreamTrack
     from av import VideoFrame
 
+    class TestAudio(AudioStreamTrack):
+        # Use a continuous test tone so synthetic silence does not trigger DTX.
+        async def recv(self):
+            import array
+            frame = await super().recv()
+            tone = array.array('h', (int(4500 * math.sin(
+                2 * math.pi * 500 * (frame.pts + n) / frame.sample_rate))
+                for n in range(frame.samples)))
+            frame.planes[0].update(tone.tobytes())
+            return frame
+
     class ColorTrack(VideoStreamTrack):
         async def recv(self):
             pts, base = await self.next_timestamp()
@@ -67,7 +78,7 @@ async def offer_source(packet, sources):
     pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
     sources.append(pc)
     if audio:
-        pc.addTransceiver(AudioStreamTrack(), direction="sendonly")
+        pc.addTransceiver(TestAudio(), direction="sendonly")
     if video:
         pc.addTransceiver(ColorTrack(), direction="sendonly")
     await pc.setLocalDescription(await pc.createOffer())

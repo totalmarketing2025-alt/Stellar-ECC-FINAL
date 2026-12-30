@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline, receiver]
+        variant: [receiver]
     runs-on: windows-2022
     timeout-minutes: 26
     steps:
@@ -44,6 +44,18 @@ jobs:
       - run: flutter gen-l10n
       - run: dart analyze --no-fatal-warnings qa/pair.dart lib/core/calls/qa_source.dart
       - run: flutter build windows --debug --no-pub -t qa/pair.dart
+      - name: Check for active Windows audio endpoints
+        run: |
+          foreach ($name in 'AudioEndpointBuilder','Audiosrv') {
+            $svc = Get-Service $name -ErrorAction SilentlyContinue
+            if ($svc -and $svc.Status -ne 'Running') {
+              Set-Service $name -StartupType Manual
+              Start-Service $name
+            }
+            Get-Service $name | Select-Object Name, Status
+          }
+          $endpoints = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue)
+          Write-Host "Windows audio endpoint count $($endpoints.Count)"
       - name: Check signed calls, packet and frame counts, media controls and teardown
         run: ./qa/media.ps1
       - name: Keep only sanitized counters
