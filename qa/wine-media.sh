@@ -115,7 +115,8 @@ init_peer() {
     # Expose a microphone, not a monitor of the speaker carrying remote audio.
     load_module module-remap-source source_name="${base}_mic" \
         master="${base}_tone.monitor" rate=48000 channels=1
-    load_module module-sine sink="${base}_tone" rate=48000 frequency="$hz"
+    python3 qa/virtual_tone.py "$hz" | pacat --raw --rate=48000 --channels=1 --format=s16le --latency-msec=60 --device="${base}_tone" >"$dir/tone.log" 2>&1 &
+    echo "$!" > "$dir/tone-pid"
     pulse set-source-volume "${base}_mic" 60%
     verify_mic "${base}_mic" "$hz" || fail "$peer virtual microphone check failed"
     printf 'STELLAR_QA %s virtual microphone verified at %s Hz\n' "$peer" "$hz"
@@ -143,6 +144,7 @@ cleanup() {
     [[ -d $root ]] || return 0
     local peer id failed=0
     for peer in alice bob; do
+        if [[ -s $root/$peer/tone-pid ]]; then kill "$(cat "$root/$peer/tone-pid")" 2>/dev/null || true; fi
         [[ -d $root/$peer/prefix ]] || continue
         diagnose "$peer"
         # -k returns nonzero if Wine has already stopped after an early failure.

@@ -2,7 +2,7 @@ name: Stellar virtual microphones and speakers
 on:
   push:
     branches: [fix/stellar-windows-60]
-    paths: ['qa/virtual-pair.sh', '.github/workflows/virtual-pair.yml', 'qa/virtual_server.py', 'qa/avd-media.sh', 'qa/wine-media.sh', 'qa/turn.go']
+    paths: ['qa/virtual-pair.sh', '.github/workflows/virtual-pair.yml', 'qa/virtual_server.py', 'qa/virtual_tone.py', 'qa/avd-media.sh', 'qa/wine-media.sh', 'qa/turn.go']
   workflow_dispatch:
 permissions:
   contents: read
@@ -65,6 +65,7 @@ jobs:
           path: build/app/outputs/flutter-apk/
       - name: Voice, video, upgrade, mute and teardown in both directions
         run: xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp +extension GLX' bash qa/virtual-pair.sh "$PAIR_TYPE"
+      - run: python qa/verify_calls.py "$PAIR_TYPE"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -72,5 +73,6 @@ jobs:
           path: |
             qa-results/media.json
             qa-results/speakers.json
+            qa-results/verified.json
           if-no-files-found: ignore
           retention-days: 5

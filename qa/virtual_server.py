@@ -11,7 +11,7 @@ import numpy as np
 import media_server as server
 
 
-def power(block, expect, local):
+def power(block, expect, local, details=None):
     x = np.frombuffer(block, dtype='<i2').astype(float) / 32768.
     x -= x.mean()
     hz = np.fft.rfftfreq(len(x), 1/16000)
@@ -20,6 +20,8 @@ def power(block, expect, local):
     wanted = energy[np.abs(hz-expect) <= 30].sum() / total
     wrong = energy[np.abs(hz-local) <= 30].sum() / total
     rms = np.sqrt(np.mean(x*x))
+    if details is not None:
+        details.append((int(round(rms*1000000)), int(hz[energy.argmax()]), int(wanted*100), int(wrong*100)))
     return bool(rms > 0.0001 and wanted > 0.18 and wanted > wrong * 2)
 
 
@@ -27,6 +29,7 @@ class Monitor:
     def __init__(self, sink, remote, own):
         self.sink, self.remote, self.own = sink, remote, own
         self.hits = self.blocks = 0
+        self.details = []
         self.proc = subprocess.Popen(['parec', '--raw', '--rate=16000', '--channels=1',
             '--format=s16le', '--latency-msec=30', '--device='+sink+'.monitor'],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -38,7 +41,7 @@ class Monitor:
             block = self.proc.stdout.read(3200)
             if len(block) < 3200:
                 return
-            self.hits += int(power(block, self.remote, self.own))
+            self.hits += int(power(block, self.remote, self.own, self.details))
             self.blocks += 1
 
     def stop(self):
@@ -72,6 +75,9 @@ async def main():
                     passed = count >= 10 and detected >= 4 and detected >= count*0.25
                     item = {'stage':name, 'speaker':server.PEERS[index], 'expectedHz':m.remote,
                             'blocks':count, 'toneBlocks':detected, 'ok':passed}
+                    if count > 0:
+                        picked = np.array(m.details[blocks:blocks+count])
+                        item['rmsMicro'], item['peakHz'], item['wantedPct'], item['ownPct'] = map(int, np.median(picked, axis=0))
                     measurements.append(item)
                     print('VIRTUAL_SPEAKER', json.dumps(item), flush=True)
         await original_send(writer, packet)
