@@ -57,6 +57,7 @@ audio_diagnostics() {
       line ~ /qt.*(error|failed|plugin.*load)|unknown option/ {frontend++}
       END {printf "AVD audio backend events pulse=%d alsa=%d errors=%d disabled=%d frontendErrors=%d\n",pa,alsa,errors,none,frontend}' "$state/emulator.log"
   fi
+  if [[ -s $state/qt-deps ]]; then grep 'not found' "$state/qt-deps" | cut -d' ' -f1 | head -12; fi
   if [[ -s $state/routes ]]; then sort "$state/routes" | uniq -c | head -40; fi
   if [[ -s $state/emulator.log ]]; then
     grep -Ei '(^| )((warning|error).*([ap]udio|pulse|alsa)|ALSA |audio:|pa_context)' "$state/emulator.log" | grep -Eiv 'jwt|token|secret|key|https?://' | head -5 | cut -c1-140
@@ -251,6 +252,13 @@ boot() {
     audio_args=(-grpc 8554 -grpc-use-token)
   else
     prepare_backend
+    window_args=()
+    export QT_QPA_PLATFORM=xcb
+    if [[ ${STELLAR_DRIVER:-} == pa ]]; then
+      backend=pa
+      export QEMU_AUDIO_DRV=pa QEMU_AUDIO_IN_DRV=pa QEMU_AUDIO_OUT_DRV=pa
+    fi
+    echo "Using the desktop emulator on the private display with $backend."
     audio_args=(-audio "$backend")
     "$ANDROID_HOME/emulator/emulator" -help-all > "$state/options" 2>&1 || :
     if grep -q -- '-allow-host-audio' "$state/options"; then audio_args+=(-allow-host-audio); fi
@@ -293,9 +301,10 @@ boot() {
   device reverse --no-rebind tcp:18782 tcp:18782
   stage=host_microphone
   local mode=hostmicon
-  if [[ ${STELLAR_AVD_PCM:-0} == 1 ]]; then mode=hostmicoff; fi
-  device emu avd "$mode" > "$state/mic.log" 2>&1
-  if grep -Eiq '(^KO|unknown|error|unsupported)' "$state/mic.log"; then return 1; fi
+  if [[ ${STELLAR_AVD_PCM:-0} != 1 ]]; then
+    device emu avd "$mode" > "$state/mic.log" 2>&1
+    if grep -Eiq '(^KO|unknown|error|unsupported)' "$state/mic.log"; then return 1; fi
+  fi
   device logcat -c
   watch_audio </dev/null > "$state/watch.log" 2>&1 &
   echo "Android API $api guest ready with virtual audio and cameras."

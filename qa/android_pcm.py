@@ -89,7 +89,7 @@ def controller():
 
 def packet_source(pb, stop):
     raw = tone(700)
-    fmt = pb.AudioFormat(samplingRate=RATE, channels=0, format=1, mode=1)
+    fmt = pb.AudioFormat(samplingRate=RATE, channels=0, format=1, mode=0)
     size = 2*RATE//50
     deadline = time.monotonic()
     n = 0

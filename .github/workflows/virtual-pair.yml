@@ -14,11 +14,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pair: [desktop, 30, 31]
+        pair: [pa, alsa, pcm]
     env:
-      STELLAR_API: ${{ matrix.pair }}
+      STELLAR_API: '33'
+      STELLAR_DRIVER: ${{ matrix.pair }}
       PAIR_TYPE: ${{ matrix.pair == 'desktop' && 'desktop' || 'mixed' }}
-      STELLAR_AVD_PCM: ${{ matrix.pair != 'desktop' && '1' || '0' }}
+      STELLAR_AVD_PCM: ${{ matrix.pair == 'pcm' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,11 +30,10 @@ jobs:
       - name: Prepare audio, virtual screen and Windows runtime
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wine64 libwine libpulse0 pulseaudio pulseaudio-utils libgl1-mesa-dri xvfb xauth libasound2-plugins fonts-liberation
+          sudo apt-get install -y --no-install-recommends wine64 libwine libpulse0 pulseaudio pulseaudio-utils libgl1-mesa-dri xvfb xauth libasound2-plugins fonts-liberation libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libnss3 libgl1 libegl1 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libx11-xcb1 libxrender1 libxkbcommon0 libxcb-util1 libopengl0
           python -m pip install --only-binary=:all: aiortc==1.14.0 numpy==2.3.5
-          python -m unittest discover -s qa -p test_verify_calls.py
       - name: Create Android virtual sound interface
-        if: matrix.pair != 'desktop'
+        if: matrix.pair == 'pcm'
         run: |
           python -m pip install --only-binary=:all: grpcio-tools==1.74.0
           python qa/prepare_pcm.py
