@@ -70,6 +70,7 @@ class CallCoordinator {
 
   CallSession? _activeSession;
   CallMicrophone _microphone = CallMicrophone();
+  int _cameraRequest = 0;
 
   // A tap can precede renderer initialization and the outgoing peer checks.
   // Unrelated or stale screens must never control a replacement call.
@@ -472,6 +473,7 @@ class CallCoordinator {
 
     final callId = _generateCallId();
 
+    ++_cameraRequest;
     _microphone = microphone ?? CallMicrophone();
     _activeSession = CallSession(
       callId: callId,
@@ -834,6 +836,15 @@ class CallCoordinator {
     );
   }
 
+  // Awaiting an OS prompt must not grant camera access to the next call,
+  // or override a newer choice to stay audio-only on the same call.
+  bool _cameraRequestIsCurrent(int request, CallSession session) =>
+      !_disposed &&
+      _cameraRequest == request &&
+      _activeSession?.callId == session.callId &&
+      _activeSession?.state == CallState.connected &&
+      _callService.callId == session.callId;
+
   Future<CallGroupMedia?> prepareMediaForGroupUpgrade({
     required bool video,
   }) async {
@@ -843,13 +854,18 @@ class CallCoordinator {
         remote == null || remote.isEmpty) {
       return null;
     }
-    if (video && !await _platformBridge.requestCallPermissions(video: true)) {
+    final request = ++_cameraRequest;
+    final granted = !video ||
+        await _platformBridge.requestCallPermissions(video: true);
+    if (!_cameraRequestIsCurrent(request, session)) return null;
+    if (!granted) {
       throw StateError('Camera permission is required to upgrade to video');
     }
-    return _callService.prepareGroupUpgradeMedia(
+    final media = await _callService.prepareGroupUpgradeMedia(
       remoteNickname: remote,
       video: video,
     );
+    return _cameraRequestIsCurrent(request, session) ? media : null;
   }
 
   Future<bool> completeGroupUpgrade(String roomId) async {
@@ -931,7 +947,11 @@ class CallCoordinator {
       throw StateError('Camera can only be switched during a connected call');
     }
 
-    if (enabled && !await _platformBridge.requestCallPermissions(video: true)) {
+    final request = ++_cameraRequest;
+    final granted = !enabled ||
+        await _platformBridge.requestCallPermissions(video: true);
+    if (!_cameraRequestIsCurrent(request, session)) return;
+    if (!granted) {
       throw StateError('Camera permission was denied');
     }
 
@@ -1059,6 +1079,7 @@ class CallCoordinator {
         ..addAll(preOfferIceSignals);
 
       _activeCallIsOutgoing = false;
+      ++_cameraRequest;
       _microphone = CallMicrophone();
       _activeSession = session.copyWith(
         localChatId: localChatId,
@@ -1596,14 +1617,17 @@ class CallCoordinator {
         );
         _sessionController.add(_activeSession);
 
+        var permissionsGranted = false;
         try {
-          if (!await _platformBridge.requestCallPermissions(
+          permissionsGranted = await _platformBridge.requestCallPermissions(
             video: action.kind == 'video',
-          )) {
+          );
+          if (_disposed || _activeSession?.callId != session.callId ||
+              !identical(_incomingOfferSignal, signal) ||
+              _activeSession?.state != CallState.answering) return;
+          if (!permissionsGranted) {
             throw StateError('Call permission was denied');
           }
-          if (_disposed || _activeSession?.callId != session.callId ||
-              _activeSession?.state != CallState.answering) return;
           await _callService.start(
             remoteNickname: remoteNickname,
             direction: CallDirection.incoming,
@@ -1663,7 +1687,10 @@ class CallCoordinator {
         } catch (_) {
           // Do not clear a different call if the active session changed
           // while the asynchronous answer operation was running.
-          if (_activeSession?.callId == session.callId) {
+          if (!_disposed &&
+              identical(_incomingOfferSignal, signal) &&
+              _activeSession?.callId == session.callId &&
+              _activeSession?.isTerminal == false) {
             _cancelConnectionTimeout();
             _stopCallAudio(session.callId);
             _publishHistory(
@@ -1677,17 +1704,31 @@ class CallCoordinator {
             _sessionController.add(_activeSession);
 
             try {
-              await _callService.end();
+              if (permissionsGranted) {
+                await _callService.end(expectedCallId: session.callId);
+              } else {
+                // Before start() the service has no call identity. Reject
+                // with the authenticated offer so the caller stops ringing.
+                // reject() also releases the native call after signalling.
+                await _callService.reject(
+                  remoteNickname,
+                  callId: session.callId,
+                  chatId: session.chatId,
+                  kind: session.kind,
+                );
+              }
             } catch (_) {
               debugEvent('CALL_ANSWER_CLEANUP_FAILED');
             }
 
-            if (_activeSession?.callId == session.callId) {
+            if (!_disposed && identical(_incomingOfferSignal, signal) &&
+                _activeSession?.callId == session.callId) {
               _activeSession = null;
               _activeCallIsOutgoing = false;
               _lastSignal = null;
               _incomingOfferSignal = null;
-              _pendingIncomingMediaSignals.clear();              _pendingIncomingIceSignals.clear();
+              _pendingIncomingMediaSignals.clear();
+              _pendingIncomingIceSignals.clear();
               _pendingPreOfferIceSignals.remove(session.callId);
               _pendingPlatformActions.remove(session.callId);
               _sessionController.add(null);

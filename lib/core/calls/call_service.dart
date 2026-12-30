@@ -10,6 +10,8 @@ import '../crypto/session_manager.dart';
 import '../network/directory_client.dart';
 import '../network/relay_client.dart';
 import '../../domain/models/call_session.dart';
+import 'answer_video_sender.dart';
+import 'call_camera_release.dart';
 import 'call_platform_bridge.dart';
 import 'call_privacy.dart';
 import 'call_signal_authenticator.dart';
@@ -348,7 +350,7 @@ class CallService {
         _startVideoQualityMonitor(generation);
       }
 
-      if (!video) {
+      if (!video && direction == CallDirection.outgoing) {
         // Reserve a bidirectional video m-line at call setup. The camera is
         // NOT opened during a voice call; replaceTrack() can subsequently
         // attach a camera without changing the signed call identity or SDP.
@@ -829,6 +831,11 @@ class CallService {
         );
         if (!stillCurrent()) return;
 
+        if (!_isCallInitiator && _videoSender == null) {
+          final sender = await answerVideoSender(peerConnection);
+          if (!stillCurrent()) return;
+          _videoSender = sender;
+        }
         _remoteDescriptionSet = true;
         await _flushPendingIceCandidates(peerConnection, generation);
         if (!stillCurrent()) return;
@@ -1501,6 +1508,7 @@ class CallService {
     if (enabled == _localVideoEnabled) return;
 
     _videoChangeInProgress = true;
+    var cameraReleased = true;
     try {
       if (enabled) {
         final capture = await navigator.mediaDevices.getUserMedia({
@@ -1552,20 +1560,14 @@ class CallService {
         await sender.replaceTrack(null);
         if (!_isCurrentGeneration(generation) || _callId != callId) return;
         _localVideoEnabled = false;
-        localRenderer?.srcObject = null;
+        _clearRenderer(localRenderer);
 
         final cameraStream = _cameraCaptureStream;
         _cameraCaptureStream = null;
-        if (cameraStream != null) {
-          await cameraStream.dispose();
-        } else {
-          // Initial video calls own their camera in _localStream. Release it
-          // as well, otherwise Android's camera privacy indicator stays on.
-          for (final track in _localStream?.getVideoTracks() ?? <MediaStreamTrack>[]) {
-            await track.stop();
-            await _localStream?.removeTrack(track);
-          }
-        }
+        cameraReleased = await releaseCallCamera(
+          localStream: _localStream,
+          cameraStream: cameraStream,
+        );
       }
 
       if (!_isCurrentGeneration(generation) || _callId != callId) return;
@@ -1575,8 +1577,11 @@ class CallService {
         'videoEnabled': enabled,
         'mediaRevision': revision,
       });
+      if (!cameraReleased && _isCurrentGeneration(generation)) {
+        throw StateError('Could not release camera');
+      }
     } finally {
-      _videoChangeInProgress = false;
+      if (_isCurrentGeneration(generation)) _videoChangeInProgress = false;
     }
   }
 

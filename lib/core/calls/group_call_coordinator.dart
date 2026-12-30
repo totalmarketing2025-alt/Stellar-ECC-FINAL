@@ -13,6 +13,8 @@ import '../network/directory_client.dart';
 import '../network/relay_client.dart';
 import '../storage/database.dart';
 import '../windows/windows_call_timing.dart';
+import 'answer_video_sender.dart';
+import 'call_camera_release.dart';
 import 'call_media_state.dart';
 import 'call_compatibility.dart';
 import 'call_privacy.dart';
@@ -20,6 +22,8 @@ import 'call_signal_authenticator.dart';
 import 'call_signal_router.dart';
 import 'group_call_protocol.dart';
 import '../security/debug_event.dart';
+
+typedef DirectCallMicrophone = ({String callId, CallMicrophone microphone});
 
 /// Maximum four participants, direct DTLS-SRTP media between each pair.
 /// This first release handles in-app invitations; native background group
@@ -39,6 +43,7 @@ class GroupCallCoordinator {
     required this.localNickname,
     required this.hasDirectCall,
     required this.activeDirectPeer,
+    this.activeDirectMicrophone,
     required this.prepareDirectMedia,
     required this.onDirectUpgradeComplete,
     required this.onGroupCallHistoryEvent,
@@ -55,6 +60,7 @@ class GroupCallCoordinator {
   final String localNickname;
   final bool Function() hasDirectCall;
   final String? Function() activeDirectPeer;
+  final DirectCallMicrophone? Function()? activeDirectMicrophone;
   final Future<CallGroupMedia?> Function({required bool video}) prepareDirectMedia;
   final Future<bool> Function(String roomId) onDirectUpgradeComplete;
   final Future<void> Function(CallEventPayload event) onGroupCallHistoryEvent;
@@ -114,9 +120,14 @@ class GroupCallCoordinator {
   bool _changingVideo = false;
   bool _mediaReady = false;
   CallMicrophone _microphone = CallMicrophone();
+  // The direct call keeps sending while permissions and transfer are pending.
+  // Pin that exact call's control until our own control has the shared tracks.
+  DirectCallMicrophone? _pendingDirectMicrophone;
   Completer<void>? _cameraSwap;
 
-  bool get muted => _microphone.muted;
+  CallMicrophone get _liveMicrophone =>
+      _pendingDirectMicrophone?.microphone ?? _microphone;
+  bool get muted => _liveMicrophone.muted;
   bool get canSwitchVideo =>
       isActive && _mediaReady && !isDirectUpgradeInProgress;
   bool _ownsLocalMedia = true;
@@ -362,8 +373,9 @@ class GroupCallCoordinator {
       throw StateError('Another call is already active');
     }
     final expectedGeneration = _generation;
-    final initial = await _membersFor(chatId);
     final initialPeer = activeDirectPeer();
+    final directMic = activeDirectMicrophone?.call();
+    final initial = await _membersFor(chatId);
     await checkCallPeers(initial.where((member) => member != _local));
     if (_disposed || stillRequested?.call() == false) return;
     if (_generation != expectedGeneration || _room != null ||
@@ -395,6 +407,9 @@ class GroupCallCoordinator {
       if (currentPeer.isEmpty || !members.contains(currentPeer)) {
         throw StateError('Active call peer must be included in the group');
       }
+      if (directMic == null || directMic != activeDirectMicrophone?.call()) {
+        throw CallSetupIssue.retry;
+      }
       directPeer = currentPeer;
     } else {
       directPeer = '';
@@ -423,6 +438,7 @@ class GroupCallCoordinator {
     _historyEvents.clear();
     _historyTerminalRecorded = false;
     _directUpgradeRoomId = directPeer.isNotEmpty ? roomId : null;
+    _pendingDirectMicrophone = directPeer.isNotEmpty ? directMic : null;
     final generation = ++_generation;
     _emit();
     try {
@@ -524,8 +540,11 @@ class GroupCallCoordinator {
         : '';
     final directUpgradeAllowed = activePeer.isNotEmpty &&
         activePeer == room.inviter &&
-        room.members.contains(activePeer);
+        room.members.contains(activePeer) &&
+        _pendingDirectMicrophone != null &&
+        _pendingDirectMicrophone == activeDirectMicrophone?.call();
     if (incomingRingTimeout(_incomingSentAt) == Duration.zero ||
+        (_directUpgradeRoomId == room.roomId && !directUpgradeAllowed) ||
         (hasDirectCall() && !directUpgradeAllowed) || !membershipValid) {
       await declineInvitation();
       return;
@@ -715,6 +734,7 @@ class GroupCallCoordinator {
     final roomId = signal.payload['roomId'] as String;
 
     if (signal.type == 'group-invite') {
+      final directMic = activeDirectMicrophone?.call();
       final activePeerBeforeLookup = hasDirectCall()
           ? GroupCallProtocol.normalize(activeDirectPeer() ?? '')
           : '';
@@ -730,7 +750,10 @@ class GroupCallCoordinator {
           ? GroupCallProtocol.normalize(activeDirectPeer() ?? '')
           : '';
       if (hasDirectCall() &&
-          (activePeerAfterLookup != remote || !members.contains(remote))) return;
+          (activePeerAfterLookup != remote || !members.contains(remote) ||
+              directMic == null || directMic != activeDirectMicrophone?.call())) {
+        return;
+      }
       if (!members.contains(remote) ||
           GroupCallProtocol.membershipDigest(members) !=
               signal.payload['membersDigest']) return;
@@ -765,7 +788,10 @@ class GroupCallCoordinator {
         localVideo: false,
       );
       _room = room;
-      if (activePeerAfterLookup == remote) _directUpgradeRoomId = roomId;
+      if (activePeerAfterLookup == remote) {
+        _directUpgradeRoomId = roomId;
+        _pendingDirectMicrophone = directMic;
+      }
       final generation = ++_generation;
       _emit();
       unawaited(_nativeInvitation('registerVerifiedInvitation', roomId));
@@ -1058,6 +1084,27 @@ class GroupCallCoordinator {
       RTCSessionDescription(payload['sdp'] as String, 'offer'),
     );
     if (!current()) return;
+    if (peer.videoSender == null) {
+      final sender = await answerVideoSender(peer.pc);
+      if (!current()) return;
+      // A camera change may have completed while awaiting this offer.
+      // Apply its committed state before publishing the answer.
+      while (_cameraSwap != null) {
+        await _cameraSwap!.future;
+        if (!current()) return;
+      }
+      if (sender != null) {
+        peer.videoSender = sender;
+        if (_room!.localVideo) {
+          final track = (_cameraCaptureStream ?? _localStream)
+              ?.getVideoTracks().firstOrNull;
+          if (track != null) {
+            await sender.replaceTrack(track);
+            if (!current()) return;
+          }
+        }
+      }
+    }
     peer.remoteDescriptionSet = true;
     await _flushEarlyIce(remote, peer);
     if (!current()) return;
@@ -1169,10 +1216,10 @@ class GroupCallCoordinator {
       final cameraTrack = _room!.localVideo
           ? (_cameraCaptureStream ?? audioStream).getVideoTracks().firstOrNull
           : null;
-      RTCRtpSender sender;
+      RTCRtpSender? sender;
       if (cameraTrack != null) {
         sender = await pc.addTrack(cameraTrack, _cameraCaptureStream ?? audioStream);
-      } else {
+      } else if (GroupCallProtocol.shouldOffer(_local, nickname)) {
         final transceiver = await pc.addTransceiver(
           kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
           init: RTCRtpTransceiverInit(direction: TransceiverDirection.SendRecv),
@@ -1338,10 +1385,17 @@ class GroupCallCoordinator {
     final directPeer = hasDirectCall()
         ? GroupCallProtocol.normalize(activeDirectPeer() ?? '')
         : '';
-    if (_directUpgradeRoomId == roomId && directPeer.isNotEmpty &&
-        room.members.contains(directPeer)) {
+    if (_directUpgradeRoomId == roomId) {
+      if (directPeer.isEmpty || !room.members.contains(directPeer) ||
+          _pendingDirectMicrophone == null ||
+          _pendingDirectMicrophone != activeDirectMicrophone?.call()) {
+        throw CallSetupIssue.retry;
+      }
       final shared = await prepareDirectMedia(video: video);
       if (!_isCurrent(generation, roomId)) return;
+      if (_pendingDirectMicrophone != activeDirectMicrophone?.call()) {
+        throw CallSetupIssue.retry;
+      }
       if (shared == null) {
         throw StateError('Active call media could not be shared');
       }
@@ -1373,6 +1427,7 @@ class GroupCallCoordinator {
     // 1:1 stream also carries the previous mute state. Never unmute it by
     // default when the group takes over.
     _microphone.attach(_localStream!);
+    _pendingDirectMicrophone = null;
     _emit();
     final identity = await sessionManager.identityStore.getIdentityKeyPair();
     final registrationId =
@@ -1474,7 +1529,9 @@ class GroupCallCoordinator {
 
   Future<void> toggleMute(bool muted) async {
     if (!isActive) return;
-    _microphone.setMuted(muted);
+    if (_pendingDirectMicrophone != null &&
+        _pendingDirectMicrophone != activeDirectMicrophone?.call()) return;
+    _liveMicrophone.setMuted(muted);
     _emit();
   }
 
@@ -1527,16 +1584,20 @@ class GroupCallCoordinator {
       final newTrack = enabled ? newCapture!.getVideoTracks().first : null;
       final previousTrack = (_cameraCaptureStream ?? _localStream)
           ?.getVideoTracks().firstOrNull;
-      final updated = <_MeshPeer>[];
+      final updated = <RTCRtpSender>[];
       try {
         for (final peer in _peers.values.toList()) {
           if (!_isCurrent(generation, room.roomId)) break;
-          await peer.videoSender.replaceTrack(newTrack);
-          updated.add(peer);
+          // An answerer waiting for its first offer has no sender yet.
+          // _receiveOffer will pick up the committed camera after this swap.
+          final sender = peer.videoSender;
+          if (sender == null) continue;
+          await sender.replaceTrack(newTrack);
+          updated.add(sender);
         }
       } catch (_) {
-        for (final peer in updated) {
-          try { await peer.videoSender.replaceTrack(previousTrack); } catch (_) { /* Recover in next transition. */ }
+        for (final sender in updated) {
+          try { await sender.replaceTrack(previousTrack); } catch (_) { /* Recover in next transition. */ }
         }
         rethrow;
       }
@@ -1550,15 +1611,19 @@ class GroupCallCoordinator {
       finishSwap();
       unawaited(_groupForeground('startGroupForeground', room.roomId,
           video: enabled));
-      _localRenderer?.srcObject = enabled ? (newCapture ?? _localStream) : null;
+      try {
+        _localRenderer?.srcObject = enabled ? (newCapture ?? _localStream) : null;
+      } catch (_) {
+        // The screen may already have disposed its preview.
+        debugEvent('GROUP_CAMERA_PREVIEW_FAILED');
+      }
       _emit();
-      if (oldCapture != null) {
-        await oldCapture.dispose();
-      } else if (!enabled) {
-        for (final track in _localStream?.getVideoTracks() ?? <MediaStreamTrack>[]) {
-          await track.stop();
-          await _localStream?.removeTrack(track);
-        }
+      var cameraReleased = true;
+      if (!enabled || oldCapture != null) {
+        cameraReleased = await releaseCallCamera(
+          localStream: _localStream,
+          cameraStream: oldCapture,
+        );
       }
       if (!_isCurrent(generation, room.roomId)) return;
       final revision = ++_mediaRevision;
@@ -1572,6 +1637,9 @@ class GroupCallCoordinator {
         } catch (_) {
           debugEvent('GROUP_MEDIA_ANNOUNCE_FAILED');
         }
+      }
+      if (!cameraReleased && _isCurrent(generation, room.roomId)) {
+        throw StateError('Could not release camera');
       }
     } finally {
       finishSwap();
@@ -1623,6 +1691,8 @@ class GroupCallCoordinator {
     _presenceTimer?.cancel();
     _presenceTimer = null;
     _incomingSentAt = null;
+    // The direct call still owns its controller on a failed upgrade.
+    _pendingDirectMicrophone = null;
     _microphone.detach();
     _microphone = CallMicrophone();
     _cameraSwap = null;
@@ -1681,7 +1751,7 @@ class _MeshPeer {
   });
   final RTCPeerConnection pc;
   final RTCVideoRenderer renderer;
-  final RTCRtpSender videoSender;
+  RTCRtpSender? videoSender;
   MediaStream? syntheticVideoStream;
   RTCPeerConnectionState? connectionState;
   Timer? retryTimer;

@@ -292,6 +292,15 @@ final Provider<GroupCallCoordinator> groupCallCoordinatorProvider = Provider<Gro
     hasDirectCall: () => ref.read(callCoordinatorProvider).activeSession != null,
     activeDirectPeer: () =>
         ref.read(callCoordinatorProvider).activeSession?.remoteNickname,
+    activeDirectMicrophone: () {
+      final direct = ref.read(callCoordinatorProvider);
+      final session = direct.activeSession;
+      if (session == null || session.isTerminal) return null;
+      return (
+        callId: session.callId,
+        microphone: direct.microphoneFor(session.localChatId, session.kind),
+      );
+    },
     prepareDirectMedia: ({required video}) =>
         ref.read(callCoordinatorProvider)
             .prepareMediaForGroupUpgrade(video: video),

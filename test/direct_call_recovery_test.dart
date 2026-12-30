@@ -12,6 +12,7 @@ import 'package:stellar_ecc/domain/models/call_session.dart';
 
 class _Bridge extends Fake implements CallPlatformBridge {
   final accepted = Completer<bool>();
+  Completer<bool>? permission;
   int permissions = 0;
   int rings = 0;
   @override
@@ -24,7 +25,10 @@ class _Bridge extends Fake implements CallPlatformBridge {
   @override
   Future<bool> isExternalCallActive() async => false;
   @override
-  Future<bool> requestCallPermissions({required bool video}) async { permissions++; return true; }
+  Future<bool> requestCallPermissions({required bool video}) {
+    permissions++;
+    return permission?.future ?? Future.value(true);
+  }
   @override
   Future<void> requestFullScreenCallAccess() async {}
   @override
@@ -47,6 +51,28 @@ class _Capture extends Fake implements MediaStream {
 
 class _Service extends Fake implements CallService {
   CallMicrophone? input;
+  @override
+  String? callId;
+  @override
+  bool localVideoEnabled = false;
+  final cameraChanges = <bool>[];
+  int groupPreparations = 0;
+
+  @override
+  Future<void> setVideoEnabled(String remoteNickname, bool enabled) async {
+    cameraChanges.add(enabled);
+    localVideoEnabled = enabled;
+  }
+
+  @override
+  Future<CallGroupMedia?> prepareGroupUpgradeMedia({
+    required String remoteNickname,
+    required bool video,
+  }) async {
+    groupPreparations++;
+    return CallGroupMedia(audioStream: _Capture());
+  }
+
   int starts = 0;
   int restarts = 0;
   int ends = 0;
@@ -58,6 +84,7 @@ class _Service extends Fake implements CallService {
     if (failEnd) throw StateError('native call already closed');
   }
   int rejections = 0;
+  (String, String?, String?, CallKind?)? rejectedOffer;
   @override
   Future<void> reject(String remoteNickname, {
     String? callId,
@@ -65,6 +92,7 @@ class _Service extends Fake implements CallService {
     CallKind? kind,
   }) async {
     rejections++;
+    rejectedOffer = (remoteNickname, callId, chatId, kind);
   }
   int answers = 0;
   @override
@@ -80,6 +108,7 @@ class _Service extends Fake implements CallService {
     String? callId,
     String? chatId,
   }) async {
+    this.callId = callId;
     input = microphone;
     starts++;
   }
@@ -334,6 +363,77 @@ void main() {
       RTCPeerConnectionState.RTCPeerConnectionStateConnected,
     );
   }
+
+  for (final kind in [CallKind.voice, CallKind.video]) {
+    test('denied ${kind.name} permission rejects only the accepted offer', () async {
+      final offer = CallSession(
+        callId: incoming.callId,
+        chatId: incoming.chatId,
+        remoteNickname: incoming.remoteNickname,
+        kind: kind,
+        state: CallState.ringing,
+      );
+      await deliver(offer, 'offer');
+      bridge.accepted.complete(true);
+      bridge.permission = Completer<bool>()..complete(false);
+      await calls.answerIncomingCall();
+      expect(service.starts, 0);
+      expect(service.rejections, 1);
+      expect(service.rejectedOffer,
+          (offer.remoteNickname, offer.callId, offer.chatId, kind));
+      expect(calls.activeSession, isNull);
+      expect(calls.incomingOffer, isNull);
+    });
+  }
+
+  test('late permission denial cannot reject a replacement call', () async {
+    await deliver(incoming, 'offer');
+    bridge.accepted.complete(true);
+    final prompt = bridge.permission = Completer<bool>();
+    final answering = calls.answerIncomingCall();
+    await Future<void>.delayed(Duration.zero);
+    expect(calls.activeSession?.state, CallState.answering);
+    await deliver(incoming, 'end');
+    bridge.permission = null;
+    await connect();
+    prompt.complete(false);
+    await answering;
+    expect(service.rejections, 0);
+    expect(calls.activeSession?.state, CallState.connected);
+  });
+
+  for (final group in [false, true]) {
+    test('late camera grant cannot access a redial (group=$group)', () async {
+      await connect();
+      final previous = calls.activeSession!.callId;
+      final prompt = bridge.permission = Completer<bool>();
+      final change = group
+          ? calls.prepareMediaForGroupUpgrade(video: true)
+          : calls.setVideoEnabled(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(bridge.permissions, 2);
+      await calls.endActiveCall();
+      bridge.permission = null;
+      await connect();
+      expect(calls.activeSession!.callId, isNot(previous));
+      prompt.complete(true);
+      await change;
+      expect(service.cameraChanges, isEmpty);
+      expect(service.groupPreparations, 0);
+      expect(calls.activeSession?.localVideoEnabled, isFalse);
+    });
+  }
+
+  test('turning camera off supersedes an earlier permission request', () async {
+    await connect();
+    final prompt = bridge.permission = Completer<bool>();
+    final enable = calls.setVideoEnabled(true);
+    await calls.setVideoEnabled(false);
+    prompt.complete(true);
+    await enable;
+    expect(service.cameraChanges, [false]);
+    expect(calls.activeSession?.localVideoEnabled, isFalse);
+  });
 
   void disconnect() => service.onConnectionStateChanged!(
     RTCPeerConnectionState.RTCPeerConnectionStateDisconnected,
