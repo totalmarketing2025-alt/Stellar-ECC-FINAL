@@ -252,7 +252,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         unawaited(_searchAllMessages(query, ++_searchRequest));
       }
     }
-    if (_olderMessages.isNotEmpty || _replyingTo != null) {
+    if (_loadingOlderMessages || _olderMessages.isNotEmpty || _replyingTo != null) {
       unawaited(_validateCachedMessages());
     }
   }
@@ -260,7 +260,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   Future<void> _validateCachedMessages() async {
     final revision = ++_cacheRevision;
     final chatId = widget.chatId;
-    final dao = ref.read(chatRepositoryProvider).db.messageDao;
     final reply = _replyingTo;
     final snapshot = <String, Message>{
       for (final m in _olderMessages) if (!m.isDeleted) m.messageId: m,
@@ -270,13 +269,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     final changes = <String, Message?>{};
     try {
       // Only reload bodies for rows that changed, not the whole history.
+      final dao = ref.read(chatRepositoryProvider).db.messageDao;
       final live = await dao.visibleRevisions(chatId, snapshot.keys);
       for (final entry in snapshot.entries) {
         if (!mounted || revision != _cacheRevision) return;
         final edit = live[entry.key];
         if (edit == null) {
           changes[entry.key] = null;
-        } else if (edit != entry.value.editRevision) {
+        } else if (edit != (entry.value.editRevision, entry.value.replyToId)) {
           final row = await dao.displayRow(chatId, entry.key);
           final updated = row == null ? null : Message.fromRow(row);
           changes[entry.key] = updated == null || updated.isDeleted
@@ -318,7 +318,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   Message? get _activeReply {
     final target = _replyingTo;
     if (target == null || target.chatId != widget.chatId || target.isDeleted ||
-        !target.expiresAt.isAfter(DateTime.now())) return null;
+        !target.expiresAt.isAfter(DateTime.now())) {
+      return null;
+    }
     return target;
   }
 
@@ -404,7 +406,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     if (!mounted) return;
     final chatId = widget.chatId;
     try {
-      await ref.refresh(chatMessagesProvider(chatId).future);
+      ref.invalidate(chatMessagesProvider(chatId));
+      await ref.read(chatMessagesProvider(chatId).future);
     } catch (_) {
       if (mounted) ref.invalidate(chatMessagesProvider(chatId));
     }
@@ -846,9 +849,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                             },
                             isOutgoing: message.senderId == localNickname,
                             onReply: () {
-                              if (!message.isDeleted && message.expiresAt.isAfter(DateTime.now())) {
-                                setState(() => _replyingTo = message);
+                              if (!mounted || message.chatId != widget.chatId ||
+                                  message.isDeleted || !message.expiresAt.isAfter(DateTime.now())) {
+                                return;
                               }
+                              setState(() => _replyingTo = message);
+                              // A long-press menu can outlive the tapped message.
+                              unawaited(_validateCachedMessages());
                             },
                             onReact: (emoji) {
                               ref

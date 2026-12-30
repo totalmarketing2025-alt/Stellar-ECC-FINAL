@@ -26,6 +26,13 @@ class ExpirySweeper {
   void start() {
     _timer?.cancel();
     _timer = Timer.periodic(interval, (_) => sweepOnce());
+    final service = _mediaService;
+    if (service != null) {
+      unawaited(service.recoverUnlinkedFiles().then((_) =>
+          MediaAttachmentService.drainCleanup(_db, service)).catchError((Object error) {
+        debugEvent('MEDIA_RECONCILE_RETRY');
+      }));
+    }
     // An opened View Once item is always consumed if the process stopped
     // before its viewer closed. This is a startup-only recovery step.
     unawaited(

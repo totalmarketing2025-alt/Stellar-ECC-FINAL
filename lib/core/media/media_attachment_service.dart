@@ -153,6 +153,34 @@ class MediaAttachmentService {
     }
   }
 
+  /// Reconcile files left by versions that dropped their metadata on a
+  /// cascade. Only consider our private v4 UUID filenames. Leave a grace
+  /// period for uploads being written by the app or a background isolate.
+  Future<void> recoverUnlinkedFiles() async {
+    final dir = await getApplicationSupportDirectory();
+    await queueOldMedia(db, Directory(p.join(dir.path, 'media')));
+  }
+
+  static Future<void> queueOldMedia(StellarDatabase db, Directory folder) async {
+    if (await FileSystemEntity.type(folder.path, followLinks: false)
+        != FileSystemEntityType.directory) return;
+    final before = DateTime.now().subtract(const Duration(hours: 1));
+    final ownFile = RegExp(
+      r'^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.enc$',
+    );
+    await for (final entry in folder.list(followLinks: false)) {
+      if (entry is! File) continue;
+      final match = ownFile.firstMatch(p.basename(entry.path));
+      if (match == null) continue;
+      final id = match.group(1)!;
+      if (await db.mediaBlobDao.byId(id) != null) continue;
+      final stat = await entry.stat();
+      if (stat.type == FileSystemEntityType.file && stat.modified.isBefore(before)) {
+        db.mediaBlobDao.enqueueIfUnreferenced(id, entry.path);
+      }
+    }
+  }
+
   /// A deleted message has already committed its cleanup row. File and
   /// key deletion are idempotent, so a process stop between them is safe.
   static Future<void> drainCleanup(

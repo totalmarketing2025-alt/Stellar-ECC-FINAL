@@ -205,14 +205,8 @@ class ChatRepository {
       db.chatDao.setPinned(chatId, pinned);
 
   Future<void> deleteLocalChat(String chatId) async {
-    final media = await db.chatDao.deleteLocalChat(chatId);
-    for (final row in media) {
-      final blobId = row['blob_id'] as String;
-      final path = row['file_path'] as String;
-      // Destroy the encryption key first, then remove ciphertext on disk.
-      if (mediaService != null) await mediaService!.wipeAttachmentKey(blobId);
-      if (path.isNotEmpty && await File(path).exists()) await File(path).delete();
-    }
+    await db.chatDao.deleteLocalChat(chatId);
+    await MediaAttachmentService.drainCleanup(db, mediaService);
   }
 
   Future<void> deleteLocalDirectChat(String chatId) => deleteLocalChat(chatId);
@@ -2881,7 +2875,7 @@ class ChatRepository {
         'plaintext': row['body_plaintext'] as String? ?? '',
         'sentAt': row['sent_at'],
         'expiresAt': row['expires_at'],
-        'replyToId': row['reply_to_id'],
+        'replyToId': row['reply_to_id'] ?? row['pending_reply_to_id'],
         'editedAt': row['edited_at'],
         'editRevision': row['edit_revision'] as int? ?? 0,
         'isDeleted': (row['is_deleted'] as int? ?? 0) == 1,

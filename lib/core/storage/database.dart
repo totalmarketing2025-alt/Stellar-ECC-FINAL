@@ -1273,23 +1273,24 @@ class MessageDao {
   }
 
   // Revalidate a mounted page without reloading bodies or attachments.
-  Future<Map<String, int>> visibleRevisions(
+  Future<Map<String, (int, String?)>> visibleRevisions(
     String chatId, Iterable<String> ids,
   ) async {
     final keys = ids.toList(growable: false);
-    final revisions = <String, int>{};
+    final revisions = <String, (int, String?)>{};
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     for (var start = 0; start < keys.length; start += 400) {
       final batch = keys.sublist(start, (start + 400).clamp(0, keys.length));
       final placeholders = List.filled(batch.length, '?').join(',');
       final rows = _db.select(
-        'SELECT message_id, edit_revision FROM message '
+        'SELECT message_id, edit_revision, reply_to_id FROM message '
         'WHERE chat_id = ? AND expires_at > ? AND is_deleted = 0 '
         'AND message_id IN ($placeholders)',
         [chatId, now, ...batch],
       );
       for (final row in rows) {
-        revisions[row['message_id'] as String] = row['edit_revision'] as int;
+        revisions[row['message_id'] as String] =
+            (row['edit_revision'] as int, row['reply_to_id'] as String?);
       }
     }
     return revisions;
@@ -1956,6 +1957,17 @@ class MediaBlobDao {
       messageId == null
           ? _db.select('SELECT * FROM media_cleanup')
           : _db.select('SELECT * FROM media_cleanup WHERE message_id = ?', [messageId]);
+
+  // Older app versions could cascade the metadata before removing the
+  // file. Do not enqueue a path or ID still referenced by any message.
+  void enqueueIfUnreferenced(String blobId, String filePath) {
+    _db.execute('''
+      INSERT OR IGNORE INTO media_cleanup (blob_id, message_id, file_path)
+      SELECT ?, '', ? WHERE NOT EXISTS (
+        SELECT 1 FROM media_blob WHERE blob_id = ? OR file_path = ?
+      )
+    ''', [blobId, filePath, blobId, filePath]);
+  }
 
   void finishCleanup(String blobId) {
     _db.execute('DELETE FROM media_cleanup WHERE blob_id = ?', [blobId]);
