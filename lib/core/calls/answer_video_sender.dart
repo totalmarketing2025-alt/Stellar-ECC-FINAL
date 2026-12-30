@@ -6,7 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 Future<RTCRtpSender?> answerVideoSender(RTCPeerConnection pc) async {
   final transceivers = await pc.getTransceivers();
   for (final channel in transceivers) {
-    if ((channel.mid ?? '').isEmpty || channel.receiver.track?.kind != 'video') {
+    if (channel.mid.isEmpty || channel.receiver.track?.kind != 'video') {
       continue;
     }
     // Cutting the answer down to recvonly would make later replaceTrack

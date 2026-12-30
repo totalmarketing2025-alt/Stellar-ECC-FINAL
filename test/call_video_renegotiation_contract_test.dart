@@ -8,14 +8,23 @@ void main() {
   final relayListener =
       File('lib/presentation/state/relay_listener.dart').readAsStringSync();
 
-  test('voice calls reserve a bidirectional video transceiver', () {
+  test('the voice offer reserves video and the answer binds that channel', () {
     final voiceTransceiver = service.indexOf(
       'init: RTCRtpTransceiverInit(\n'
       '            direction: TransceiverDirection.SendRecv,',
     );
     expect(voiceTransceiver, greaterThanOrEqualTo(0));
-    expect(service, contains('if (!video) {'));
+    expect(service,
+        contains('if (!video && direction == CallDirection.outgoing) {'));
     expect(service, contains('_videoSender = transceiver.sender;'));
+    final offer = service.indexOf("case 'offer':");
+    expect(offer, greaterThanOrEqualTo(0));
+    final applied = service.indexOf('setRemoteDescription(', offer);
+    final bound = service.indexOf('answerVideoSender(peerConnection)', offer);
+    final answer = service.indexOf('createAnswer()', offer);
+    expect(applied, greaterThan(offer));
+    expect(bound, greaterThan(applied));
+    expect(bound, lessThan(answer));
   });
 
   test('camera activation renegotiates media before advertising video state', () {

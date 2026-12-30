@@ -11,7 +11,7 @@ import 'package:stellar_ecc/core/calls/call_platform_bridge.dart';
 import 'package:stellar_ecc/core/calls/call_privacy.dart';
 import 'package:stellar_ecc/core/calls/call_service.dart';
 import 'package:stellar_ecc/domain/models/call_session.dart';
-import 'group.dart' show QaTransport, runGroup;
+import 'group.dart' show QaTransport, runGroup, probeHandoff;
 
 final display = ValueNotifier<String>('Stellar • QA');
 final remote = RTCVideoRenderer();
@@ -123,11 +123,11 @@ class Lab {
       final using = video.where((t)=>t.sender.senderId == selected?.senderId).toList();
       return {
         'videoSections':video.length,
-        'boundVideo':video.where((t)=>(t.mid ?? "").isNotEmpty).length,
+        'boundVideo':video.where((t)=>t.mid.isNotEmpty).length,
         'selectedFound':using.length,
-        'selectedBound':using.where((t)=>(t.mid ?? "").isNotEmpty).length,
+        'selectedBound':using.where((t)=>t.mid.isNotEmpty).length,
         'selectedWithTrack':using.where((t)=>t.sender.track?.kind == 'video').length,
-        'boundWithTrack':video.where((t)=>(t.mid ?? "").isNotEmpty && t.sender.track?.kind == 'video').length,
+        'boundWithTrack':video.where((t)=>t.mid.isNotEmpty && t.sender.track?.kind == 'video').length,
       };
     } catch (e,trace) {
       recordError('binding',e,trace);
@@ -181,9 +181,11 @@ class Lab {
 // competing lock-screen activity. All other platform calls use Android.
 class _Foreground extends CallPlatformBridge {
   bool denyOnce = false;
+  Completer<bool>? holdCamera;
 
   @override
   Future<bool> requestCallPermissions({required bool video}) {
+    if (video && holdCamera != null) return holdCamera!.future;
     if (denyOnce) {
       denyOnce = false;
       return Future.value(false);
@@ -201,6 +203,7 @@ Future<void> direct(Lab lab) async {
   final wire = QaTransport(lab);
   await wire.start('direct');
   final bridge = _Foreground();
+  Future<void>? oldEnable;
   final service = CallService(relayClient:wire.relay,sessionManager:wire.sessions,
     platformBridge:bridge,directoryClient:wire.directory,
     localNickname:lab.name,remoteRenderer:remote);
@@ -257,6 +260,25 @@ Future<void> direct(Lab lab) async {
     await lab.sync('${id}_both');
     if (outgoing) muted.setMuted(false);
     await lab.sync('${id}_audio');
+    if (id == 'old') {
+      if (outgoing) {
+        await probeHandoff(lab, wire, calls, service, bridge);
+        bridge.holdCamera = Completer<bool>();
+        oldEnable = calls.setVideoEnabled(true);
+        lab.metric('camera_pending', !service.qaCamera && service.qaMic == true);
+      }
+      await lab.sync('camera_request_held');
+      if (!outgoing) await calls.endActiveCall();
+      return idle(id);
+    }
+    if (id == 'voice' && outgoing) {
+      final newId = service.callId;
+      bridge.holdCamera!.complete(true);
+      await oldEnable!;
+      bridge.holdCamera = null;
+      lab.metric('stale_grant', !service.qaCamera && service.callId == newId &&
+          calls.activeSession?.localVideoEnabled == false);
+    }
     Future<void> measure(String suffix, bool incomingVideo, bool localVideo) async {
       await Future<void>.delayed(const Duration(milliseconds: 1600));
       final a = await lab.stats(pc);
@@ -312,6 +334,7 @@ Future<void> direct(Lab lab) async {
 
   await cycle('decline','alice',decline:true);
   await cycle('denied','alice',deny:true);
+  await cycle('old','alice');
   await cycle('voice','alice');
   await cycle('video','bob',video:true);
   await calls.dispose();

@@ -1,12 +1,15 @@
 // Disposable two-emulator harness. The real group coordinator captures
 // WebRTC media and signs each signal. Roster, directory, wake and transport
 // are local fixtures. No production account or relay is used.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import 'package:stellar_ecc/core/calls/call_platform_bridge.dart';
+import 'package:stellar_ecc/core/calls/call_coordinator.dart';
+import 'package:stellar_ecc/core/calls/call_service.dart';
 import 'package:stellar_ecc/core/calls/call_signal_authenticator.dart';
 import 'package:stellar_ecc/core/calls/call_signal_router.dart';
 import 'package:stellar_ecc/core/calls/qa_group_call_coordinator.dart';
@@ -195,6 +198,58 @@ class QaTransport {
   Future<void> dispose() async {
     lab.rx = null;
     await router.dispose();
+  }
+}
+
+/// Hold the transfer before borrowing a real connected Android audio track.
+/// Cancel it while muted. The underlying 1:1 must still own that mute state.
+Future<void> probeHandoff(Lab lab, QaTransport wire, CallCoordinator calls,
+    CallService service, CallPlatformBridge platform) async {
+  final entered = Completer<void>();
+  final resume = Completer<void>();
+  final id = calls.activeSession!.callId;
+  final room = GroupCallCoordinator(
+    checkCallPeers: (_) async {},
+    readBlocked: () async => <String>{},
+    db: _Roster(), relay: wire.relay, directory: wire.directory,
+    sessionManager: wire.sessions, signalRouter: wire.router,
+    localNickname: lab.name,
+    hasDirectCall: () => calls.activeSession != null,
+    activeDirectPeer: () => calls.activeSession?.remoteNickname,
+    activeDirectMicrophone: () {
+      final s = calls.activeSession;
+      if (s == null || s.isTerminal) return null;
+      return (callId:s.callId, microphone:calls.microphoneFor(s.localChatId,s.kind));
+    },
+    prepareDirectMedia: ({required video}) async {
+      entered.complete();
+      await resume.future;
+      return calls.prepareMediaForGroupUpgrade(video:video);
+    },
+    onDirectUpgradeComplete: (_) async => false,
+    onGroupCallHistoryEvent: (_) async {},
+    requestCallPermissions: platform.requestCallPermissions,
+    captureMedia: (_) => throw StateError('Unexpected extra capture'),
+  );
+  try {
+    final transfer = room.startOutgoing(chatId:_chat,video:false);
+    await entered.future.timeout(const Duration(seconds:8));
+    final before = service.qaMic == true;
+    await room.toggleMute(true);
+    lab.metric('handoff_early_mute', before && room.muted &&
+        room.isDirectUpgradeInProgress && service.qaMic == false);
+    await room.leaveRoom();
+    resume.complete();
+    await transfer;
+    final session = calls.activeSession!;
+    final mic = calls.microphoneFor(session.localChatId, session.kind);
+    lab.metric('handoff_cancel_muted', !room.isActive && session.callId == id &&
+        session.state == CallState.connected && mic.muted && service.qaMic == false);
+    mic.setMuted(false);
+    lab.metric('handoff_resume', service.qaMic == true);
+  } finally {
+    if (!resume.isCompleted) resume.complete();
+    await room.dispose();
   }
 }
 
