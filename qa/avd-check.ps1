@@ -14,13 +14,14 @@ $adb = "$sdk\platform-tools\adb.exe"
 $exe = "$sdk\emulator\emulator.exe"
 & $adb start-server
 & $exe -accel-check
+$env:ANDROID_I_WANT_MY_TCG = "yes"
 $mode = 'off'
 Write-Host "Testing Android host with acceleration $mode"
 $log = "$env:RUNNER_TEMP\guest"
-$avd = Start-Process $exe -ArgumentList "-avd stellarwin -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -cores 2 -memory 2048 -accel $mode -camera-front emulated" -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err" -PassThru
+$avd = Start-Process $exe -ArgumentList "-avd stellarwin -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -cores 1 -memory 2048 -skin 480x800 -accel $mode -camera-front emulated" -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err" -PassThru
 $watch = [Diagnostics.Stopwatch]::StartNew()
 try {
-    while (!$avd.HasExited -and $watch.Elapsed.TotalSeconds -lt 630) {
+    while (!$avd.HasExited -and $watch.Elapsed.TotalSeconds -lt 780) {
         Start-Sleep 5
         $boot = & $adb -s emulator-5554 shell getprop sys.boot_completed 2>$null
         if ($boot -eq '1') {
