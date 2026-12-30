@@ -6,10 +6,14 @@ import numpy as np
 def tone(hz):
     x = np.arange(48000*6)/48000
     # Short bursts help distinguish a remote test input from stationary noise.
-    phase = 2*np.pi*hz*x + 2.1*np.sin(2*np.pi*3*x) + .31*np.sin(2*np.pi*5*x)
-    envelope = (0.73 + 0.23*np.cos(2*np.pi*4*x))
-    envelope *= np.clip((.45 - (x%0.5))*40,0,1)*np.clip((x%0.5)*50,0,1)
-    return (22000*envelope*np.sin(phase)).astype('<i2').tobytes()
+    # Independent rhythms avoid a correlated envelope in the echo canceller.
+    rate = 5 if hz == 500 else 3
+    phase = 2*np.pi*hz*x + 2.5*np.sin(2*np.pi*rate*x) + .41*np.sin(2*np.pi*(rate+1)*x)
+    burst = 0.375 if hz == 500 else 0.5
+    envelope = (0.62 + .21*np.cos(2*np.pi*(rate+2)*x) + .13*np.sin(2*np.pi*11*x))
+    envelope *= np.clip((burst-.042-x%burst)*50,0,1)*np.clip((x%burst)*55,0,1)
+    wave = np.sin(phase) + .22*np.sin(2*phase) + .11*np.sin(3*phase)
+    return (23000*envelope*wave).astype('<i2').tobytes()
 
 if __name__ == '__main__':
     hz = int(sys.argv[1])

@@ -14,7 +14,7 @@ export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
 export LC_ALL=C
 serial=emulator-5554
 api=${STELLAR_API:-35}
-[[ $api =~ ^(33|34|35|36)$ ]]
+[[ $api =~ ^(30|31|33|34|35|36)$ ]]
 name=stellar_mixed_$api
 pkg=ecc.stellar.app
 mic=stellar_android_mic
@@ -284,7 +284,10 @@ boot() {
   device shell cmd media_session volume --stream 3 --set 12 >/dev/null 2>&1 || :
   stage=install
   timeout 150 adb -s "$serial" install -t "$apk"
-  for perm in RECORD_AUDIO CAMERA POST_NOTIFICATIONS BLUETOOTH_CONNECT; do
+  local perms=(RECORD_AUDIO CAMERA)
+  if (( api >= 31 )); then perms+=(BLUETOOTH_CONNECT); fi
+  if (( api >= 33 )); then perms+=(POST_NOTIFICATIONS); fi
+  for perm in "${perms[@]}"; do
     device shell pm grant "$pkg" "android.permission.$perm"
   done
   device reverse --no-rebind tcp:18782 tcp:18782
