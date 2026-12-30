@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import media_server as server
+from verify_calls import callers
 
 
 def power(block, expect, local, details=None):
@@ -60,11 +61,29 @@ async def main():
     monitors = [Monitor("stellar_alice_speaker", 700, 500),
                 Monitor("stellar_android_out" if mixed else "stellar_bob_speaker", 500, 700)]
     original_send = server.send
-    recording, finished, measurements = {}, set(), []
+    recording, finished, measurements, switches = {}, set(), [], []
     async def observed(writer, packet):
         if packet.get('op') == 'barrier':
             stage = packet['stage']
-            if stage.endswith('_sample') and stage not in recording:
+            if stage.endswith('_listen') and stage not in recording:
+                recording[stage] = [(m.blocks, m.hits) for m in monitors]
+            elif stage.endswith('_checked') and stage not in finished:
+                finished.add(stage)
+                label = stage.removesuffix('_checked')
+                call, state = label.rsplit('_', 1)
+                for i, (blocks, hits) in enumerate(recording[label+'_listen']):
+                    sink = monitors[i]
+                    total, tones = sink.blocks - blocks, sink.hits - hits
+                    quiet = state == 'muted' and server.PEERS[i] != callers[call]
+                    peaks = [r[0] for r in sink.details[blocks:blocks+total]]
+                    passed = total >= 10 and (tones == 0 if quiet else
+                                              tones >= max(4,total*.25))
+                    item = {'stage':label, 'speaker':server.PEERS[i], 'expectSilence':quiet,
+                            'blocks':total,'toneBlocks':tones,'peakRmsMicro':max(peaks, default=0),
+                            'ok':passed}
+                    switches.append(item)
+                    print('VIRTUAL_MUTE', json.dumps(item), flush=True)
+            elif stage.endswith('_sample') and stage not in recording:
                 recording[stage] = [(m.blocks, m.hits) for m in monitors]
             elif stage.endswith('_measured') and stage not in finished:
                 finished.add(stage)
@@ -97,9 +116,14 @@ async def main():
     roles = {x['name']:x['values']['android'] for x in data['metrics'] if x['stage']=='platform'}
     expected = {(name,phase) for name in server.PEERS for phase in phases}
     measured = {(item['speaker'],item['stage']) for item in measurements if item['ok']}
-    ok = (rc == 0 and roles == {'alice':0,'bob':int(mixed)}
+    observed_switches = {(m['speaker'],m['stage']) for m in switches if m['ok']}
+    expected_switches = {(p,call+'_'+action) for p in server.PEERS for call in callers
+                         for action in ('muted','restored')}
+    print(f"STELLAR_MUTE confirmed {len(observed_switches)}/{len(expected_switches)} speaker states")
+    ok = (observed_switches == expected_switches and len(switches) == len(expected_switches)
+          and rc == 0 and roles == {'alice':0,'bob':int(mixed)}
           and expected == measured and len(measurements)==len(expected))
-    summary = {'ok':ok, 'roles':roles, 'speakers':measurements,
+    summary = {'ok':ok, 'roles':roles, 'speakers':measurements, 'switches':switches,
                'confirmed':len(measured), 'required':len(expected)}
     print(f"STELLAR_OUTPUT confirmed {len(measured)}/{len(expected)} tone intervals, client result {rc}, pass={ok}")
     Path('qa-results/speakers.json').write_text(json.dumps(summary,indent=2))

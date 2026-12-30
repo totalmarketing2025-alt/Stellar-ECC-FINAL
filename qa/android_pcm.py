@@ -39,14 +39,34 @@ def controller():
         if not (state/f).is_file(): continue
         for line in (state/f).read_text(errors='ignore').splitlines():
             record = re.search(r'(?i)(?:advertising in|discovery file)[: ]+(.+?pid_\d+\.ini)',line)
+            if 'grpc' in line.lower() and ('server' in line.lower() or 'error' in line.lower()):
+                print("SDK status", dict(active='started' in line.lower(),token='token' in line.lower(),
+                                         failed='error' in line.lower()),flush=True)
             if record:
                 directory = Path(record[1].strip()).parent
                 if directory.name=='running' and directory.parent.name == 'avd':
                     roots.append(directory.parent.parent)
     seen = set()
     name = 'stellar_mixed_api35' if os.name == 'nt' else 'stellar_mixed_35'
+    exe = 'adb.exe' if os.name == 'nt' else 'adb'
+    cmd = [str(Path(os.environ['ANDROID_HOME'])/'platform-tools'/exe),'-s','emulator-5554','emu','avd']
+    def avd(key):
+        result = subprocess.run([*cmd,key],capture_output=True,text=True,timeout=8)
+        return [s.strip() for s in result.stdout.splitlines() if s.strip() and s.strip() != 'OK']
+    if name not in avd('name'):
+        raise RuntimeError("This is not the owned AVD")
+    directories = []
+    for line in avd('discoverypath'):
+        ad = Path(line)
+        if ad.is_absolute() and re.fullmatch(r'pid_[0-9]+(?:_info)?\.ini',ad.name):
+            directories.append(ad.parent)
+        elif ad.is_absolute() and ad.name=='running':
+            directories.append(ad)
+    print('SDK controller discovery via console:',bool(directories),flush=True)
     for base in roots:
-        for d in (base/'avd/running',base/'running',base/'android-unknown/avd/running'):
+        directories.extend([base/'avd/running',base/'running',base/'android-unknown/avd/running'])
+    for d in dict.fromkeys(directories):
+        if d.is_dir():
             for p in d.glob('pid_*.ini'):
                 if p.is_symlink() or not p.is_file() or p in seen: continue
                 if os.name=='posix' and p.stat().st_uid != os.getuid(): continue

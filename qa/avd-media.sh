@@ -238,7 +238,7 @@ boot() {
   virtual_audio
   if [[ ${STELLAR_AVD_PCM:-0} == 1 ]]; then
     window_args=(-no-window)
-    audio_args=(-grpc-use-token)
+    audio_args=(-grpc 8554 -grpc-use-token)
   else
     prepare_backend
     audio_args=(-audio "$backend")

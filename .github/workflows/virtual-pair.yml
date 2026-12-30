@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pair: [pcm]
+        pair: [desktop, pcm]
     env:
       PAIR_TYPE: ${{ matrix.pair == 'desktop' && 'desktop' || 'mixed' }}
       STELLAR_AVD_PCM: ${{ matrix.pair == 'pcm' && '1' || '0' }}
@@ -28,8 +28,9 @@ jobs:
       - name: Prepare audio, virtual screen and Windows runtime
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wine64 libwine libpulse0 pulseaudio pulseaudio-utils libgl1-mesa-dri xvfb xauth libasound2-plugins fonts-liberation libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libnss3 libgl1 libegl1
+          sudo apt-get install -y --no-install-recommends wine64 libwine libpulse0 pulseaudio pulseaudio-utils libgl1-mesa-dri xvfb xauth libasound2-plugins fonts-liberation
           python -m pip install --only-binary=:all: aiortc==1.14.0 numpy==2.3.5
+          python -m unittest discover -s qa -p test_verify_calls.py
       - name: Create Android virtual sound interface
         if: matrix.pair == 'pcm'
         run: |
@@ -48,9 +49,9 @@ jobs:
           script: |
             const repo = context.repo
             for(let i=0;i<65;i++) {
-              const r = await github.rest.actions.getWorkflowRun({...repo,run_id:52831361252})
-              if (r.data.head_sha !== '0cd9828b211ea399bec86a2cf0de6aa86abb1ec1' || r.data.head_branch !== 'fix/stellar-windows-60') throw new Error("Unexpected test revision")
-              const items = (await github.rest.actions.listWorkflowRunArtifacts({...repo,run_id:52831361252})).data.artifacts
+              const r = await github.rest.actions.getWorkflowRun({...repo,run_id:52834263645})
+              if (r.data.head_sha !== 'e9a0d5577af5b9162628ba970fa22f82c8145f60' || r.data.head_branch !== 'fix/stellar-windows-60') throw new Error("Unexpected test revision")
+              const items = (await github.rest.actions.listWorkflowRunArtifacts({...repo,run_id:52834263645})).data.artifacts
               if (items.some(x=>x.name==='qa-only-win64' && !x.expired) && (context.job==='audio' || process.env.PAIR_TYPE!=='mixed' || items.some(x=>x.name==='qa-only-avd' && !x.expired))) return
               if(r.data.status==='completed') throw new Error("Build missing or expired. Rebuild both test clients first")
               await new Promise(resolve=>setTimeout(resolve,12000))
@@ -59,14 +60,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 52831361252
+          run-id: 52834263645
           name: qa-only-win64
           path: qa-clients/win64
       - uses: actions/download-artifact@v4
         if: matrix.pair != 'desktop'
         with:
           github-token: ${{ github.token }}
-          run-id: 52831361252
+          run-id: 52834263645
           name: qa-only-avd
           path: build/app/outputs/flutter-apk/
       - name: Voice, video, upgrade, mute and teardown in both directions
