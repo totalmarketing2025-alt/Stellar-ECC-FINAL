@@ -1,0 +1,23 @@
+name: Check Android acceleration on Windows
+on:
+  push:
+    branches: [fix/stellar-windows-60]
+    paths: ['.github/workflows/windows-avd-readiness.yml']
+permissions: {}
+jobs:
+  readiness:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Check the optional hypervisor and Android Emulator
+        shell: pwsh
+        run: |
+          Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform | Select-Object FeatureName,State
+          Get-CimInstance Win32_Processor | Select-Object VirtualizationFirmwareEnabled, SecondLevelAddressTranslationExtensions,VMMonitorModeExtensions
+          $exe = Join-Path $env:ANDROID_HOME 'emulator/emulator.exe'
+          if (!(Test-Path $exe)) {
+            & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" emulator | Out-Null
+            if ($LASTEXITCODE) { throw 'Android emulator unavailable' }
+          }
+          & $exe -accel-check
+          if ($LASTEXITCODE) { throw 'This Windows image cannot accelerate a second guest' }
