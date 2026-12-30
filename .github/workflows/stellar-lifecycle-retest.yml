@@ -1,0 +1,84 @@
+name: Stellar scoped lifecycle verification
+on:
+  push:
+    branches: [qa/stellar-lifecycle-retest]
+permissions:
+  contents: read
+jobs:
+  device:
+    if: "${{ !contains(github.event.head_commit.message, '[suite only]') }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get && flutter gen-l10n
+      - name: Compile isolated app services with native storage
+        run: flutter build apk --debug --target-platform android-x64 -t qa/device/main.dart
+      - name: Test offline data across process restarts and expiry
+        run: bash qa/device/run.sh
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: local-checks
+          path: qa-device-results/
+          if-no-files-found: ignore
+          retention-days: 7
+  cases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get && flutter gen-l10n
+      - name: Suite
+        id: suite
+        run: |
+          mkdir -p results
+          flutter test --reporter expanded >results/all.log 2>&1 || {
+            grep -E '\[E\]|Error:|^Expected:|^  Actual:|overflowed by' results/all.log | head -70 || true
+            tail -3 results/all.log
+            exit 1
+          }
+          tail -3 results/all.log
+      - name: Analyze
+        if: ${{ !cancelled() }}
+        run: |
+          flutter analyze --no-pub --no-fatal-infos lib test >results/analyze.log 2>&1 || {
+            grep -E 'warning •|error •' results/analyze.log | head -60 || true
+            exit 1
+          }
+          tail -3 results/analyze.log
+      - name: Probe edge conditions
+        if: ${{ !cancelled() }} in isolated fixtures
+        run: |
+          mkdir -p results
+          status=0
+          for path in qa/probes/*_test.dart; do
+            title=$(basename "$path" .dart)
+            flutter test --reporter expanded --file-reporter json:results/$title.json "$path" > results/$title.log 2>&1 || status=1
+            grep -E 'STELLAR_MESSAGES|Error:|All tests passed|Some tests failed|\[E\]|^Expected:|^  Actual:|overflowed by' results/$title.log | head -100 || true
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: test-reports
+          path: results/
+          retention-days: 7
