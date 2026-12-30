@@ -1,0 +1,39 @@
+name: Stellar 60 Windows audio shutdown candidate
+on:
+  push:
+    branches: [qa/stellar-windows-android-60]
+    paths: ['.github/workflows/stellar-audio-qa.yml', 'qa/prepare_audio.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  patched-exit:
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: bluefireteam/audioplayers
+          ref: 992d50748e6d32a0a292d4f32d0905b7eca02ad1
+          path: upstream
+          sparse-checkout: packages/audioplayers_windows/windows
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Use only the upstream Windows event lifetime fix on an isolated copy
+        run: python qa/prepare_audio.py
+      - run: flutter pub get --offline
+      - run: flutter build windows --release --no-pub
+      - name: Exercise five cycles with the fixed DLL in the new build
+        id: candidate
+        run: ./qa/repeat.ps1
+      - name: Repeat five more cycles on the same candidate
+        if: ${{ !cancelled() && steps.candidate.outcome != 'skipped' }}
+        run: ./qa/repeat.ps1
