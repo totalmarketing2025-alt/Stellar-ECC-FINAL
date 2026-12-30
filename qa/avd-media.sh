@@ -143,7 +143,7 @@ virtual_audio() {
   done
   # A modulated input is less likely to be classified as background noise.
   load_module module-remap-source "master=$mic.monitor" source_name=stellar_android_input rate=48000 channels=1
-  python3 qa/virtual_tone.py 700 | pacat --raw --rate=48000 --channels=1 \
+  python3 qa/virtual_tone.py 700 --android | pacat --raw --rate=48000 --channels=1 \
     --format=s16le --latency-msec=60 --device="$mic" > "$state/tone.log" 2>&1 &
   echo "$!" > "$state/tone-pid"
   pactl set-source-volume stellar_android_input 65%
