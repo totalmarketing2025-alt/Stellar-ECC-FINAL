@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -101,6 +102,15 @@ class _Reopen {
 
   Future<void> start(WidgetTester tester) async {
     addTearDown(container.dispose);
+    // A widget test has no native window. Respond as a visible desktop
+    // rather than leaving a platform-channel request pending in FakeAsync.
+    const window = MethodChannel('ecc.stellar.app/windows_window');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(window, (call) async {
+      if (call.method == 'isInTray') return false;
+      throw MissingPluginException();
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(window, null));
     // This provider container owns a fresh router and route list per test.
     // Substitute only the two terminal pages before mounting the Router.
     // All redirects, refresh listeners and lock pages remain the real ones.
@@ -128,6 +138,10 @@ class _Reopen {
       ),
     ));
     await tester.pumpAndSettle();
+    if (keys.enabled) {
+      expect(prompt.requests, hasLength(1),
+          reason: 'The configured prompt should start on the foreground route $path');
+    }
   }
 }
 
