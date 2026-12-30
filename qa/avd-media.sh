@@ -13,7 +13,9 @@ export ANDROID_USER_HOME="$state/android"
 export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
 export LC_ALL=C
 serial=emulator-5554
-name=stellar_mixed_35
+api=${STELLAR_API:-35}
+[[ $api =~ ^(33|34|35|36)$ ]]
+name=stellar_mixed_$api
 pkg=ecc.stellar.app
 mic=stellar_android_mic
 out=stellar_android_out
@@ -29,7 +31,7 @@ owned_process() {
 verify_guest() {
   owned_process &&
   [[ $(device shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]] &&
-  [[ $(device shell getprop ro.build.version.sdk | tr -d '\r') == 35 ]] &&
+  [[ $(device shell getprop ro.build.version.sdk | tr -d '\r') == "$api" ]] &&
   [[ $(device shell getprop ro.product.cpu.abi | tr -d '\r') == x86_64 ]] &&
   device emu avd name | tr -d '\r' | grep -Fx "$name" >/dev/null
 }
@@ -55,6 +57,10 @@ audio_diagnostics() {
       line ~ /qt.*(error|failed|plugin.*load)|unknown option/ {frontend++}
       END {printf "AVD audio backend events pulse=%d alsa=%d errors=%d disabled=%d frontendErrors=%d\n",pa,alsa,errors,none,frontend}' "$state/emulator.log"
   fi
+  if [[ -s $state/routes ]]; then sort "$state/routes" | uniq -c | head -40; fi
+  if [[ -s $state/emulator.log ]]; then
+    grep -Ei '(^| )((warning|error).*([ap]udio|pulse|alsa)|ALSA |audio:|pa_context)' "$state/emulator.log" | grep -Eiv 'jwt|token|secret|key|https?://' | head -5 | cut -c1-140
+  fi
   if [[ -s $state/streams ]]; then
     awk '{mic+=$1;out+=$2} END{printf "AVD Pulse one-second polls=%d captureActive=%d playbackActive=%d\n",NR,mic,out}' "$state/streams"
   fi
@@ -68,6 +74,10 @@ watch_audio() {
     capture=$(timeout 3 pactl list short source-outputs | awk -v d="$input" '$2==d{n++} END{print (n>0?1:0)}')
     playback=$(timeout 3 pactl list short sink-inputs | awk -v d="$output" '$2==d{n++} END{print (n>0?1:0)}')
     echo "$capture $playback" >> "$state/streams"
+    if [[ -f alice-ready && $((SECONDS%6)) -eq 0 ]]; then
+      device shell dumpsys audio | grep -Eo 'AUDIO_DEVICE_(IN|OUT)_[A-Z_]+|VOICE_COMMUNICATION|MODE_IN_COMMUNICATION|mMicMute[^= ]*=(true|false)|silenced:(true|false)' | sort -u >> "$state/routes" || :
+      device shell cat /proc/asound/pcm | grep -Ei 'capture|playback' | head -5 >> "$state/routes" || :
+    fi
     sleep 1
   done
 }
@@ -218,7 +228,7 @@ EOF
 boot() {
   local apk=${1:-build/app/outputs/flutter-apk/app-debug.apk}
   [[ -s $apk ]]
-  local image='system-images;android-35;google_apis;x86_64'
+  local image="system-images;android-$api;google_apis;x86_64"
   mkdir -p "$ANDROID_AVD_HOME"
   stage=sdk
   sudo chown "$(id -un)" /dev/kvm
@@ -269,6 +279,9 @@ boot() {
   device shell settings put system screen_off_timeout 1200000
   device shell wm size 720x1440
   device shell wm density 300
+  device shell svc bluetooth disable || :
+  device shell cmd media_session volume --stream 0 --set 5 >/dev/null 2>&1 || :
+  device shell cmd media_session volume --stream 3 --set 12 >/dev/null 2>&1 || :
   stage=install
   timeout 150 adb -s "$serial" install -t "$apk"
   for perm in RECORD_AUDIO CAMERA POST_NOTIFICATIONS BLUETOOTH_CONNECT; do
@@ -282,7 +295,7 @@ boot() {
   if grep -Eiq '(^KO|unknown|error|unsupported)' "$state/mic.log"; then return 1; fi
   device logcat -c
   watch_audio </dev/null > "$state/watch.log" 2>&1 &
-  echo 'Android 15 guest ready with virtual audio and cameras.'
+  echo "Android API $api guest ready with virtual audio and cameras."
 }
 launch() {
   stage=launch

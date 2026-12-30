@@ -47,7 +47,7 @@ def controller():
                 if directory.name=='running' and directory.parent.name == 'avd':
                     roots.append(directory.parent.parent)
     seen = set()
-    name = 'stellar_mixed_api35' if os.name == 'nt' else 'stellar_mixed_35'
+    name = 'stellar_mixed_api35' if os.name == 'nt' else 'stellar_mixed_'+os.environ.get('STELLAR_API','35')
     exe = 'adb.exe' if os.name == 'nt' else 'adb'
     cmd = [str(Path(os.environ['ANDROID_HOME'])/'platform-tools'/exe),'-s','emulator-5554','emu','avd']
     def avd(key):

@@ -14,10 +14,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pair: [desktop, pcm]
+        pair: [33, 34, 35, 36]
     env:
-      PAIR_TYPE: ${{ matrix.pair == 'desktop' && 'desktop' || 'mixed' }}
-      STELLAR_AVD_PCM: ${{ matrix.pair == 'pcm' && '1' || '0' }}
+      PAIR_TYPE: mixed
+      STELLAR_API: ${{ matrix.pair }}
+      STELLAR_AVD_PCM: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,12 +33,10 @@ jobs:
           python -m pip install --only-binary=:all: aiortc==1.14.0 numpy==2.3.5
           python -m unittest discover -s qa -p test_verify_calls.py
       - name: Create Android virtual sound interface
-        if: matrix.pair == 'pcm'
         run: |
           python -m pip install --only-binary=:all: grpcio-tools==1.74.0
           python qa/prepare_pcm.py
       - name: Build the temporary local TURN for the two guests
-        if: matrix.pair != 'desktop'
         run: |
           cd qa
           go mod init test.invalid/stellar
@@ -64,7 +63,6 @@ jobs:
           name: qa-only-win64
           path: qa-clients/win64
       - uses: actions/download-artifact@v4
-        if: matrix.pair != 'desktop'
         with:
           github-token: ${{ github.token }}
           run-id: 52834263645
