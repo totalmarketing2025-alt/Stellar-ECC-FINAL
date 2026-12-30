@@ -33,7 +33,13 @@ def verify(data, mixed):
             check(kind+"_cleanup")
         for name in pairs:
             check(name+"_connected")
-            check(name+"_mute_again")
+            # Only the originator toggles its microphone in each cycle.
+            # Check the event on that side and reject a mislabeled copy.
+            if pairs[name][0] == peer:
+                check(name+"_mute_again")
+            else:
+                require(not any(row["name"] == peer and row["stage"] == name+"_mute_again"
+                                for row in data["metrics"]), "Unexpected remote mute assertion")
         entries = []
         for phase in phases:
             p = check(phase)
