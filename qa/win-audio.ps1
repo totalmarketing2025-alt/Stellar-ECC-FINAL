@@ -149,7 +149,31 @@ function Invoke-StellarAudioProbe {
             if ($LASTEXITCODE) { throw 'Unexpected input device after guest startup.' }
             if ($child.HasExited) { throw "Windows audio stopped during Android boot (exit $($child.ExitCode))." }
         }
-        if ($Media) { & (Join-Path $PSScriptRoot 'media.ps1') -Android:$Android }
+        $pipe = $null
+        $stopAvdPcm = Join-Path $root 'avd-pcm-stop'
+        $readyAvdPcm = Join-Path $root 'avd-pcm-ready'
+        try {
+            if ($Android -and $env:STELLAR_AVD_PCM -eq '1') {
+                if ((Test-Path $stopAvdPcm) -or (Test-Path $readyAvdPcm)) { throw 'Stale AVD markers.' }
+                $pipe = Start-Process $python -ArgumentList @('-u','qa/android_pcm.py') -NoNewWindow -PassThru -WorkingDirectory $root
+                $wait = [Diagnostics.Stopwatch]::StartNew()
+                while (!(Test-Path $readyAvdPcm)) {
+                    if ($pipe.WaitForExit(200) -or $wait.Elapsed.TotalSeconds -gt 30) {
+                        throw 'Emulator input did not start.'
+                    }
+                }
+            }
+            if ($Media) { & (Join-Path $PSScriptRoot 'media.ps1') -Android:$Android }
+        } finally {
+            if ($null -ne $pipe) {
+                [IO.File]::WriteAllText($stopAvdPcm, 'stop')
+                if (!$pipe.WaitForExit(10000)) { $pipe.Kill($true); throw 'Emulator audio shutdown timed out.' }
+                $pipeResult = $pipe.ExitCode
+                $pipe.Dispose()
+                Remove-Item $stopAvdPcm,$readyAvdPcm -ErrorAction SilentlyContinue
+                if ($pipeResult) { throw 'Emulated microphone or speaker failed.' }
+            }
+        }
     } finally {
         try {
             if (!$child.HasExited) { [IO.File]::WriteAllText($stop, 'stop') }

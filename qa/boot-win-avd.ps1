@@ -41,6 +41,7 @@ if ($Prepare) {
 if ((& $adb devices) -match '^emulator-5554\s') { throw 'Guest port is in use.' }
 $flags = "-avd $name -port 5554 -no-boot-anim -no-snapshot -no-metrics -accel on -gpu swiftshader -cores 2 -memory 2560 -camera-front emulated -camera-back emulated"
 if ($Probe) { $flags += ' -no-window' }
+elseif ($env:STELLAR_AVD_PCM -eq '1') { $flags += ' -no-window -grpc-use-token' }
 elseif ((& $emulator -help-all 2>&1 | Select-String -SimpleMatch '-allow-host-audio')) {
     $flags += ' -allow-host-audio'
 }
@@ -67,7 +68,8 @@ try {
         }
         Invoke-Guest logcat -c
     }
-    $status = Invoke-Guest emu avd hostmicon
+    $action = if ($env:STELLAR_AVD_PCM -eq '1') { 'hostmicoff' } else { 'hostmicon' }
+    $status = Invoke-Guest emu avd $action
     if ($status -match 'KO|unknown|error|unsupported') { throw 'Emulator did not enable the virtual input.' }
     Write-Host 'PASS AVD host input command.'
 } catch {
