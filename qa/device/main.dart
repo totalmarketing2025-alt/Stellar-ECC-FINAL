@@ -23,7 +23,13 @@ import 'package:stellar_ecc/presentation/screens/chat/chat_screen.dart';
 import 'package:stellar_ecc/presentation/widgets/message_bubble.dart';
 import 'package:stellar_ecc/core/theme/stellar_theme.dart';
 import 'package:stellar_ecc/l10n/app_localizations.dart';
+import 'dart:async';
+import 'package:sqlite3/sqlite3.dart' show SqliteException;
+import 'package:stellar_ecc/core/stories/stories_service.dart';
+import 'package:stellar_ecc/presentation/screens/stories/stories_bar.dart';
+import 'package:stellar_ecc/domain/models/message.dart';
 part 'search.dart';
+part 'followup.dart';
 
 abstract class _Fixture {
   @override
@@ -198,6 +204,7 @@ Future<void> afterForceStop() async {
   for(final item in await runMessageProbes()) {
     debugPrintSynchronously('STELLAR_LOCAL ${jsonEncode(item)}');
   }
+  await probeFollowup();
   stage='chat_ui';
   await probeChatUi();
   await chat.dispose();
