@@ -1,0 +1,39 @@
+name: Stellar 59 functional emulator checks
+on:
+  push:
+    branches: [qa/stellar-functional-59]
+    paths: ['.github/workflows/stellar-functional-59.yml','qa/release/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  signed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 19
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30,35]
+    env:
+      API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52801729943
+          name: stellar-playstore-release
+          path: signed
+      - name: Check exact 59 artifact
+        run: |
+          echo 'c4d42ec0615960fc4500bc88b572be59277d019916ebb6214629f7cfa0769f5f  signed/app-release.apk' | sha256sum -c -
+      - name: Offline onboarding, back, resume, resize and restart
+        run: bash qa/release/start.sh
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-${{ matrix.api }}-qa
+          path: qa-release-results/
+          retention-days: 7
