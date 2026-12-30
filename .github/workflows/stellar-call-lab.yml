@@ -1,0 +1,25 @@
+name: Stellar call lab 58
+on:
+  push:
+    branches: [qa/stellar-call-lab-58]
+permissions:
+  contents: read
+jobs:
+  flows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get && flutter gen-l10n
+      - name: Two production coordinators with synthetic media
+        run: flutter test --reporter expanded --exclude-tags diagnostic qa/direct_flows_test.dart
+      - name: Permission denial and stale callback probes
+        if: ${{ !cancelled() }}
+        run: flutter test --reporter expanded --tags diagnostic qa/direct_flows_test.dart
