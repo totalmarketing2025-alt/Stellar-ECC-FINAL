@@ -111,9 +111,13 @@ until [[ -f qa-ready ]]; do
   sleep 1
 done
 stage=launch
-device shell am start -W -n "$pkg/.MainActivity" > "$tmp/launch.log" 2>&1
-grep -Eq '^Status: ok[[:space:]]*$' "$tmp/launch.log"
-echo 'Android peer launched on loopback'
+device shell am start -n "$pkg/.MainActivity"
+for retry in {1..40}; do
+  if device shell pidof "$pkg" | grep -Eq '[0-9]'; then break; fi
+  sleep 1
+done
+device shell pidof "$pkg" | grep -Eq '[0-9]'
+echo 'Android peer running, waiting for native handshake' 
 stage=exchange
 rc=0
 wait "$bridge_pid" || rc=$?
