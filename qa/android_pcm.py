@@ -112,7 +112,8 @@ def main():
         raise RuntimeError("Refusing an active host input")
     stop = threading.Event()
     stream = client.streamAudio(pb.AudioFormat(samplingRate=RATE,channels=1,format=1),metadata=auth,timeout=520)
-    signal = client.injectAudio.future(packet_source(pb,stop),metadata=auth,timeout=520)
+    virtual = os.environ.get('STELLAR_TEST_RECORDER') == '1'
+    signal = None if virtual else client.injectAudio.future(packet_source(pb,stop),metadata=auth,timeout=520)
     render = None
     if sys.platform == 'linux':
         render = subprocess.Popen(['pacat','--raw','--format=s16le','--channels=2','--rate=48000',
@@ -141,19 +142,19 @@ def main():
     t.start()
     try:
         time.sleep(1)
-        if signal.done(): signal.result(); raise RuntimeError('Android audio input closed')
+        if signal is not None and signal.done(): signal.result(); raise RuntimeError('Android audio input closed')
         if not t.is_alive(): raise RuntimeError("Android audio output closed")
-        print('PASS Emulator test input active at 700 Hz. Host microphone disabled.',flush=True)
+        print('Android speaker ready. Host input disabled. Test source:', 'debug recorder' if virtual else 'emulator PCM',flush=True)
         Path('avd-pcm-ready').touch()
         deadline = time.monotonic()+490
         while not Path('avd-pcm-stop').exists() and time.monotonic()<deadline:
-            if signal.done(): signal.result(); raise RuntimeError('Android audio input closed')
+            if signal is not None and signal.done(): signal.result(); raise RuntimeError('Android audio input closed')
             if not t.is_alive(): raise RuntimeError('Android playback stopped')
             time.sleep(.25)
     finally:
         stop.set()
         stream.cancel()
-        signal.cancel()
+        if signal is not None: signal.cancel()
         channel.close()
         t.join(2)
         if render:
