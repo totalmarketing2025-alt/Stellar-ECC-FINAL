@@ -1,0 +1,46 @@
+name: Stellar signed upgrade 58 to 59
+on:
+  push:
+    branches: [qa/stellar-signed-upgrade-59]
+    paths: ['.github/workflows/stellar-signed-upgrade-59.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  signed-pair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      API: '35'
+      PREVIOUS: '0.2.1+58'
+      CANDIDATE: '0.2.2+59'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52716747715
+          name: stellar-playstore-release
+          path: installed
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52801729943
+          name: stellar-playstore-release
+          path: update
+      - name: Verify both signed packages against the exact testing artifacts
+        run: |
+          set -euo pipefail
+          cp installed/app-release.apk previous.apk
+          cp update/app-release.apk current.apk
+          echo 'a2b14a926e4a2f512caf991d99ea23f388126796ad226d7a9bc59f7d76b96962  previous.apk' | sha256sum -c -
+          echo 'c4d42ec0615960fc4500bc88b572be59277d019916ebb6214629f7cfa0769f5f  current.apk' | sha256sum -c -
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          fi
+          python3 android/verify_direct_apk.py previous.apk "$PREVIOUS"
+          python3 android/verify_direct_apk.py current.apk "$CANDIDATE"
+      - name: Verify clean launch and in-place upgrade without uninstalling 58
+        run: bash android/test_install.sh
