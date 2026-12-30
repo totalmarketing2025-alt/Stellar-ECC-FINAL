@@ -5,6 +5,8 @@ virtual PulseAudio speaker on Linux. No sound or credentials are saved.
 """
 import json
 import os
+import re
+import getpass
 import subprocess
 import sys
 import tempfile
@@ -26,16 +28,36 @@ def controller():
     for env in ('XDG_RUNTIME_DIR','ANDROID_AVD_HOME','ANDROID_USER_HOME','ANDROID_EMULATOR_HOME','LOCALAPPDATA'):
         if os.getenv(env): roots.append(Path(os.environ[env]))
     if os.getenv('LOCALAPPDATA'): roots.append(Path(os.environ['LOCALAPPDATA'])/'Temp')
+    state = Path(os.environ['RUNNER_TEMP']) / ('stellar-virtual-sound' if os.name == 'nt' else 'stellar-avd-media')
+    roots.extend((state/'android', state/'android/avd', state, Path.home()/'.android/avd'))
     if os.name == 'posix':
-        roots.extend([Path('/tmp'), Path('/run/user')/str(os.getuid())])
+        roots.extend([Path('/tmp'), Path('/run/user')/str(os.getuid()),Path('/tmp')/('android-'+getpass.getuser())])
+    # The SDK also advertises its exact discovery path. Read only a PID
+    # record inside a per-user emulator runtime directory on this host.
+    logs = ['probe.out','probe.err'] if os.name == 'nt' else ['emulator.log']
+    for f in logs:
+        if not (state/f).is_file(): continue
+        for line in (state/f).read_text(errors='ignore').splitlines():
+            record = re.search(r'(?i)(?:advertising in|discovery file)[: ]+(.+?pid_\d+\.ini)',line)
+            if record:
+                directory = Path(record[1].strip()).parent
+                if directory.name=='running' and directory.parent.name == 'avd':
+                    roots.append(directory.parent.parent)
+    seen = set()
     name = 'stellar_mixed_api35' if os.name == 'nt' else 'stellar_mixed_35'
     for base in roots:
         for d in (base/'avd/running',base/'running',base/'android-unknown/avd/running'):
             for p in d.glob('pid_*.ini'):
-                if p.is_symlink() or not p.is_file(): continue
-                info = dict(x.split('=',1) for x in p.read_text(errors='replace').splitlines() if '=' in x)
-                if name not in (info.get('avd.id'),info.get('avd.name')): continue
-                if info.get('port.serial','5554')!='5554': continue
+                if p.is_symlink() or not p.is_file() or p in seen: continue
+                if os.name=='posix' and p.stat().st_uid != os.getuid(): continue
+                seen.add(p)
+                info = {k.strip():v.strip() for x in p.read_text(errors='replace').splitlines()
+                        if '=' in x for k,v in [x.split('=',1)]}
+                match = name in (info.get('avd.id'),info.get('avd.name')) or name+'.avd' in info.get('avd.dir','')
+                serial_ok = info.get('port.serial','5554')=='5554'
+                print("AVD discovery", dict(name=match, serial=serial_ok, port='grpc.port' in info,
+                                           token=bool(info.get('grpc.token')),jwt='grpc.jwks' in info),flush=True)
+                if not match or not serial_ok: continue
                 port = int(info.get('grpc.port',0))
                 key = info.get('grpc.token')
                 if not key or not 1024 <= port <= 65535: continue

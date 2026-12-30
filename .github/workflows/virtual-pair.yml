@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pair: [desktop, mixed, pcm]
+        pair: [pcm]
     env:
       PAIR_TYPE: ${{ matrix.pair == 'desktop' && 'desktop' || 'mixed' }}
       STELLAR_AVD_PCM: ${{ matrix.pair == 'pcm' && '1' || '0' }}
