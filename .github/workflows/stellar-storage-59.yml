@@ -1,0 +1,36 @@
+name: Stellar 59 local storage on Android 15
+on:
+  push:
+    branches: [qa/stellar-functional-59]
+    paths: ['.github/workflows/stellar-storage-59.yml', 'qa/device/**', 'qa/probes/messages_lifecycle.dart']
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get && flutter gen-l10n
+      - name: Compile isolated app services with native storage
+        run: flutter build apk --debug --target-platform android-x64 -t qa/device/main.dart
+      - name: Test offline data across process restarts and expiry
+        run: bash qa/device/run.sh
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: local-checks-59
+          path: qa-device-results/
+          if-no-files-found: ignore
+          retention-days: 7
