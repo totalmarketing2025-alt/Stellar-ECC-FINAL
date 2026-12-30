@@ -14,7 +14,7 @@ $adb = "$sdk\platform-tools\adb.exe"
 $exe = "$sdk\emulator\emulator.exe"
 & $adb start-server
 & $exe -accel-check
-$mode = if ($LASTEXITCODE -eq 0) { 'on' } else { 'off' }
+$mode = 'off'
 Write-Host "Testing Android host with acceleration $mode"
 $log = "$env:RUNNER_TEMP\guest"
 $avd = Start-Process $exe -ArgumentList "-avd stellarwin -port 5554 -no-window -noaudio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -cores 2 -memory 2048 -accel $mode -camera-front emulated" -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err" -PassThru

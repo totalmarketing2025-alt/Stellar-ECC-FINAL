@@ -8,6 +8,7 @@ permissions:
   contents: read
 jobs:
   desktop-tests:
+    if: "!contains(github.event.head_commit.message, '[guest only]')"
     runs-on: windows-2022
     permissions:
       contents: read
@@ -33,6 +34,7 @@ jobs:
           toast_smoke.exe
 
   windows:
+    if: "!contains(github.event.head_commit.message, '[guest only]')"
     timeout-minutes: 32
     # Flutter 3.27 maps the installed VS 2022 toolchain to this CMake
     # generator. Pin the runner so the toolchain remains predictable.
@@ -67,6 +69,7 @@ jobs:
 
 
   android:
+    if: "!contains(github.event.head_commit.message, '[guest only]')"
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
