@@ -1,13 +1,42 @@
-name: Stellar disposable native media clients
+name: Stellar one-to-one calls on Windows and Android
 on:
   push:
     branches: [fix/stellar-windows-60]
-    paths: ['qa/virtual_build.py', '.github/workflows/virtual-clients.yml']
+    paths:
+      - 'qa/RETEST_CALLS'
+      - 'lib/core/calls/**'
+      - 'pubspec.lock'
   workflow_dispatch:
+    inputs:
+      extended:
+        description: Include API 35 and the additional debug-recorder profiles
+        type: boolean
+        default: false
 permissions:
   contents: read
+  actions: read
 jobs:
+  audit:
+    outputs:
+      extended: ${{ steps.mode.outputs.extended }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: mode
+        env:
+          EXTRA: ${{ inputs.extended }}
+        run: |
+          if grep -qx 'extended' qa/RETEST_CALLS || [ "$EXTRA" = "true" ]; then
+            echo 'extended=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'extended=false' >> "$GITHUB_OUTPUT"
+          fi
+      - run: python -m unittest discover -s qa -p test_verify_calls.py
   prepare:
+    if: github.ref == 'refs/heads/fix/stellar-windows-60'
     strategy:
       fail-fast: false
       matrix:
@@ -53,3 +82,14 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           path: ${{ matrix.platform == 'win64' && 'build/windows/x64/runner/Release/' || 'build/app/outputs/flutter-apk/app-debug.apk' }}
+  recorder:
+    if: github.ref == 'refs/heads/fix/stellar-windows-60'
+    uses: ./.github/workflows/virtual-mic.yml
+  native:
+    needs: [audit, prepare, recorder]
+    uses: ./.github/workflows/virtual-native.yml
+  separate-tones:
+    needs: [audit, prepare, recorder]
+    uses: ./.github/workflows/virtual-pair.yml
+    with:
+      extended: ${{ needs.audit.outputs.extended == 'true' }}

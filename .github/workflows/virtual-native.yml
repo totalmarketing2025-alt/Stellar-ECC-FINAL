@@ -1,8 +1,6 @@
 name: Stellar Windows native virtual sound
 on:
-  push:
-    branches: [fix/stellar-windows-60]
-    paths: ['.github/workflows/virtual-native.yml', 'qa/win-audio.ps1', 'qa/win-audio.py', 'qa/verify_calls.py', 'qa/boot-win-avd.ps1', 'qa/media.ps1']
+  workflow_call:
 permissions:
   contents: read
   actions: read
@@ -12,11 +10,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {pair: desktop, host: windows-2022}
           - {pair: mixed, host: windows-2025}
     runs-on: ${{ matrix.host }}
     timeout-minutes: 24
     env:
-      STELLAR_WHPX_CAMERA: '10'
+      STELLAR_WHPX_CAMERA: ${{ matrix.pair == 'mixed' && '10' || '30' }}
       STELLAR_TEST_RECORDER: '1'
       STELLAR_AVD_PCM: ${{ matrix.pair == 'mixed' && '1' || '0' }}
     steps:
@@ -47,40 +46,20 @@ jobs:
           go build -o "$env:RUNNER_TEMP/turn.exe" turn.go
           if ($LASTEXITCODE) { throw 'Could not compile local TURN' }
           Pop-Location
-      - name: Wait for gated native test builds
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const repo = context.repo
-            const windows = await github.rest.actions.getWorkflowRun({...repo,run_id:52834263645})
-            if (windows.data.head_sha !== 'e9a0d5577af5b9162628ba970fa22f82c8145f60' || windows.data.conclusion !== 'success') throw new Error("Unexpected Windows build")
-            for(let i=0;i<65;i++) {
-              const r = await github.rest.actions.getWorkflowRun({...repo,run_id:52837311216})
-              if (r.data.head_sha !== 'b66fd5e0ae72215c076e707ffb13f79a6decacf7' || r.data.head_branch !== 'fix/stellar-windows-60') throw new Error("Unexpected test revision")
-              const items = (await github.rest.actions.listWorkflowRunArtifacts({...repo,run_id:52837311216})).data.artifacts
-              if (items.some(x=>x.name==='qa-only-avd' && !x.expired)) return
-              if(r.data.status==='completed') throw new Error("Build missing or expired. Rebuild both test clients first")
-              await new Promise(resolve=>setTimeout(resolve,12000))
-            }
-            throw new Error("Build timeout")
       - uses: actions/download-artifact@v4
         with:
-          github-token: ${{ github.token }}
-          run-id: 52834263645
           name: qa-only-win64
           path: build/windows/x64/runner/Debug
 
       - uses: actions/download-artifact@v4
         if: matrix.pair == 'mixed'
         with:
-          github-token: ${{ github.token }}
-          run-id: 52837311216
-          name: qa-only-avd
+          name: qa-only-recorder
           path: build/app/outputs/flutter-apk/
       - name: Use the signed Windows driver for both directions of voice and video
         if: matrix.pair == 'desktop'
         run: ./qa/win-audio.ps1 -Media
-      - name: Connect the Android 15 emulator and a native Windows process
+      - name: Check Windows with Android 15 using the test recorder
         if: matrix.pair == 'mixed'
         run: |
           $turn = Start-Process "$env:RUNNER_TEMP/turn.exe" -WorkingDirectory $PWD -PassThru

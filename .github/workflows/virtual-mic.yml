@@ -1,9 +1,6 @@
 name: Stellar Android recorder diagnostic
 on:
-  push:
-    branches: [fix/stellar-windows-60]
-    paths: ['qa/TestMicrophone.java', 'qa/test_mic.gradle', '.github/workflows/virtual-mic.yml']
-  workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -46,15 +43,12 @@ jobs:
       - run: flutter pub get
       - run: flutter gen-l10n
       - run: dart analyze --no-fatal-warnings qa/pair.dart lib/core/calls/qa_source.dart
-      - name: Compile Windows PE with the pinned native dependencies
-        if: matrix.platform == 'win64'
-        run: flutter build windows --release --no-pub -t qa/pair.dart --dart-define=STELLAR_DISPOSABLE_QA=true
       - name: Compile Android x64 guest only
         if: matrix.platform == 'avd'
         run: flutter build apk --debug --target-platform android-x64 --no-pub -t qa/pair.dart --dart-define=STELLAR_DISPOSABLE_QA=true
       - uses: actions/upload-artifact@v4
         with:
-          name: qa-only-${{ matrix.platform }}
+          name: qa-only-recorder
           retention-days: 1
           if-no-files-found: error
-          path: ${{ matrix.platform == 'win64' && 'build/windows/x64/runner/Release/' || 'build/app/outputs/flutter-apk/app-debug.apk' }}
+          path: build/app/outputs/flutter-apk/app-debug.apk
