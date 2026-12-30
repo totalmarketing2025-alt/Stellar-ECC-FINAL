@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:stellar_ecc/app/router.dart';
 import 'package:stellar_ecc/core/calls/call_coordinator.dart';
@@ -12,6 +14,7 @@ import 'package:stellar_ecc/core/crypto/signal_stores.dart';
 import 'package:stellar_ecc/core/network/relay_client.dart';
 import 'package:stellar_ecc/core/security/platform_key_store.dart';
 import 'package:stellar_ecc/domain/models/call_session.dart';
+import 'package:stellar_ecc/l10n/app_localizations.dart';
 import 'package:stellar_ecc/presentation/state/app_lock_controller.dart';
 import 'package:stellar_ecc/presentation/state/app_providers.dart';
 
@@ -98,18 +101,30 @@ class _Reopen {
 
   Future<void> start(WidgetTester tester) async {
     addTearDown(container.dispose);
+    // This provider container owns a fresh router and route list per test.
+    // Substitute only the two terminal pages before mounting the Router.
+    // All redirects, refresh listeners and lock pages remain the real ones.
+    final routes = router.configuration.routes;
+    for (final target in ['/chats', '/onboarding/app-lock']) {
+      final index = routes.indexWhere((r) => r is GoRoute && r.path == target);
+      expect(index, greaterThanOrEqualTo(0), reason: 'Missing destination $target');
+      routes[index] = GoRoute(
+        path: target,
+        builder: (context, state) => Scaffold(body: Text(target)),
+      );
+    }
     await tester.pumpWidget(UncontrolledProviderScope(
       container: container,
       child: MaterialApp.router(
         routerConfig: router,
-        // Keep the actual router and lock screens, but never build the private
-        // chat list or write a real credential after a terminal redirect.
-        builder: (context, child) => ListenableBuilder(
-          listenable: router.routerDelegate,
-          builder: (context, _) => path == '/chats' || path == '/onboarding/app-lock'
-              ? Text(path)
-              : child!,
-        ),
+        locale: const Locale('en'),
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: const [
+          AppLocalizations.delegate,
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
       ),
     ));
     await tester.pumpAndSettle();
