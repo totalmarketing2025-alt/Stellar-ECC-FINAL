@@ -43,7 +43,9 @@ class GroupCallCoordinator {
     required this.onDirectUpgradeComplete,
     required this.onGroupCallHistoryEvent,
     required this.requestCallPermissions,
-  });
+    Future<MediaStream> Function(Map<String, dynamic>)? captureMedia,
+  }) : _captureMedia = captureMedia ??
+            ((constraints) => navigator.mediaDevices.getUserMedia(constraints));
 
   final StellarDatabase db;
   final RelayClient relay;
@@ -57,6 +59,7 @@ class GroupCallCoordinator {
   final Future<bool> Function(String roomId) onDirectUpgradeComplete;
   final Future<void> Function(CallEventPayload event) onGroupCallHistoryEvent;
   final Future<bool> Function({required bool video}) requestCallPermissions;
+  final Future<MediaStream> Function(Map<String, dynamic>) _captureMedia;
 
   final _roomController = StreamController<GroupCallRoom?>.broadcast();
   Stream<GroupCallRoom?> get roomStream => _roomController.stream;
@@ -109,6 +112,13 @@ class GroupCallCoordinator {
   int? _incomingSentAt;
   Timer? _presenceTimer;
   bool _changingVideo = false;
+  bool _mediaReady = false;
+  CallMicrophone _microphone = CallMicrophone();
+  Completer<void>? _cameraSwap;
+
+  bool get muted => _microphone.muted;
+  bool get canSwitchVideo =>
+      isActive && _mediaReady && !isDirectUpgradeInProgress;
   bool _ownsLocalMedia = true;
   bool _ownsCameraMedia = true;
   String? _directUpgradeRoomId;
@@ -423,6 +433,8 @@ class GroupCallCoordinator {
         await _groupForeground('stopGroupForeground', roomId);
         return;
       }
+      _mediaReady = true;
+      _emit();
       _startPresence(roomId);
       _recordHistoryEvent(room, phase: 'started');
       for (final member in members) {
@@ -529,8 +541,11 @@ class GroupCallCoordinator {
     );
     _emit();
     _recordHistoryEvent(room, phase: 'answered', remoteNickname: _local);
+    // The invitation kind describes the room, not consent to transmit video.
+    // Incoming invitations start with localVideo=false, including native Join.
+    final captureVideo = room.localVideo;
     try {
-      if (!await requestCallPermissions(video: room.video)) {
+      if (!await requestCallPermissions(video: captureVideo)) {
         throw StateError('Microphone and camera permission were denied');
       }
       // A block, identity alert or roster edit may arrive during the OS
@@ -540,17 +555,32 @@ class GroupCallCoordinator {
         return;
       }
       if (!_isCurrent(generation, room.roomId)) return;
-      await _prepareMedia(room.video);
+      await _prepareMedia(captureVideo);
       if (!_isCurrent(generation, room.roomId)) return;
       await _groupForeground('startGroupForeground', room.roomId,
-          video: room.video);
+          video: captureVideo);
       if (!_isCurrent(generation, room.roomId)) {
         await _groupForeground('stopGroupForeground', room.roomId);
         return;
       }
+      _mediaReady = true;
+      _emit();
       _startPresence(room.roomId);
       await _announceJoin();
+      if (!_isCurrent(generation, room.roomId)) return;
       await _connectJoinedPeers();
+      // We already knew the inviter, so their join won't trigger the usual
+      // first-contact camera announcement. Correct their video-room default.
+      if (room.video && _isCurrent(generation, room.roomId)) {
+        try {
+          await _send(room.inviter, 'group-media', {
+            'videoEnabled': _room!.localVideo,
+            'mediaRevision': ++_mediaRevision,
+          });
+        } catch (_) {
+          debugEvent('GROUP_MEDIA_ANNOUNCE_FAILED');
+        }
+      }
     } catch (_) {
       if (_isCurrent(generation, room.roomId)) {
         _recordHistoryEvent(
@@ -1108,6 +1138,15 @@ class GroupCallCoordinator {
   Future<_MeshPeer> _createPeer(String nickname) async {
     final room = _room!;
     final generation = _generation;
+    // A peer created during a swap must use the committed camera track.
+    // Peers already being created are included in the swap below.
+    final swap = _cameraSwap;
+    if (swap != null) {
+      await swap.future;
+      if (!_isCurrent(generation, room.roomId)) {
+        throw StateError('Expired group room');
+      }
+    }
     final config = _iceConfiguration;
     final audioStream = _localStream;
     if (config == null || audioStream == null || !isActive) {
@@ -1124,8 +1163,12 @@ class GroupCallCoordinator {
       for (final track in audioStream.getAudioTracks()) {
         await pc.addTrack(track, audioStream);
       }
-      final cameraTrack = (_cameraCaptureStream ?? audioStream)
-          .getVideoTracks().firstOrNull;
+      if (!_isCurrent(generation, room.roomId)) {
+        throw StateError('Expired group room');
+      }
+      final cameraTrack = _room!.localVideo
+          ? (_cameraCaptureStream ?? audioStream).getVideoTracks().firstOrNull
+          : null;
       RTCRtpSender sender;
       if (cameraTrack != null) {
         sender = await pc.addTrack(cameraTrack, _cameraCaptureStream ?? audioStream);
@@ -1303,14 +1346,14 @@ class GroupCallCoordinator {
         throw StateError('Active call media could not be shared');
       }
       _localStream = shared.audioStream;
-      _cameraCaptureStream = shared.videoStream;
+      _cameraCaptureStream = video ? shared.videoStream : null;
       _ownsLocalMedia = false;
       _ownsCameraMedia = false;
       if (video) {
         _localRenderer?.srcObject = shared.videoStream ?? shared.audioStream;
       }
     } else {
-      final stream = await navigator.mediaDevices.getUserMedia({
+      final stream = await _captureMedia({
         'audio': true,
         'video': video
             ? _groupVideoConstraints(room.members.length)
@@ -1326,6 +1369,11 @@ class GroupCallCoordinator {
       _ownsCameraMedia = true;
       if (video) _localRenderer?.srcObject = stream;
     }
+    // An early tap can precede permission approval or capture. A borrowed
+    // 1:1 stream also carries the previous mute state. Never unmute it by
+    // default when the group takes over.
+    _microphone.attach(_localStream!);
+    _emit();
     final identity = await sessionManager.identityStore.getIdentityKeyPair();
     final registrationId =
         await sessionManager.identityStore.getLocalRegistrationId();
@@ -1425,9 +1473,9 @@ class GroupCallCoordinator {
   }
 
   Future<void> toggleMute(bool muted) async {
-    for (final track in _localStream?.getAudioTracks() ?? <MediaStreamTrack>[]) {
-      track.enabled = !muted;
-    }
+    if (!isActive) return;
+    _microphone.setMuted(muted);
+    _emit();
   }
 
   Future<void> setSpeakerphone(bool enabled) => Helper.setSpeakerphoneOn(enabled);
@@ -1440,23 +1488,41 @@ class GroupCallCoordinator {
 
   Future<void> setVideoEnabled(bool enabled) async {
     final room = _room;
-    if (room == null || !isActive || _changingVideo) return;
+    if (room == null || !canSwitchVideo || _changingVideo) return;
     if (room.localVideo == enabled) return;
-    if (enabled && !await requestCallPermissions(video: true)) {
-      throw StateError('Camera permission was denied');
-    }
     _changingVideo = true;
     final generation = _generation;
     MediaStream? newCapture;
+    Completer<void>? swap;
+    void finishSwap() {
+      if (identical(_cameraSwap, swap)) _cameraSwap = null;
+      swap?.complete();
+      swap = null;
+    }
+
     try {
       if (enabled) {
-        newCapture = await navigator.mediaDevices.getUserMedia({
+        final granted = await requestCallPermissions(video: true);
+        if (!_isCurrent(generation, room.roomId)) return;
+        if (!granted) throw StateError('Camera permission was denied');
+        newCapture = await _captureMedia({
           'audio': false,
           'video': _groupVideoConstraints(room.members.length),
         });
         if (!_isCurrent(generation, room.roomId)) {
           return;
         }
+      }
+      // Snapshot before installing the gate: only later peers wait for us.
+      final pending = _creatingPeers.values.toList();
+      _cameraSwap = swap = Completer<void>();
+      for (final creating in pending) {
+        try {
+          await creating;
+        } catch (_) {
+          // The failed peer is not in the mesh. Presence will retry it.
+        }
+        if (!_isCurrent(generation, room.roomId)) return;
       }
       final newTrack = enabled ? newCapture!.getVideoTracks().first : null;
       final previousTrack = (_cameraCaptureStream ?? _localStream)
@@ -1481,6 +1547,7 @@ class GroupCallCoordinator {
       final oldCapture = _cameraCaptureStream;
       _cameraCaptureStream = newCapture;
       _room = _room!.copyWith(localVideo: enabled);
+      finishSwap();
       unawaited(_groupForeground('startGroupForeground', room.roomId,
           video: enabled));
       _localRenderer?.srcObject = enabled ? (newCapture ?? _localStream) : null;
@@ -1507,10 +1574,11 @@ class GroupCallCoordinator {
         }
       }
     } finally {
+      finishSwap();
       if (newCapture != null && !identical(_cameraCaptureStream, newCapture)) {
         try { await newCapture.dispose(); } catch (_) { /* Best effort. */ }
       }
-      _changingVideo = false;
+      if (_isCurrent(generation, room.roomId)) _changingVideo = false;
     }
   }
 
@@ -1555,6 +1623,11 @@ class GroupCallCoordinator {
     _presenceTimer?.cancel();
     _presenceTimer = null;
     _incomingSentAt = null;
+    _microphone.detach();
+    _microphone = CallMicrophone();
+    _cameraSwap = null;
+    _mediaReady = false;
+    _changingVideo = false;
     _room = null;
     if (_directUpgradeRoomId == roomId) _directUpgradeRoomId = null;
     _finishingDirectUpgrade = false;

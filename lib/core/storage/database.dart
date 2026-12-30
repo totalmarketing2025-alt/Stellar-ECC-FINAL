@@ -215,6 +215,10 @@ class StellarDatabase {
       );
     ''');
     db.execute('CREATE INDEX IF NOT EXISTS idx_message_expiry ON message(expires_at);');
+    db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_message_reply ON message(reply_to_id) '
+      'WHERE reply_to_id IS NOT NULL;',
+    );
     db.execute('CREATE INDEX IF NOT EXISTS idx_message_chat ON message(chat_id);');
     db.execute(
       'CREATE INDEX IF NOT EXISTS idx_message_chat_history '
@@ -1390,8 +1394,24 @@ class MessageDao {
   /// (belt-and-suspenders alongside PRAGMA secure_delete).
   Future<void> secureDelete(String messageId) async {
     final garbage = _randomGarbage(128);
-    _db.execute('UPDATE message SET body_plaintext = ? WHERE message_id = ?', [garbage, messageId]);
-    _db.execute('DELETE FROM message WHERE message_id = ?', [messageId]);
+    _db.execute('BEGIN IMMEDIATE');
+    try {
+      // Existing databases have a self-reference without ON DELETE SET NULL.
+      // Keep each reply and its own expiry, even if its parent expires first.
+      _db.execute(
+        'UPDATE message SET reply_to_id = NULL WHERE reply_to_id = ?',
+        [messageId],
+      );
+      _db.execute(
+        'UPDATE message SET body_plaintext = ? WHERE message_id = ?',
+        [garbage, messageId],
+      );
+      _db.execute('DELETE FROM message WHERE message_id = ?', [messageId]);
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
   }
 
   Future<void> updateEditedMessage({

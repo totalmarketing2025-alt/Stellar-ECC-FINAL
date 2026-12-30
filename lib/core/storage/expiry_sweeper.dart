@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:sqlite3/sqlite3.dart' show SqliteException;
+
 import 'database.dart';
 import '../media/media_attachment_service.dart';
 import '../security/debug_event.dart';
@@ -56,7 +58,12 @@ class ExpirySweeper {
     final expiredMessages = await _db.messageDao.expired();
     for (final row in expiredMessages) {
       final messageId = row['message_id'] as String;
-      await _db.messageDao.secureDelete(messageId);
+      try {
+        await _db.messageDao.secureDelete(messageId);
+      } on SqliteException {
+        // Retry this row on the next sweep without blocking other expirations.
+        debugEvent('EXPIRY_MESSAGE_DELETE_RETRY');
+      }
     }
   }
 

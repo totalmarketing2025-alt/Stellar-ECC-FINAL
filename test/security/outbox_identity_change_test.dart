@@ -8,6 +8,7 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:stellar_ecc/core/crypto/group_crypto.dart';
 import 'package:stellar_ecc/core/crypto/session_manager.dart';
 import 'package:stellar_ecc/core/crypto/signal_stores.dart';
+import 'package:stellar_ecc/core/media/media_attachment_service.dart';
 import 'package:stellar_ecc/core/moderation/moderation_client.dart';
 import 'package:stellar_ecc/core/network/directory_client.dart';
 import 'package:stellar_ecc/core/network/directory_user_bundle.dart';
@@ -96,6 +97,21 @@ class _Groups extends Fake implements GroupCrypto {}
 
 class _Moderation extends Fake implements ModerationClient {}
 
+class _Media extends Fake implements MediaAttachmentService {
+  final storedTtls = <String, int>{};
+
+  @override
+  Future<String> storeAttachment({
+    required Uint8List rawBytes,
+    required String messageId,
+    required String mimeType,
+    required int ttlSeconds,
+  }) async {
+    storedTtls[messageId] = ttlSeconds;
+    return 'blob-$messageId';
+  }
+}
+
 class _Relay extends RelayClient {
   _Relay(_User sender)
       : super(relayUrl: 'wss://test.invalid', identityStore: sender.identity);
@@ -150,6 +166,7 @@ void main() {
       relayClient: relay,
       directoryClient: directory,
       localNickname: 'alice',
+      mediaService: _Media(),
       isBlocked: (peer) async {
         if (blockReadError) throw StateError('Store unavailable');
         return peer == 'bob' && blocked;
@@ -177,6 +194,59 @@ void main() {
   }
 
   Future<void> retry() => repo.retryAfterKeyChange('chat', queued.messageId);
+
+  test('direct text and attachments keep the shorter active timer', () async {
+    b.storage.db.execute("UPDATE chat SET peer_name='alice'");
+    final media = _Media();
+    final receiver = ChatRepository(
+      db: b.storage,
+      sessionManager: b.manager,
+      groupCrypto: _Groups(),
+      relayClient: _Relay(b),
+      directoryClient: _Directory(a),
+      localNickname: 'bob',
+      mediaService: media,
+      moderationClient: _Moderation(),
+    );
+    addTearDown(receiver.dispose);
+
+    Future<void> receive(Message sent, int local, int expected) async {
+      await b.storage.chatDao.updateDefaultTtl('chat', local);
+      await drain();
+      final decoded = await receiver.decryptEnvelope(
+          rawEnvelope: relay.sent.last, senderNickname: 'alice');
+      final message = (await receiver.receiveDecryptedEnvelope(
+          decrypted: decoded))!;
+      expect(message.messageId, sent.messageId);
+      if (expected == 0) {
+        expect(message.expiresAt.millisecondsSinceEpoch ~/ 1000,
+            MessageDao.neverExpiresAt);
+      } else {
+        expect(message.expiresAt.difference(message.sentAt).inSeconds, expected);
+      }
+      expect((await b.storage.chatDao.byId('chat'))!['default_ttl_sec'], local);
+      await receiver.transportOutbox.flush();
+    }
+
+    // The fixture's first outgoing message has a one-hour lifetime.
+    await receive(queued, 30, 30);
+    final text = await repo.sendDirectMessage(
+        chatId: 'chat', plaintext: body, ttlSeconds: 30);
+    await receive(text, 3600, 30);
+    final attachment = await repo.sendDirectMessage(
+        chatId: 'chat',
+        plaintext: 'Attachment',
+        ttlSeconds: 30,
+        attachmentBytes: Uint8List.fromList([1, 2, 3]),
+        attachmentMimeType: 'application/octet-stream');
+    await receive(attachment, 0, 30);
+    expect(media.storedTtls[attachment.messageId], 30);
+    for (final local in [30, 0]) {
+      final untimed = await repo.sendDirectMessage(
+          chatId: 'chat', plaintext: body, ttlSeconds: 0);
+      await receive(untimed, local, local);
+    }
+  });
 
   test(
       'confirmed replacement retires queued bytes, explicit retry reaches only new session once',

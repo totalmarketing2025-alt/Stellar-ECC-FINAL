@@ -42,7 +42,6 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
   bool _startedCall = false;
   bool _ending = false;
   bool _busyCamera = false;
-  bool _muted = false;
   bool _speakerOn = true;
   bool _frontCamera = true;
   String? _error;
@@ -178,7 +177,9 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
 
   Future<void> _toggleVideo() async {
     final room = _room;
-    if (room == null || _busyCamera || room.isIncoming) return;
+    if (room == null || _busyCamera || _coordinator?.canSwitchVideo != true) {
+      return;
+    }
     setState(() => _busyCamera = true);
     try {
       await _coordinator?.setVideoEnabled(!room.localVideo);
@@ -226,9 +227,8 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
         .toList() ?? <String>[];
     final showingVideo = room == null
         ? widget.video
-        : room.isIncoming
-            ? room.video
-            : room.localVideo || room.remoteVideo.values.any((enabled) => enabled);
+        : room.video || room.localVideo ||
+            room.remoteVideo.values.any((enabled) => enabled);
     return PopScope(
       canPop: !_canMinimize,
       onPopInvokedWithResult: (didPop, _) {
@@ -335,16 +335,17 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
                 ),
               ] else if (room != null) ...[
                 CallControlDock(
-                  muted: _muted,
+                  muted: _coordinator?.muted ?? false,
                   speakerOn: _speakerOn,
                   cameraOff: !room.localVideo,
-                  cameraBusy: _busyCamera,
+                  cameraBusy: _busyCamera || _coordinator?.canSwitchVideo != true,
                   showCameraControls:
                        _coordinator?.isDirectUpgradeInProgress != true,
-                  onToggleMute: () async {
-                    final next = !_muted;
-                    await _coordinator?.toggleMute(next);
-                    if (mounted) setState(() => _muted = next);
+                  onToggleMute: () {
+                    final coordinator = _coordinator;
+                    if (coordinator == null ||
+                        coordinator.activeRoom?.roomId != room.roomId) return;
+                    unawaited(coordinator.toggleMute(!coordinator.muted));
                   },
                   onToggleSpeaker: () async {
                     final next = !_speakerOn;
