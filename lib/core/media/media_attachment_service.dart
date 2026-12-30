@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../storage/database.dart';
+import '../security/debug_event.dart';
 import '../security/platform_key_store.dart';
 import 'package:cryptography/cryptography.dart' as crypto;
 
@@ -149,6 +150,56 @@ class MediaAttachmentService {
 
       // Normalize file and AES-GCM failures to a safe UI-facing error.
       throw StateError('Attachment unavailable');
+    }
+  }
+
+  /// Reconcile files left by versions that dropped their metadata on a
+  /// cascade. Only consider our private v4 UUID filenames. Leave a grace
+  /// period for uploads being written by the app or a background isolate.
+  Future<void> recoverUnlinkedFiles() async {
+    final dir = await getApplicationSupportDirectory();
+    await queueOldMedia(db, Directory(p.join(dir.path, 'media')));
+  }
+
+  static Future<void> queueOldMedia(StellarDatabase db, Directory folder) async {
+    if (await FileSystemEntity.type(folder.path, followLinks: false)
+        != FileSystemEntityType.directory) return;
+    final before = DateTime.now().subtract(const Duration(hours: 1));
+    final ownFile = RegExp(
+      r'^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.enc$',
+    );
+    await for (final entry in folder.list(followLinks: false)) {
+      if (entry is! File) continue;
+      final match = ownFile.firstMatch(p.basename(entry.path));
+      if (match == null) continue;
+      final id = match.group(1)!;
+      if (await db.mediaBlobDao.byId(id) != null) continue;
+      final stat = await entry.stat();
+      if (stat.type == FileSystemEntityType.file && stat.modified.isBefore(before)) {
+        db.mediaBlobDao.enqueueIfUnreferenced(id, entry.path);
+      }
+    }
+  }
+
+  /// A deleted message has already committed its cleanup row. File and
+  /// key deletion are idempotent, so a process stop between them is safe.
+  static Future<void> drainCleanup(
+    StellarDatabase db,
+    MediaAttachmentService? service, {
+    String? messageId,
+  }) async {
+    for (final row in db.mediaBlobDao.pendingCleanup(messageId: messageId)) {
+      try {
+        final blobId = row['blob_id'] as String;
+        final file = File(row['file_path'] as String);
+        if (service != null) await service.wipeAttachmentKey(blobId);
+        if (await file.exists()) await file.delete();
+        // Production always has a service. Never forget a pending key wipe
+        // if a caller without access to secure storage removed just the file.
+        if (service != null) db.mediaBlobDao.finishCleanup(blobId);
+      } catch (_) {
+        debugEvent('MEDIA_CLEANUP_RETRY');
+      }
     }
   }
 

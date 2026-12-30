@@ -30,6 +30,7 @@ class _StoriesBarState extends ConsumerState<StoriesBar> {
   bool _loading = true;
   bool _working = false;
   Timer? _refreshTimer;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -45,18 +46,22 @@ class _StoriesBarState extends ConsumerState<StoriesBar> {
   }
 
   Future<void> _loadStories() async {
+    if (!mounted) return;
+    final generation = ++_loadGeneration;
     final nickname = ref.read(localNicknameProvider)?.trim();
     if (nickname == null || nickname.isEmpty) return;
+    bool isCurrent() => mounted && generation == _loadGeneration &&
+        nickname == ref.read(localNicknameProvider)?.trim();
     try {
       final stories = await ref.read(storiesServiceProvider).load(nickname: nickname);
-      if (mounted) {
+      if (isCurrent()) {
         setState(() {
           _stories = stories;
           _loading = false;
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (isCurrent()) {
         setState(() => _loading = false);
       }
     }
@@ -72,9 +77,8 @@ class _StoriesBarState extends ConsumerState<StoriesBar> {
         blocked != null && !blocked.contains(story.owner.trim().toLowerCase())).toList();
     final storiesByOwner = groupStoriesByOwner(activeStories);
     final own = storiesByOwner.remove(nickname.toLowerCase()) ?? <StellarStory>[];
-    return SizedBox(
-      height: 112,
-      child: Column(
+    return Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
@@ -82,7 +86,9 @@ class _StoriesBarState extends ConsumerState<StoriesBar> {
             child: Text(stellarText(context, 'Stories'),
                 style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
           ),
-          Expanded(
+          SizedBox(
+            // Avatar, border, label gap and the actual scaled label height.
+            height: 64 + _StoryCircle.labelHeight(context),
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -113,7 +119,6 @@ class _StoriesBarState extends ConsumerState<StoriesBar> {
             ),
           ),
         ],
-      ),
     );
   }
 
@@ -242,9 +247,16 @@ class _StoriesBarState extends ConsumerState<StoriesBar> {
 
   void _openStories(List<StellarStory> stories) {
     Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => StoryViewerScreen(stories: stories),
+      builder: (_) => StoryViewerScreen(stories: stories, onDeleted: _forgetStory),
       fullscreenDialog: true,
     )).then((_) => _loadStories());
+  }
+
+  void _forgetStory(String id) {
+    if (!mounted) return;
+    // A refresh started before deletion may still contain this item.
+    _loadGeneration++;
+    setState(() => _stories = _stories.where((s) => s.id != id).toList());
   }
 
   void _message(String text) {
@@ -254,6 +266,11 @@ class _StoriesBarState extends ConsumerState<StoriesBar> {
 }
 
 class _StoryCircle extends StatelessWidget {
+  static const _fontSize = 11.0;
+  static const _lineHeight = 1.4;
+  static double labelHeight(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(_fontSize) * _lineHeight;
+
   const _StoryCircle({
     required this.label,
     required this.icon,
@@ -269,7 +286,8 @@ class _StoryCircle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-    width: 76,
+    width: (MediaQuery.textScalerOf(context).scale(_fontSize) * 7)
+        .clamp(76.0, 180.0).toDouble(),
     child: InkWell(
       onTap: onTap,
       child: Column(children: [
@@ -299,21 +317,25 @@ class _StoryCircle extends StatelessWidget {
         ]),
         const SizedBox(height: 4),
         Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Colors.white70, fontSize: 11)),
+            style: const TextStyle(color: Colors.white70,
+                fontSize: _fontSize, height: _lineHeight)),
       ]),
     ),
   );
 }
 
 class StoryViewerScreen extends ConsumerStatefulWidget {
-  const StoryViewerScreen({super.key, required this.stories});
+  const StoryViewerScreen({super.key, required this.stories, this.onDeleted});
   final List<StellarStory> stories;
+  final ValueChanged<String>? onDeleted;
 
   @override
   ConsumerState<StoryViewerScreen> createState() => _StoryViewerScreenState();
 }
 
 class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
+  late final List<StellarStory> _stories = List.of(widget.stories);
+  final _deleting = <String>{};
   int _storyIndex = 0;
   Uint8List? _bytes;
   VideoPlayerController? _video;
@@ -324,7 +346,7 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
   int _openGeneration = 0;
   Timer? _expiryTimer;
 
-  StellarStory get _story => widget.stories[_storyIndex];
+  StellarStory get _story => _stories[_storyIndex];
 
   @override
   void initState() {
@@ -338,7 +360,7 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
     final remaining = _story.expiresAt - DateTime.now().millisecondsSinceEpoch;
     _expiryTimer = Timer(Duration(milliseconds: remaining < 0 ? 0 : remaining), () {
       if (!mounted) return;
-      if (_storyIndex < widget.stories.length - 1) {
+      if (_storyIndex < _stories.length - 1) {
         _showStory(_storyIndex + 1);
       } else {
         Navigator.of(context).pop();
@@ -347,10 +369,10 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
   }
 
   Future<void> _showStory(int index) async {
-    if (index < 0 || index >= widget.stories.length || index == _storyIndex) return;
+    if (index < 0 || index >= _stories.length || index == _storyIndex) return;
     final direction = index > _storyIndex ? 1 : -1;
     final nextIndex = findUnexpiredStoryIndex(
-      stories: widget.stories,
+      stories: _stories,
       startIndex: index,
       direction: direction,
       nowMs: DateTime.now().millisecondsSinceEpoch,
@@ -359,24 +381,26 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
       if (direction > 0 && mounted) Navigator.of(context).pop();
       return;
     }
-    index = nextIndex;
+    // Commit navigation before yielding to video cleanup. A late delete
+    // must see the new selection even if disposing the old video is slow.
+    final generation = ++_openGeneration;
     _expiryTimer?.cancel();
-    await _video?.dispose();
-    _video = null;
+    final oldVideo = _video;
     final oldFile = _temporaryVideo;
-    _temporaryVideo = null;
-    if (oldFile != null) {
-      try { await oldFile.delete(); } catch (_) {}
-    }
-    if (!mounted) return;
     setState(() {
-      _storyIndex = index;
+      _storyIndex = nextIndex;
+      _video = null;
+      _temporaryVideo = null;
       _bytes = null;
       _error = null;
       _loading = true;
     });
     _startExpiryTimer();
-    await _open();
+    await oldVideo?.dispose();
+    if (oldFile != null) {
+      try { await oldFile.delete(); } catch (_) {}
+    }
+    if (mounted && generation == _openGeneration) await _open();
   }
 
   Future<void> _open() async {
@@ -449,7 +473,9 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
               }, icon: const Icon(Icons.flag_outlined, color: Colors.white)),
           if (isOwn) ...[
             IconButton(tooltip: stellarText(context, 'Delete Story'),
-              onPressed: _delete, icon: const Icon(Icons.delete_outline, color: Colors.white)),
+              color: Colors.white, disabledColor: Colors.white38,
+              onPressed: _deleting.contains(story.id) ? null : () => _delete(story.id),
+              icon: const Icon(Icons.delete_outline)),
           ],
           IconButton(onPressed: () => Navigator.pop(context),
               icon: const Icon(Icons.close, color: Colors.white)),
@@ -471,7 +497,7 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
             ),
           ),
         if (_reacting) const Positioned.fill(child: Center(child: CircularProgressIndicator())),
-        if (widget.stories.length > 1) ...[
+        if (_stories.length > 1) ...[
           Positioned(left: 4, top: 0, bottom: 0, child: Center(
             child: IconButton(
               tooltip: stellarText(context, 'Previous Story'),
@@ -483,7 +509,7 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
           Positioned(right: 4, top: 0, bottom: 0, child: Center(
             child: IconButton(
               tooltip: stellarText(context, 'Next Story'),
-              onPressed: _storyIndex < widget.stories.length - 1
+              onPressed: _storyIndex < _stories.length - 1
                   ? () => _showStory(_storyIndex + 1) : null,
               icon: const Icon(Icons.chevron_right, color: Colors.white, size: 34),
               style: IconButton.styleFrom(backgroundColor: Colors.black38),
@@ -554,19 +580,36 @@ class _StoryViewerScreenState extends ConsumerState<StoryViewerScreen> {
     }
   }
 
-  Future<void> _delete() async {
+  Future<void> _delete(String id) async {
     final nickname = ref.read(localNicknameProvider)?.trim();
-    if (nickname == null) return;
+    if (nickname == null || nickname.isEmpty || _story.id != id || _deleting.contains(id)) return;
+    final onDeleted = widget.onDeleted;
+    setState(() => _deleting.add(id));
     try {
-      await ref.read(storiesServiceProvider).delete(nickname: nickname, storyId: _story.id);
-      if (mounted) Navigator.pop(context);
+      await ref.read(storiesServiceProvider).delete(nickname: nickname, storyId: id);
     } catch (_) {
-      if (mounted) {
+      if (!mounted) return;
+      setState(() => _deleting.remove(id));
+      if (_story.id == id && ModalRoute.of(context)?.isCurrent == true) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(stellarFriendlyError(context))),
         );
       }
+      return;
     }
+    onDeleted?.call(id);
+    if (!mounted) return;
+    if (_story.id == id) {
+      if (ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context);
+      return;
+    }
+    final removed = _stories.indexWhere((s) => s.id == id);
+    if (removed < 0) return;
+    setState(() {
+      _deleting.remove(id);
+      _stories.removeAt(removed);
+      if (removed < _storyIndex) _storyIndex--;
+    });
   }
 
   @override

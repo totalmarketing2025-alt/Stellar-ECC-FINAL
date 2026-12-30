@@ -104,7 +104,7 @@ class _ChooseNicknameScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Directory error (${e.statusCode}): ${e.message}',
+            '${stellarText(context, 'Directory error')} (${e.statusCode}): ${e.message}',
           ),
         ),
       );
@@ -142,17 +142,18 @@ class _ChooseNicknameScreenState
                 size: 40,
               ),
               const SizedBox(height: 16),
-              const Text(
-                'Choose your @nickname',
-                style: TextStyle(
+              Text(
+                stellarText(context, 'Choose your @nickname'),
+                style: const TextStyle(
                   fontSize: 24,
                   fontWeight: FontWeight.w700,
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'This is the only handle contacts use to find you — no phone number or email needed.',
-                style: TextStyle(
+              Text(
+                stellarText(context,
+                    'This is the only handle contacts use to find you — no phone number or email needed.'),
+                style: const TextStyle(
                   color: StellarColors.textSecondary,
                   height: 1.4,
                 ),
@@ -168,7 +169,8 @@ class _ChooseNicknameScreenState
                 decoration: InputDecoration(
                   prefixText: '@',
                   hintText: stellarText(context, "nickname"),
-                  errorText: _error,
+                  errorText: _error == null ? null : stellarText(context, _error!),
+                  errorMaxLines: 8,
                   border: const OutlineInputBorder(),
                 ),
                 onChanged: (_) {

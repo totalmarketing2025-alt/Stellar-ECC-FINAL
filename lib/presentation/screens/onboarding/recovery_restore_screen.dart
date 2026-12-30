@@ -112,7 +112,7 @@ class _RecoveryRestoreScreenState extends ConsumerState<RecoveryRestoreScreen> {
                   style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
               Text(stellarText(context,
-                'This restores your account identity and Story keys. Chat history is not included.'),
+                'This encrypted file restores your account identity and Story keys. Chat history is not included.'),
                 style: const TextStyle(color: StellarColors.textSecondary, height: 1.5)),
               const SizedBox(height: 20),
               OutlinedButton.icon(
