@@ -7,6 +7,7 @@ def instrument(original: str) -> str:
     if original.count(anchor) != 1 or "qaPc(" in original:
         raise ValueError("Check the group coordinator's telemetry hooks")
     observations = """
+  RTCRtpSender? qaSender(String name) => _peers[name]?.videoSender;
   RTCPeerConnection? qaPc(String name) => _peers[name]?.pc;
   int get qaCameraTracks =>
       (_cameraCaptureStream ?? _localStream)?.getVideoTracks().length ?? 0;

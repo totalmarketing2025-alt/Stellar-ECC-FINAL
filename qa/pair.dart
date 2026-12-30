@@ -113,6 +113,28 @@ class Lab {
     return {'audioPackets':audio,'videoPackets':video,'videoFrames':decoded,'videoSent':sent,'source':source,'tx':tx};
   }
 
+  // Query fresh native transceivers after negotiation, not the original
+  // Dart snapshot. Never print the sender ID, session data or SDP.
+  Future<Map<String, num>> binding(RTCPeerConnection pc, RTCRtpSender? selected) async {
+    try {
+      final list = await pc.getTransceivers();
+      final video = list.where((t) => t.receiver.track?.kind == 'video' ||
+          t.sender.track?.kind == 'video' || t.sender.senderId == selected?.senderId).toList();
+      final using = video.where((t)=>t.sender.senderId == selected?.senderId).toList();
+      return {
+        'videoSections':video.length,
+        'boundVideo':video.where((t)=>(t.mid ?? "").isNotEmpty).length,
+        'selectedFound':using.length,
+        'selectedBound':using.where((t)=>(t.mid ?? "").isNotEmpty).length,
+        'selectedWithTrack':using.where((t)=>t.sender.track?.kind == 'video').length,
+        'boundWithTrack':video.where((t)=>(t.mid ?? "").isNotEmpty && t.sender.track?.kind == 'video').length,
+      };
+    } catch (e,trace) {
+      recordError('binding',e,trace);
+      return {'bindingError':1};
+    }
+  }
+
   void recordError(String label, Object error, StackTrace trace) {
     final code = error is PlatformException &&
       RegExp(r'^[a-zA-Z_]{1,44}$').hasMatch(error.code) ? error.code : 'unclassified';
@@ -177,7 +199,13 @@ Future<void> direct(Lab lab) async {
 
   Future<void> idle(String id) async {
     await lab.waitFor('${id}_idle', () => calls.activeSession == null && service.qaPc == null);
-    lab.metric('${id}_cleanup', service.qaMic == null && !service.qaCamera && service.callId == null);
+    final releasedOnUiClose = service.callId == null;
+    final took = Stopwatch()..start();
+    while (service.callId != null && took.elapsedMilliseconds < 3500) {
+      await Future<void>.delayed(const Duration(milliseconds:20));
+    }
+    lab.metric('${id}_cleanup', service.qaMic == null && !service.qaCamera && service.callId == null,
+      {'releasedOnUiClose':releasedOnUiClose?1:0,'waitMs':took.elapsedMilliseconds});
     await lab.sync('${id}_ended');
     await Future<void>.delayed(const Duration(milliseconds: 650));
   }
@@ -223,7 +251,7 @@ Future<void> direct(Lab lab) async {
         service.qaCamera == localVideo && service.qaMic == true;
       lab.metric('${id}_${suffix}', correct && audio > 0 &&
         (incomingVideo ? frames > 0 : frames == 0) && (localVideo ? sent > 0 : sent == 0),
-        {'rxAudio':audio,'rxFrames':frames,
+        {...await lab.binding(pc,service.qaSender),'rxAudio':audio,'rxFrames':frames,
           'rxTotal':b['videoFrames']!,'txTotal':b['videoSent']!,
           'source':b['source']!,'txPackets':b['tx']! - a['tx']!,'txFrames':sent,
           'rxVideo':b['videoPackets']! - a['videoPackets']!,

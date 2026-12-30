@@ -8,6 +8,7 @@ src=p.read_text()
 marker='  RTCPeerConnection? _peerConnection;'
 assert src.count(marker)==1 and 'get qaPc' not in src
 p.write_text(src.replace(marker,marker+"""
+  RTCRtpSender? get qaSender => _videoSender;
   RTCPeerConnection? get qaPc => _peerConnection;
   bool? get qaMic {
     final tracks = _localStream?.getAudioTracks();

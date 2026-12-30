@@ -264,6 +264,7 @@ Future<void> runGroup(Lab lab) async {
         active?.localVideo == localVideo && advertised == remoteVideo &&
         captureMatches && room.qaAudioEnabled && audio > 0 && mediaMatches &&
         (localVideo ? sent > 0 : sent == 0), {
+      ...await lab.binding(pc,room.qaSender(lab.peer)),
       'rxAudio': audio,
       'rxVideo': video,
       'rxFrames': frames,
