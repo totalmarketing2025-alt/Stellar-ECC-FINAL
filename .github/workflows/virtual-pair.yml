@@ -2,7 +2,7 @@ name: Stellar virtual microphones and speakers
 on:
   push:
     branches: [fix/stellar-windows-60]
-    paths: ['qa/virtual-pair.sh', '.github/workflows/virtual-pair.yml', 'qa/virtual_server.py', 'qa/virtual_tone.py', 'qa/avd-media.sh', 'qa/wine-media.sh', 'qa/turn.go']
+    paths: ['qa/virtual-pair.sh', '.github/workflows/virtual-pair.yml', 'qa/verify_calls.py', 'qa/virtual_server.py', 'qa/virtual_tone.py', 'qa/avd-media.sh', 'qa/wine-media.sh', 'qa/turn.go']
   workflow_dispatch:
 permissions:
   contents: read

@@ -62,6 +62,21 @@ class CallAuditTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(fixture(True), False)
 
+    def test_muted_receiver_may_advance_in_silence_only(self):
+        data = fixture()
+        muted = row(data, "bob", "voice_muted")["values"]
+        muted.update(rxAudio=0, energyMicro=0, concealed=muted["rxSamples"])
+        verify(data, False)
+        muted["concealed"] += 1
+        with self.assertRaises(ValueError):
+            verify(data, False)
+        for peer, phase in (("alice","voice_muted"), ("bob","voice_restored")):
+            data = fixture()
+            live = row(data, peer, phase)["values"]
+            live["concealed"] = live["rxSamples"]
+            with self.assertRaises(ValueError):
+                verify(data, False)
+
     def test_ui_and_counters_cannot_agree_on_the_wrong_video_direction(self):
         for stage in ("voice_upgrade", "voice_caller_upgrade_late", "video_off", "reverse_video_off"):
             with self.subTest(stage=stage), self.assertRaises(ValueError):

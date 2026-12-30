@@ -40,13 +40,16 @@ def counter(values, key, stage):
 def check_audio(values, stage, silent):
     audio = {k: counter(values, k, stage) for k in
              ("rxAudio", "rxSamples", "concealed", "durationMs", "energyMicro")}
-    require(audio["durationMs"] > 0 and audio["rxSamples"] > audio["concealed"],
-            f"{stage} missing decoded audio")
-    # Muted Opus may suppress packets. Require a running decoder even then.
+    require(audio["durationMs"] > 0 and 0 < audio["rxSamples"] >= audio["concealed"],
+            f"{stage} missing decoder time")
+    # Disabling the sender can stop RTP entirely. The WebRTC receiver
+    # advances its clock with silence, reporting all samples as concealed.
+    # Never count those as recovered speech or accept this for an active peer.
     if silent:
         require(audio["energyMicro"] <= 1, f"{stage} audible during mute")
     else:
-        require(audio["rxAudio"] > 0 and audio["energyMicro"] > 1,
+        require(audio["rxSamples"] > audio["concealed"] and
+                audio["rxAudio"] > 0 and audio["energyMicro"] > 1,
                 f"{stage} missing remote audio")
     return audio
 
