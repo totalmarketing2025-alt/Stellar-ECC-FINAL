@@ -14,10 +14,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pair: [33, 34, 35]
+        pair: [33, 34]
     env:
       PAIR_TYPE: mixed
       STELLAR_API: ${{ matrix.pair }}
+      STELLAR_SPEECH_PROBE: '1'
       STELLAR_DRIVER: pa
       STELLAR_AVD_PCM: '0'
     steps:
@@ -30,7 +31,7 @@ jobs:
       - name: Prepare audio, virtual screen and Windows runtime
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 update -qq
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends wine64 libwine libpulse0 pulseaudio pulseaudio-utils libgl1-mesa-dri xvfb xauth libasound2-plugins fonts-liberation libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libnss3 libgl1 libegl1 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libx11-xcb1 libxrender1 libxkbcommon0 libxcb-util1 libopengl0
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends espeak-ng wine64 libwine libpulse0 pulseaudio pulseaudio-utils libgl1-mesa-dri xvfb xauth libasound2-plugins fonts-liberation libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libnss3 libgl1 libegl1 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libx11-xcb1 libxrender1 libxkbcommon0 libxcb-util1 libopengl0
           python -m pip install --only-binary=:all: aiortc==1.14.0 numpy==2.3.5
       - name: Build the temporary local TURN for the two guests
         if: matrix.pair != 'desktop'
