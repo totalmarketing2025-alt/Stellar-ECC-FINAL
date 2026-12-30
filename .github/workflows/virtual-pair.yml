@@ -14,9 +14,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pair: [desktop, mixed]
+        pair: [desktop, mixed, pcm]
     env:
-      PAIR_TYPE: ${{ matrix.pair }}
+      PAIR_TYPE: ${{ matrix.pair == 'desktop' && 'desktop' || 'mixed' }}
+      STELLAR_AVD_PCM: ${{ matrix.pair == 'pcm' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,10 +28,15 @@ jobs:
       - name: Prepare audio, virtual screen and Windows runtime
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wine64 libwine libpulse0 pulseaudio pulseaudio-utils libgl1-mesa-dri xvfb xauth libasound2-plugins fonts-liberation
+          sudo apt-get install -y --no-install-recommends wine64 libwine libpulse0 pulseaudio pulseaudio-utils libgl1-mesa-dri xvfb xauth libasound2-plugins fonts-liberation libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libnss3 libgl1 libegl1
           python -m pip install --only-binary=:all: aiortc==1.14.0 numpy==2.3.5
+      - name: Create Android virtual sound interface
+        if: matrix.pair == 'pcm'
+        run: |
+          python -m pip install --only-binary=:all: grpcio-tools==1.74.0
+          python qa/prepare_pcm.py
       - name: Build the temporary local TURN for the two guests
-        if: matrix.pair == 'mixed'
+        if: matrix.pair != 'desktop'
         run: |
           cd qa
           go mod init test.invalid/stellar
@@ -57,7 +63,7 @@ jobs:
           name: qa-only-win64
           path: qa-clients/win64
       - uses: actions/download-artifact@v4
-        if: matrix.pair == 'mixed'
+        if: matrix.pair != 'desktop'
         with:
           github-token: ${{ github.token }}
           run-id: 52831361252
@@ -74,5 +80,6 @@ jobs:
             qa-results/media.json
             qa-results/speakers.json
             qa-results/verified.json
+            qa-results/android-output.json
           if-no-files-found: ignore
           retention-days: 5

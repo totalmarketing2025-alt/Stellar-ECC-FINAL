@@ -7,6 +7,7 @@ umask 077
 mode=$1
 server=
 turn=
+pcm=
 root=$(mktemp -d "$RUNNER_TEMP/pulse-lab-XXXXXXXX")
 export XDG_RUNTIME_DIR="$root"
 unset PULSE_SERVER PULSE_SINK PULSE_SOURCE
@@ -21,11 +22,12 @@ cleanup() {
     done
   fi
   if [[ -n $server ]]; then kill "$server" 2>/dev/null || true; fi
+  if [[ -n $pcm ]]; then touch avd-pcm-stop; wait "$pcm" || rc=1; fi
   if [[ -n $turn ]]; then kill "$turn" 2>/dev/null || true; fi
   if [[ $mode == mixed ]]; then bash qa/avd-media.sh stop; fi
   bash qa/wine-media.sh stop || rc=1
   pulseaudio --kill || true
-  rm -f ice.json ice.tmp media-ready alice-ready
+  rm -f avd-pcm-ready avd-pcm-stop ice.json ice.tmp media-ready alice-ready
   rm -rf -- "$root"
   exit "$rc"
 }
@@ -36,6 +38,15 @@ args=(--timeout 400)
 if [[ $mode == mixed ]]; then
   bash qa/wine-media.sh init 1
   bash qa/avd-media.sh boot
+  if [[ ${STELLAR_AVD_PCM:-0} == 1 ]]; then
+    python3 -u qa/android_pcm.py &
+    pcm=$!
+    for _ in {1..100}; do
+      [[ -e avd-pcm-ready ]] && break
+      kill -0 "$pcm"; sleep 0.25
+    done
+    [[ -e avd-pcm-ready ]]
+  fi
   "$RUNNER_TEMP/local-turn" &
   turn=$!
   for _ in {1..100}; do

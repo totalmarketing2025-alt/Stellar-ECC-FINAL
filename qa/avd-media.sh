@@ -44,9 +44,45 @@ diagnostics() {
     END {printf "qaEvents=%d crashes=%d audioWarnings=%d cameraWarnings=%d",events,crashes,audio,camera}')
   echo "Android diagnostic counts $stats"
 }
+audio_diagnostics() {
+  # Keep emulator logs, addresses, PCM and Pulse client details off CI logs.
+  if [[ -f $state/emulator.log ]]; then
+    awk '{line=tolower($0)}
+      line ~ /pulseaudio|pulse audio|pa_context|pa_stream/ {pa++}
+      line ~ /alsa/ {alsa++}
+      line ~ /audio|alsa|pulse/ && line ~ /fail|error|unavailable|not found|invalid/ {errors++}
+      line ~ /no.audio|dummy audio|audio.*disabled|timer based audio/ {none++}
+      line ~ /qt.*(error|failed|plugin.*load)|unknown option/ {frontend++}
+      END {printf "AVD audio backend events pulse=%d alsa=%d errors=%d disabled=%d frontendErrors=%d\n",pa,alsa,errors,none,frontend}' "$state/emulator.log"
+  fi
+  if [[ -s $state/streams ]]; then
+    awk '{mic+=$1;out+=$2} END{printf "AVD Pulse one-second polls=%d captureActive=%d playbackActive=%d\n",NR,mic,out}' "$state/streams"
+  fi
+}
+watch_audio() {
+  local input output capture playback
+  input=$(pactl list short sources | awk '$2=="stellar_android_input"{print $1}')
+  output=$(pactl list short sinks | awk -v n="$out" '$2==n{print $1}')
+  [[ $input =~ ^[0-9]+$ && $output =~ ^[0-9]+$ ]] || return 1
+  while owned_process; do
+    capture=$(timeout 3 pactl list short source-outputs | awk -v d="$input" '$2==d{n++} END{print (n>0?1:0)}')
+    playback=$(timeout 3 pactl list short sink-inputs | awk -v d="$output" '$2==d{n++} END{print (n>0?1:0)}')
+    echo "$capture $playback" >> "$state/streams"
+    sleep 1
+  done
+}
 cleanup() {
   [[ -d $state && ! -L $state && -O $state ]] || return 0
   set +e
+  audio_diagnostics
+  if [[ -s $state/tone-pid ]]; then
+    local tone
+    tone=$(cat "$state/tone-pid")
+    if [[ $tone =~ ^[0-9]+$ && -r /proc/$tone/cmdline ]] &&
+       tr '\0' '\n' < "/proc/$tone/cmdline" | grep -Fx -- "--device=$mic" >/dev/null; then
+      kill "$tone" 2>/dev/null
+    fi
+  fi
   if [[ -e $state/verified ]] && verify_guest; then
     diagnostics
     device shell am force-stop "$pkg" >/dev/null 2>&1
@@ -94,9 +130,12 @@ virtual_audio() {
     pactl set-sink-volume "$sink" 100%
     pactl set-source-mute "$sink.monitor" 0
   done
-  load_module module-sine "sink=$mic" rate=48000 frequency=700
-  pactl set-source-volume "$mic.monitor" 35%
-  load_module module-remap-source "master=$mic.monitor" source_name=stellar_android_input
+  # A modulated input is less likely to be classified as background noise.
+  load_module module-remap-source "master=$mic.monitor" source_name=stellar_android_input rate=48000 channels=1
+  python3 qa/virtual_tone.py 700 | pacat --raw --rate=48000 --channels=1 \
+    --format=s16le --latency-msec=60 --device="$mic" > "$state/tone.log" 2>&1 &
+  echo "$!" > "$state/tone-pid"
+  pactl set-source-volume stellar_android_input 65%
   pactl set-source-mute stellar_android_input 0
   stage=tone_verification
   # Confirm the virtual input before testing the guest. This alone is not
@@ -136,6 +175,46 @@ if hits < 2:
 print('Android 700 Hz virtual microphone verified')
 PY
 }
+prepare_backend() {
+  stage=audio_backend
+  local emu="$ANDROID_HOME/emulator" qt="$ANDROID_HOME/emulator/lib64/qt"
+  # No ALSA hardware devices are exposed in this configuration. The start
+  # script owns a private Pulse server containing only virtual test devices.
+  [[ -S ${XDG_RUNTIME_DIR:?}/pulse/native ]]
+  export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
+  export PULSE_SINK="$out" PULSE_SOURCE=stellar_android_input
+  export ALSA_CONFIG_PATH="$state/alsa.conf"
+  cat > "$ALSA_CONFIG_PATH" <<EOF
+pcm.stellar_playback { type pulse device "$out" }
+pcm.stellar_capture { type pulse device "stellar_android_input" }
+pcm.!default {
+  type asym
+  playback.pcm "stellar_playback"
+  capture.pcm "stellar_capture"
+}
+ctl.!default { type pulse }
+EOF
+  # Probe the actual desktop frontend before choosing it over the headless
+  # build. The CI display is virtual and has no physical audio devices.
+  local gui=no
+  window_args=(-no-window)
+  if [[ -n ${DISPLAY:-} && -f $qt/plugins/platforms/libqxcb.so ]] &&
+     LD_LIBRARY_PATH="$qt/lib:$emu/lib64" ldd "$qt/plugins/platforms/libqxcb.so" > "$state/qt-deps" 2>&1 &&
+     ! grep -q 'not found' "$state/qt-deps"; then
+    gui=yes
+    window_args=()
+  fi
+  timeout 15 "$emu/emulator" "${window_args[@]}" -qemu -audio-help > "$state/drivers" 2>&1 || :
+  local pa=no alsa=no
+  if grep -Eiq 'pulse.?audio|QEMU_PA_|^[[:space:]]*pa[ :]' "$state/drivers"; then pa=yes; fi
+  if grep -Eiq 'alsa' "$state/drivers"; then alsa=yes; fi
+  backend=alsa
+  if [[ $alsa == no && $pa == yes ]]; then backend=pa; fi
+  export QEMU_AUDIO_DRV="$backend" QEMU_AUDIO_IN_DRV="$backend" QEMU_AUDIO_OUT_DRV="$backend"
+  export QEMU_PA_SERVER="$PULSE_SERVER" QEMU_PA_SINK="$out" QEMU_PA_SOURCE=stellar_android_input
+  export QEMU_ALSA_DAC_DEV=default QEMU_ALSA_ADC_DEV=default
+  echo "AVD audio frontendXvfb=$gui driverHelpPulse=$pa driverHelpAlsa=$alsa selected=$backend"
+}
 boot() {
   local apk=${1:-build/app/outputs/flutter-apk/app-debug.apk}
   [[ -s $apk ]]
@@ -157,12 +236,20 @@ boot() {
   sed -i -E '/^hw\.audio(Input|Output)[[:space:]]*=/d' "$config"
   printf '\nhw.audioInput=yes\nhw.audioOutput=yes\n' >> "$config"
   virtual_audio
+  if [[ ${STELLAR_AVD_PCM:-0} == 1 ]]; then
+    window_args=(-no-window)
+    audio_args=(-grpc-use-token)
+  else
+    prepare_backend
+    audio_args=(-audio "$backend")
+    "$ANDROID_HOME/emulator/emulator" -help-all > "$state/options" 2>&1 || :
+    if grep -q -- '-allow-host-audio' "$state/options"; then audio_args+=(-allow-host-audio); fi
+  fi
   stage=boot
   # Route only this emulator to its virtual devices. Do not alter the
   # Windows peer's audio defaults or open the machine's physical microphone.
-  PULSE_SINK="$out" PULSE_SOURCE=stellar_android_input QEMU_AUDIO_DRV=pa \
-    QEMU_PA_SINK="$out" QEMU_PA_SOURCE=stellar_android_input SDL_AUDIODRIVER=pulseaudio \
-    "$ANDROID_HOME/emulator/emulator" -avd "$name" -port 5554 -no-window \
+  "$ANDROID_HOME/emulator/emulator" -avd "$name" -port 5554 "${window_args[@]}" \
+    "${audio_args[@]}" -verbose \
     -no-boot-anim -no-snapshot -no-metrics -accel on -gpu swiftshader \
     -cores 2 -memory 2304 -camera-front emulated -camera-back emulated \
     </dev/null > "$state/emulator.log" 2>&1 &
@@ -189,9 +276,12 @@ boot() {
   done
   device reverse --no-rebind tcp:18782 tcp:18782
   stage=host_microphone
-  device emu avd hostmicon > "$state/mic.log" 2>&1
+  local mode=hostmicon
+  if [[ ${STELLAR_AVD_PCM:-0} == 1 ]]; then mode=hostmicoff; fi
+  device emu avd "$mode" > "$state/mic.log" 2>&1
   if grep -Eiq '(^KO|unknown|error|unsupported)' "$state/mic.log"; then return 1; fi
   device logcat -c
+  watch_audio </dev/null > "$state/watch.log" 2>&1 &
   echo 'Android 15 guest ready with virtual audio and cameras.'
 }
 launch() {
