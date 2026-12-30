@@ -60,5 +60,6 @@ func main() {
     jsonData,err:=json.Marshal(cfg)
     if err!=nil || os.WriteFile("ice.tmp",jsonData,0600)!=nil || os.Rename("ice.tmp","ice.json")!=nil { os.Exit(8) }
     defer os.Remove("ice.json")
-    time.Sleep(9*time.Minute)
+    // The launcher ends this process at teardown. Bound slow guest boots too.
+    time.Sleep(15*time.Minute)
 }

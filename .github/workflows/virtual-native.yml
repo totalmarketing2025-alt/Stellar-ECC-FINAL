@@ -16,6 +16,7 @@ jobs:
     runs-on: ${{ matrix.host }}
     timeout-minutes: 24
     env:
+      STELLAR_WHPX_CAMERA: '10'
       STELLAR_TEST_RECORDER: '1'
       STELLAR_AVD_PCM: ${{ matrix.pair == 'mixed' && '1' || '0' }}
     steps:

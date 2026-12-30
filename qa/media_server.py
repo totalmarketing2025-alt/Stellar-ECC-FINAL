@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import re
 import time
@@ -62,7 +63,14 @@ async def offer_source(packet, sources):
 
     class ColorTrack(VideoStreamTrack):
         async def recv(self):
+            # Match a low-frame-rate test webcam on nested WHPX guests.
+            # Advance the RTP clock at 90 kHz without enqueueing 30 frames/s
+            # for a software decoder that cannot drain that queue in time.
+            low_rate = os.environ.get("STELLAR_WHPX_CAMERA") == "10"
             pts, base = await self.next_timestamp()
+            if low_rate:
+                for _ in range(2):
+                    pts, base = await self.next_timestamp()
             frame = VideoFrame(320, 240, "yuv420p")
             tick = pts // 3000
             for plane, value in zip(frame.planes, (64 + tick % 144, 120, 80 + tick % 96)):

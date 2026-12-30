@@ -59,8 +59,14 @@ try {
     Invoke-Guest shell wm dismiss-keyguard
     Invoke-Guest shell input keyevent 82
     Invoke-Guest shell settings put system screen_off_timeout 1800000
-    Invoke-Guest shell wm size 720x1440
-    Invoke-Guest shell wm density 300
+    if ($env:STELLAR_WHPX_CAMERA -eq '10') {
+        Invoke-Guest shell wm size 360x720
+        Invoke-Guest shell wm density 160
+        Write-Host 'Nested display 360x720. Windows virtual webcam 320x240 at 10 fps.'
+    } else {
+        Invoke-Guest shell wm size 720x1440
+        Invoke-Guest shell wm density 300
+    }
     if (!$Probe) {
         Invoke-Guest install -t build/app/outputs/flutter-apk/app-debug.apk
         foreach ($permission in 'RECORD_AUDIO','CAMERA','POST_NOTIFICATIONS','BLUETOOTH_CONNECT') {
